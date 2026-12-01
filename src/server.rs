@@ -13,51 +13,49 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! HTTP server: axum router, request handling, WebSocket subscriptions, and GraphiQL playground.
+
+//! HTTP server: axum router, GraphQL-over-HTTP, WebSocket subscriptions, and health checks.
 //!
-//! Exposes three endpoints:
-//! - `POST /` — single and batch GraphQL queries
-//! - `GET  /` — GraphiQL playground (when enabled)
-//! - `GET  /health`  — liveness probe returning `200 OK`
+//! GraphQL is served on every path, as Apollo Server mounted at `/` behind Express is:
 //!
-//! All query validation (depth, complexity, alias, batch limits) is applied
-//! here before the request reaches the schema executor.
+//! - `POST` (single or batched) and `GET ?query=` run operations, see [`crate::pipeline`];
+//! - `OPTIONS` answers CORS preflights, `GET` with `Accept: text/html` serves the playground
+//!   when it is enabled, and `/.well-known/apollo/server-health` is Apollo's health check;
+//! - WebSockets on `/` (and `/ws`) serve subscriptions when they are enabled.
+//!
+//! `/health` and `/metrics` are omnihedron's own operational endpoints and keep answering `GET`;
+//! every other method on them is GraphQL like on any other path.
 
 use std::sync::{
 	Arc,
 	atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use async_graphql::{
-	Request as GqlRequest, Response as GqlResponse, ServerError, dynamic::Schema,
-	parser::parse_query,
-};
-use async_graphql_axum::{GraphQLProtocol, GraphQLResponse, GraphQLWebSocket};
+use async_graphql::dynamic::Schema;
+use async_graphql_axum::{GraphQLProtocol, GraphQLWebSocket};
 use axum::{
 	Router,
-	body::Bytes,
-	extract::{MatchedPath, State, WebSocketUpgrade},
-	http::{Method, StatusCode},
+	extract::{FromRequestParts, MatchedPath, State, WebSocketUpgrade},
+	http::{HeaderMap, HeaderValue, Method, StatusCode, header},
 	middleware,
 	response::{Html, IntoResponse, Json, Response},
-	routing::{get, post},
+	routing::get,
 };
-use serde_json::Value;
 use tokio::sync::RwLock;
 use tower_http::{
-	compression::CompressionLayer,
-	cors::{Any, CorsLayer},
-	set_header::SetResponseHeaderLayer,
+	compression::{
+		CompressionLayer,
+		predicate::{DefaultPredicate, Predicate, SizeAbove},
+	},
 	trace::TraceLayer,
 };
-use tracing::{debug, info, trace, warn};
+use tracing::{info, trace};
 
 use crate::{
 	config::Config,
-	resolvers::dataloader::RelationLoader,
-	validation::{
-		aliases::validate_aliases, batch::limit_batched_queries, complexity::validate_complexity,
-		depth::validate_depth,
+	pipeline::{
+		apollo::{ApqCache, Ctx, Reply, run_http_query},
+		request::{BODY_LIMIT, BodyError, parse_body, parse_query_string},
 	},
 };
 
@@ -103,29 +101,42 @@ pub struct AppState {
 	pub shutting_down: Arc<AtomicBool>,
 	/// Number of in-flight requests.
 	pub in_flight: Arc<AtomicUsize>,
+	/// Persisted queries registered by clients.
+	pub apq: Arc<ApqCache>,
+}
+
+/// Apollo's health check path; it answers for itself and everything below it.
+const APOLLO_HEALTH: &str = "/.well-known/apollo/server-health";
+
+/// Marks a response that Express would have produced before its `compression()` middleware ran,
+/// which therefore carries neither `Vary: Accept-Encoding` nor a compressed body.
+#[derive(Clone, Copy)]
+struct Uncompressed;
+
+/// Compress what Node's `compression()` middleware compresses: responses of 1 kB and more.
+#[derive(Clone)]
+struct CompressWhat;
+
+impl Predicate for CompressWhat {
+	fn should_compress<B>(&self, response: &axum::http::Response<B>) -> bool
+	where
+		B: axum::body::HttpBody,
+	{
+		response.extensions().get::<Uncompressed>().is_none() &&
+			DefaultPredicate::new().and(SizeAbove::new(1024)).should_compress(response)
+	}
 }
 
 /// Construct the axum [`Router`] with all routes, middleware, and CORS headers.
 pub fn build_router(state: AppState) -> Router {
 	let cfg = state.cfg.clone();
 
-	// Application routes — these are tracked by in-flight and metrics middleware
-	let mut app_router = Router::new().route("/", post(graphql_post_handler));
-
-	if cfg.playground {
-		app_router = app_router.route("/", get(graphiql_handler));
-	}
-
-	if cfg.subscription {
-		app_router = app_router.route("/ws", get(graphql_ws_handler));
-	}
-
-	// Batch query limit middleware
-	if let (Some(limit), false) = (cfg.query_batch_limit, cfg.unsafe_mode) {
-		let lim = limit;
-		app_router = app_router
-			.layer(middleware::from_fn(move |req, next| limit_batched_queries(lim, req, next)));
-	}
+	// Application routes — these are tracked by in-flight and metrics middleware. `/` and `/ws`
+	// are named so that metrics get a route label; everything else falls through to GraphQL.
+	let mut app_router = Router::new()
+		.route("/", axum::routing::any(graphql_entry))
+		.route("/ws", axum::routing::any(graphql_entry))
+		.fallback(graphql_entry);
 
 	// In-flight request tracking middleware
 	app_router =
@@ -160,11 +171,13 @@ pub fn build_router(state: AppState) -> Router {
 	);
 
 	// Infrastructure routes — excluded from in-flight tracking so health checks
-	// don't delay graceful shutdown and don't inflate request metrics.
-	let mut infra_router = Router::new().route("/health", get(health_handler));
+	// don't delay graceful shutdown and don't inflate request metrics. They answer GET only;
+	// other methods are GraphQL requests like anywhere else.
+	let mut infra_router =
+		Router::new().route("/health", get(health_handler).fallback(graphql_entry));
 
 	if cfg.metrics {
-		infra_router = infra_router.route("/metrics", get(metrics_handler));
+		infra_router = infra_router.route("/metrics", get(metrics_handler).fallback(graphql_entry));
 	}
 
 	// Infra routes get trace-level request tracing
@@ -187,212 +200,181 @@ pub fn build_router(state: AppState) -> Router {
 			),
 	);
 
-	let router = Router::new().merge(infra_router).merge(app_router);
-
-	router
-		.layer(SetResponseHeaderLayer::if_not_present(
-			axum::http::header::CACHE_CONTROL,
-			axum::http::HeaderValue::from_static("public, max-age=5"),
-		))
-		.layer(CompressionLayer::new())
-		.layer(CorsLayer::new().allow_origin(Any).allow_headers(Any).allow_methods(Any))
+	Router::new()
+		.merge(infra_router)
+		.merge(app_router)
+		.layer(middleware::from_fn(vary_accept_encoding))
+		.layer(CompressionLayer::new().compress_when(CompressWhat))
 		.with_state(state)
 }
 
-async fn graphql_post_handler(State(state): State<AppState>, body: Bytes) -> Response {
-	// Detect batch (JSON array) vs single request
-	let body_val: Value = match serde_json::from_slice(&body) {
-		Ok(v) => v,
-		Err(e) => {
-			return (StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")).into_response();
-		},
-	};
-
-	if body_val.is_array() {
-		let items = body_val.as_array().unwrap();
-		let schema = state.schema.read().await;
-		let mut responses = Vec::with_capacity(items.len());
-		for item in items {
-			let gql_req: GqlRequest = match serde_json::from_value(item.clone()) {
-				Ok(r) => r,
-				Err(e) => {
-					let err_resp = GqlResponse::from_errors(vec![ServerError::new(
-						format!("Invalid request: {e}"),
-						None,
-					)]);
-					match serde_json::to_value(err_resp) {
-						Ok(v) => responses.push(v),
-						Err(e) => warn!(error = %e, "Failed to serialize error response"),
-					}
-					continue;
-				},
-			};
-			let (resp, _complexity) =
-				execute_single(&schema, &state.cfg, &state.pool, gql_req).await;
-			match serde_json::to_value(&resp) {
-				Ok(v) => responses.push(v),
-				Err(e) => warn!(error = %e, "Failed to serialize GraphQL response"),
-			}
-		}
-		return Json(Value::Array(responses)).into_response();
-	}
-
-	let gql_req: GqlRequest = match serde_json::from_value(body_val) {
-		Ok(r) => r,
-		Err(e) => {
-			return (StatusCode::BAD_REQUEST, format!("Invalid GraphQL request: {e}"))
-				.into_response();
-		},
-	};
-
-	let schema = state.schema.read().await;
-	let (gql_resp, complexity) = execute_single(&schema, &state.cfg, &state.pool, gql_req).await;
-	let mut resp = GraphQLResponse::from(gql_resp).into_response();
-	if let Some(c) = complexity {
-		if let Ok(v) = axum::http::HeaderValue::from_str(&c.to_string()) {
-			resp.headers_mut().insert("query-complexity", v);
-		}
-	}
-	if let Some(max) = state.cfg.query_complexity {
-		if let Ok(v) = axum::http::HeaderValue::from_str(&max.to_string()) {
-			resp.headers_mut().insert("max-query-complexity", v);
-		}
-	}
-	resp
-}
-
-/// Returns `(response, computed_complexity)`.
-async fn execute_single(
-	schema: &Schema,
-	cfg: &Config,
-	pool: &deadpool_postgres::Pool,
-	inner: GqlRequest,
-) -> (GqlResponse, Option<usize>) {
-	let start = std::time::Instant::now();
-	let operation = inner.operation_name.as_deref().unwrap_or("<anonymous>").to_string();
-	// Collapse whitespace for a compact single-line query preview
-	let query_preview: String = inner.query.split_whitespace().collect::<Vec<_>>().join(" ");
-
-	let mut computed_complexity: Option<usize> = None;
-
-	// Pre-execution validation
-	if let Ok(doc) = parse_query(&inner.query) {
-		// Always compute complexity for the response header
-		if let Ok(c) = validate_complexity(&doc, usize::MAX) {
-			computed_complexity = Some(c);
-		}
-
-		if !cfg.unsafe_mode {
-			let mut errors: Vec<ServerError> = vec![];
-
-			if let Some(max_depth) = cfg.query_depth_limit {
-				if let Err(e) = validate_depth(&doc, max_depth) {
-					errors.push(e);
-				}
-			}
-
-			if let Some(max_complexity) = cfg.query_complexity {
-				if let Some(c) = computed_complexity {
-					if c > max_complexity {
-						errors.push(ServerError::new(
-							format!(
-								"Query complexity {c} exceeds maximum allowed complexity {max_complexity}."
-							),
-							None,
-						));
-					}
-				}
-			}
-
-			if let Some(max_aliases) = cfg.query_alias_limit {
-				if let Err(e) = validate_aliases(&doc, max_aliases) {
-					errors.push(e);
-				}
-			}
-
-			if !errors.is_empty() {
-				return (GqlResponse::from_errors(errors), computed_complexity);
-			}
-		}
-	}
-
-	// Inject schema name, dataloader, and shared per-request DB client into context
-	let loader =
-		async_graphql::dataloader::DataLoader::new(RelationLoader::new(pool.clone()), tokio::spawn);
-	let req_client = match crate::db::RequestClient::new(pool).await {
-		Ok(c) => std::sync::Arc::new(c),
-		Err(e) => {
-			return (
-				GqlResponse::from_errors(vec![ServerError::new(
-					format!("Database unavailable: {e}"),
-					None,
-				)]),
-				computed_complexity,
-			);
-		},
-	};
-	let request = inner.data(cfg.name.clone()).data(loader).data(req_client);
-	let resp = schema.execute(request).await;
-
-	let duration = start.elapsed();
-	let has_errors = !resp.errors.is_empty();
-	debug!(
-		operation = %operation,
-		duration_ms = duration.as_millis(),
-		has_errors,
-		query = %query_preview,
-		"GraphQL request completed"
-	);
-
-	// Determine query type from the operation/query for metrics
-	let query_type = classify_query(&query_preview);
-
-	// Record GraphQL metrics (no-op if recorder not installed)
-	crate::metrics::record_graphql_query(query_type);
-	crate::metrics::record_graphql_duration(query_type, duration.as_secs_f64());
-	if let Some(c) = computed_complexity {
-		crate::metrics::record_query_complexity(c);
-	}
-	if let Ok(serialized) = serde_json::to_vec(&resp) {
-		crate::metrics::record_response_size(serialized.len());
-	}
-	if has_errors {
-		crate::metrics::record_graphql_error();
-	}
-
-	(resp, computed_complexity)
-}
-
-/// Classify a query string into a type for metrics labeling.
-fn classify_query(query: &str) -> &'static str {
-	let q = query.to_lowercase();
-	if q.contains("_metadata") {
-		"metadata"
-	} else if q.contains("aggregates") {
-		"aggregate"
-	} else if q.contains("subscription") {
-		"subscription"
-	} else if q.contains("bynodeid") || q.contains("node(") {
-		"single"
-	} else if q.contains("first") ||
-		q.contains("last") ||
-		q.contains("after") ||
-		q.contains("before") ||
-		q.contains("totalcount")
+/// Node's `compression()` adds `Vary: Accept-Encoding` to everything it sits in front of.
+async fn vary_accept_encoding(req: axum::extract::Request, next: middleware::Next) -> Response {
+	let mut response = next.run(req).await;
+	if response.extensions().get::<Uncompressed>().is_none() &&
+		!response.headers().contains_key(header::VARY)
 	{
-		"connection"
+		response.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+	}
+	response
+}
+
+fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
+	headers
+		.get(header::UPGRADE)
+		.and_then(|v| v.to_str().ok())
+		.is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+}
+
+/// Everything that is GraphQL: the entry point for any path and method not claimed elsewhere.
+async fn graphql_entry(State(state): State<AppState>, req: axum::extract::Request) -> Response {
+	let (mut parts, body) = req.into_parts();
+
+	if state.cfg.subscription &&
+		is_websocket_upgrade(&parts.headers) &&
+		matches!(parts.uri.path(), "/" | "/ws")
+	{
+		let protocol = GraphQLProtocol::from_request_parts(&mut parts, &state).await;
+		return match (WebSocketUpgrade::from_request_parts(&mut parts, &state).await, protocol) {
+			(Ok(ws), Ok(protocol)) => graphql_ws(state, ws, protocol).await,
+			(Err(rejection), _) => rejection.into_response(),
+			(_, Err(rejection)) => rejection.into_response(),
+		};
+	}
+
+	// Nest's body parsers run first, on every request, and answer for themselves when they fail.
+	let content_length = parts
+		.headers
+		.get(header::CONTENT_LENGTH)
+		.and_then(|v| v.to_str().ok())
+		.and_then(|v| v.parse::<usize>().ok());
+	let header_str = |name| parts.headers.get(name).and_then(|v| v.to_str().ok());
+	let bytes = match axum::body::to_bytes(body, BODY_LIMIT.max(content_length.unwrap_or(0).min(BODY_LIMIT + 1))).await {
+		Ok(bytes) => bytes,
+		Err(_) => return early(Reply::raw_json(413, BodyError::too_large().body())),
+	};
+	let payload = match parse_body(
+		header_str(header::CONTENT_TYPE),
+		header_str(header::CONTENT_ENCODING),
+		content_length,
+		bytes,
+	) {
+		Ok(payload) => payload,
+		Err(error) => return early(Reply::raw_json(error.status, error.body())),
+	};
+
+	if parts.method == Method::POST &&
+		let (Some(limit), Some(batch)) =
+			(state.cfg.query_batch_limit.filter(|l| *l > 0), payload.as_array()) &&
+		batch.len() > limit
+	{
+		return early(Reply::raw_json(
+			500,
+			r#"{"errors":[{"message":"Batch query limit exceeded","extensions":{"code":"BAD_USER_INPUT"}}]}"#
+				.into(),
+		));
+	}
+
+	let path = parts.uri.path();
+	if path == APOLLO_HEALTH || path.strip_prefix(APOLLO_HEALTH).is_some_and(|rest| rest.starts_with('/')) {
+		let mut response = Response::new(axum::body::Body::from(r#"{"status":"pass"}"#));
+		response.headers_mut().insert(
+			header::CONTENT_TYPE,
+			HeaderValue::from_static("application/health+json; charset=utf-8"),
+		);
+		return response;
+	}
+
+	let mut response = if parts.method == Method::OPTIONS {
+		preflight(&parts.headers)
+	} else if state.cfg.playground && parts.method == Method::GET && prefers_html(&parts.headers) {
+		let mut response = Html(include_str!("graphiql.html").to_string()).into_response();
+		response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html"));
+		response
 	} else {
-		"single"
+		let payload = if parts.method == Method::GET {
+			parse_query_string(parts.uri.query())
+		} else {
+			payload
+		};
+		// The request keeps the schema it started with: a reload swaps the shared one, and must
+		// not wait for, or be waited for by, a slow query.
+		let schema = state.schema.read().await.clone();
+		let ctx = Ctx { schema, cfg: &state.cfg, pool: &state.pool, apq: &state.apq };
+		run_http_query(&ctx, &parts.method, payload).await.into_response()
+	};
+	response
+		.headers_mut()
+		.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+	response
+}
+
+/// A response Express sends before CORS and compression have a say.
+fn early(reply: Reply) -> Response {
+	let mut response = reply.into_response();
+	response.extensions_mut().insert(Uncompressed);
+	response
+}
+
+/// The `cors` package with its defaults: any origin, and whatever headers the preflight asks for.
+fn preflight(request: &HeaderMap) -> Response {
+	let mut response = StatusCode::NO_CONTENT.into_response();
+	let headers = response.headers_mut();
+	headers.insert(
+		header::ACCESS_CONTROL_ALLOW_METHODS,
+		HeaderValue::from_static("GET,HEAD,PUT,PATCH,POST,DELETE"),
+	);
+	headers.insert(header::VARY, HeaderValue::from_static("Access-Control-Request-Headers"));
+	if let Some(requested) = request.get(header::ACCESS_CONTROL_REQUEST_HEADERS) {
+		headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, requested.clone());
+	}
+	headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+	response
+}
+
+/// Apollo's `prefersHtml`: of `text/html` and `application/json`, the client lists HTML first.
+fn prefers_html(headers: &HeaderMap) -> bool {
+	let Some(accept) = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) else {
+		return false;
+	};
+	let mut listed: Vec<(usize, f32, &str)> = accept
+		.split(',')
+		.enumerate()
+		.filter_map(|(i, item)| {
+			let mut parts = item.split(';');
+			let kind = parts.next()?.trim();
+			let q = parts
+				.find_map(|p| p.trim().strip_prefix("q=").and_then(|q| q.parse::<f32>().ok()))
+				.unwrap_or(1.0);
+			(q > 0.0).then_some((i, q, kind))
+		})
+		.collect();
+	// Highest quality first; the client's own order breaks ties.
+	listed.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+	listed
+		.iter()
+		.find(|(_, _, kind)| kind.eq_ignore_ascii_case("text/html") || kind.eq_ignore_ascii_case("application/json"))
+		.is_some_and(|(_, _, kind)| kind.eq_ignore_ascii_case("text/html"))
+}
+
+impl IntoResponse for Reply {
+	fn into_response(self) -> Response {
+		let mut response = Response::new(axum::body::Body::from(self.body));
+		*response.status_mut() = StatusCode::from_u16(self.status).unwrap_or(StatusCode::OK);
+		let headers = response.headers_mut();
+		headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(self.content_type));
+		for (name, value) in self.headers {
+			if let Ok(value) = HeaderValue::from_str(&value) {
+				headers.append(axum::http::HeaderName::from_static(name), value);
+			}
+		}
+		response
 	}
 }
 
-async fn graphql_ws_handler(
-	State(state): State<AppState>,
-	protocol: GraphQLProtocol,
-	ws: WebSocketUpgrade,
-) -> Response {
-	let schema = state.schema.read().await.clone();
-	ws.on_upgrade(move |stream| async move {
+async fn graphql_ws(state: AppState, ws: WebSocketUpgrade, protocol: GraphQLProtocol) -> Response {
+	let schema: Schema = state.schema.read().await.clone();
+	ws.protocols(["graphql-transport-ws", "graphql-ws"]).on_upgrade(move |stream| async move {
 		metrics::gauge!(crate::metrics::WEBSOCKET_CONNECTIONS_ACTIVE).increment(1.0);
 		GraphQLWebSocket::new(stream, schema, protocol).serve().await;
 		metrics::gauge!(crate::metrics::WEBSOCKET_CONNECTIONS_ACTIVE).decrement(1.0);

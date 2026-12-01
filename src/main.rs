@@ -19,6 +19,7 @@ mod healthcheck;
 mod hot_reload;
 mod introspection;
 mod metrics;
+mod pipeline;
 mod resolvers;
 mod schema;
 mod server;
@@ -142,6 +143,7 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
 		schema_state,
 		shutting_down: shutting_down.clone(),
 		in_flight: in_flight.clone(),
+		apq: Default::default(),
 	});
 
 	let shutdown_signal = {

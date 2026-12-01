@@ -13,15 +13,37 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Query protection middleware.
+
+//! Request validation: the TypeScript service's query limits, variable coercion, and the bounds
+//! that keep hostile documents from exhausting the stack.
 //!
-//! Applied before schema execution when `--unsafe-mode` is **not** set:
-//! - [`batch`]      — rejects request arrays larger than `--query-batch-limit`
-//! - [`depth`]      — rejects queries whose AST nesting exceeds `--query-depth-limit`
-//! - [`complexity`] — rejects queries whose field count exceeds `--query-complexity`
-//! - [`aliases`]    — rejects queries with more field aliases than `--query-alias-limit`
+//! Each limit is a port of the plugin the TypeScript service runs, including what it does *not*
+//! do (`--unsafe` never disables them, `__typename` counts as a leaf, and so on):
+//!
+//! - [`guard`]      — bounds on document nesting and fragment expansion (no TypeScript equivalent)
+//! - [`depth`]      — `QueryDepthLimitPlugin`, `--query-depth-limit`
+//! - [`aliases`]    — `QueryAliasLimitPlugin`, `--query-alias-limit`
+//! - [`complexity`] — `QueryComplexityPlugin` over `graphql-query-complexity`, `--query-complexity`
+//! - [`variables`]  — graphql-js `getVariableValues`, which TypeScript runs when it executes
 
 pub mod aliases;
-pub mod batch;
 pub mod complexity;
 pub mod depth;
+pub mod guard;
+pub mod variables;
+
+use async_graphql::{Pos, ServerError};
+
+/// A GraphQL error carrying an Apollo `extensions.code`.
+pub fn coded(message: impl Into<String>, pos: Option<Pos>, code: &str) -> ServerError {
+	let mut error = ServerError::new(message, pos);
+	error.extensions = Some({
+		let mut extensions = async_graphql::ErrorExtensionValues::default();
+		extensions.set("code", code);
+		extensions
+	});
+	error
+}
+
+/// The code Apollo gives an error that has none.
+pub const INTERNAL_SERVER_ERROR: &str = "INTERNAL_SERVER_ERROR";
