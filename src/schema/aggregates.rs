@@ -244,3 +244,213 @@ pub fn connection_fields(at: Arc<AggregateTable>) -> Vec<Field> {
 	}
 	fields
 }
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::{
+		introspection::model::{ColumnInfo, TableInfo},
+		sql::aggregates::Specs,
+	};
+
+	fn column(name: &str, udt: &str) -> ColumnInfo {
+		ColumnInfo {
+			name: name.to_string(),
+			pg_type: String::new(),
+			udt_name: udt.to_string(),
+			is_nullable: true,
+			ordinal_position: 0,
+			enum_display_name: None,
+		}
+	}
+
+	/// A historical table: `id` repeats across versions, `_id` is the primary key.
+	fn events() -> TableInfo {
+		TableInfo {
+			name: "test_events".to_string(),
+			columns: vec![
+				column("id", "text"),
+				column("amount", "numeric"),
+				column("score", "int4"),
+				column("created_at", "timestamp"),
+				column("kind", "text"),
+				column("_id", "uuid"),
+				column("_block_range", "int8range"),
+			],
+			primary_keys: vec!["_id".to_string()],
+			foreign_keys: vec![],
+			unique_constraints: vec![],
+			unique_columns: vec!["_id".to_string()],
+			is_historical: true,
+		}
+	}
+
+	/// The SDL of a schema holding one connection with the aggregate fields of `table`.
+	fn sdl(table: &TableInfo, enabled: bool) -> String {
+		let at = Arc::new(AggregateTable::new(table, Specs::new(enabled)));
+		let mut connection = Object::new("EventsConnection");
+		for field in connection_fields(at.clone()) {
+			connection = connection.field(field);
+		}
+		let query = Object::new("Query").field(Field::new(
+			"events",
+			TypeRef::named("EventsConnection"),
+			|_| FieldFuture::new(async { Ok(None::<FieldValue>) }),
+		));
+		register_aggregate_types(
+			&at,
+			Schema::build("Query", None, None)
+				.register(Scalar::new("BigInt"))
+				.register(Scalar::new("BigFloat"))
+				.register(Scalar::new("Datetime")),
+		)
+		.register(connection)
+		.register(query)
+		.finish()
+		.expect("schema builds")
+		.sdl()
+	}
+
+	/// The lines of the type or enum declared by `header`, e.g. `type TestEventAggregates`.
+	fn body<'a>(sdl: &'a str, header: &str) -> Vec<&'a str> {
+		let start = sdl.find(&format!("{header} {{")).unwrap_or_else(|| panic!("no {header}"));
+		sdl[start..].lines().skip(1).map(str::trim).take_while(|l| *l != "}").collect()
+	}
+
+	fn names<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+		lines.iter().map(|l| l.split([':', '(']).next().unwrap().trim()).collect()
+	}
+
+	#[test]
+	fn a_group_is_the_aggregates_type() {
+		let sdl = sdl(&events(), true);
+		let connection = body(&sdl, "type EventsConnection");
+		// One type for `aggregates` and for every group; `groupBy` is required and non-null.
+		assert_eq!(connection[0], "aggregates: TestEventAggregates");
+		assert_eq!(
+			connection[1],
+			"groupedAggregates(groupBy: [TestEventsGroupBy!]!, having: TestEventsHavingInput): [TestEventAggregates!]"
+		);
+		assert!(!sdl.contains("AggregateGroup"), "{sdl}");
+
+		let aggregates = body(&sdl, "type TestEventAggregates");
+		assert_eq!(aggregates[0], "keys: [String!]");
+		assert_eq!(
+			names(&aggregates),
+			[
+				"keys",
+				"sum",
+				"distinctCount",
+				"min",
+				"max",
+				"average",
+				"stddevSample",
+				"stddevPopulation",
+				"varianceSample",
+				"variancePopulation",
+				// Rust-only, kept for existing clients.
+				"count"
+			]
+		);
+	}
+
+	#[test]
+	fn aggregate_types_follow_the_column_types() {
+		let sdl = sdl(&events(), true);
+		assert_eq!(
+			body(&sdl, "type TestEventSumAggregates"),
+			["amount: BigFloat!", "score: BigInt!"],
+			"sum is never null, and an integer sum is a bigint"
+		);
+		assert_eq!(body(&sdl, "type TestEventMinAggregates"), ["amount: BigFloat", "score: Int"]);
+		// `distinctCount` sees every column, `_id` and `_blockRange` included.
+		assert_eq!(
+			names(&body(&sdl, "type TestEventDistinctCountAggregates")),
+			["id", "amount", "score", "createdAt", "kind", "_id", "_blockRange"]
+		);
+	}
+
+	#[test]
+	fn group_by_and_having_follow_the_ts_rules() {
+		let sdl = sdl(&events(), true);
+		// `_id` is omitted and unique; `id` is not unique here, so it can be grouped by.
+		assert_eq!(
+			body(&sdl, "enum TestEventsGroupBy"),
+			[
+				"ID",
+				"AMOUNT",
+				"SCORE",
+				"CREATED_AT",
+				"CREATED_AT_TRUNCATED_TO_HOUR",
+				"CREATED_AT_TRUNCATED_TO_DAY",
+				"KIND"
+			]
+		);
+		assert_eq!(
+			names(&body(&sdl, "input TestEventsHavingInput")),
+			[
+				"AND",
+				"OR",
+				"sum",
+				"distinctCount",
+				"min",
+				"max",
+				"average",
+				"stddevSample",
+				"stddevPopulation",
+				"varianceSample",
+				"variancePopulation"
+			]
+		);
+		// Text columns have no having filter; the others get the filter of their type.
+		assert_eq!(
+			body(&sdl, "input TestEventsHavingSumInput"),
+			[
+				"amount: HavingBigfloatFilter",
+				"score: HavingIntFilter",
+				"createdAt: HavingDatetimeFilter"
+			]
+		);
+		assert_eq!(
+			names(&body(&sdl, "input HavingIntFilter")),
+			[
+				"equalTo",
+				"notEqualTo",
+				"greaterThan",
+				"greaterThanOrEqualTo",
+				"lessThan",
+				"lessThanOrEqualTo"
+			]
+		);
+	}
+
+	/// `--aggregate=false` empties the specs and keeps everything else: `aggregates` and
+	/// `groupedAggregates` stay, with `keys` and plain columns only (F18).
+	#[test]
+	fn disabled_aggregates_keep_keys_and_plain_group_by() {
+		let sdl = sdl(&events(), false);
+		assert_eq!(names(&body(&sdl, "type TestEventAggregates")), ["keys"]);
+		assert_eq!(
+			body(&sdl, "enum TestEventsGroupBy"),
+			["ID", "AMOUNT", "SCORE", "CREATED_AT", "KIND"],
+			"no `_TRUNCATED_TO_*` values"
+		);
+		assert_eq!(names(&body(&sdl, "input TestEventsHavingInput")), ["AND", "OR"]);
+		let connection = body(&sdl, "type EventsConnection");
+		assert_eq!(names(&connection), ["aggregates", "groupedAggregates"]);
+		for gone in ["SumAggregates", "DistinctCountAggregates", "HavingSumInput", "count"] {
+			assert!(!sdl.contains(gone), "{gone} must not exist: {sdl}");
+		}
+	}
+
+	/// A table with nothing to group by has no `groupedAggregates`, as in TS.
+	#[test]
+	fn nothing_to_group_by_means_no_grouped_aggregates() {
+		let mut table = events();
+		table.columns = vec![column("id", "text"), column("_id", "uuid")];
+		table.unique_columns = vec!["id".to_string(), "_id".to_string()];
+		let sdl = sdl(&table, true);
+		assert_eq!(names(&body(&sdl, "type EventsConnection")), ["aggregates"]);
+		assert!(!sdl.contains("GroupBy"), "{sdl}");
+	}
+}
