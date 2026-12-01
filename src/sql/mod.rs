@@ -18,8 +18,10 @@
 //! - [`builder`]    — fluent [`builder::QueryBuilder`] for parameterized `SELECT` statements
 //! - [`filter`]     — translates GraphQL filter input objects into `WHERE` clause fragments
 //! - [`pagination`] — cursor and offset pagination helpers
+//! - [`values`]     — row `SELECT` lists, row decoding and query parameters
 
 pub mod builder;
 pub mod filter;
 pub mod pagination;
 pub mod search;
+pub mod values;

@@ -27,8 +27,12 @@ use tokio_postgres::types::ToSql;
 use tracing::trace;
 
 use crate::{
-	config::Config, resolvers::connection::row_to_json, schema::cursor::encode_cursor,
-	sql::search::sanitize_tsquery,
+	config::Config,
+	schema::cursor::encode_cursor,
+	sql::{
+		search::sanitize_tsquery,
+		values::{row_to_json, select_list, table_info},
+	},
 };
 
 /// Resolve a fulltext search query by calling the PostgreSQL search function.
@@ -37,6 +41,7 @@ use crate::{
 pub async fn resolve_search(
 	ctx: &ResolverContext<'_>,
 	pg_function_name: &str,
+	table: &str,
 	cfg: &Config,
 ) -> async_graphql::Result<Option<Value>> {
 	let schema = &cfg.name;
@@ -77,8 +82,9 @@ pub async fn resolve_search(
 		.unwrap_or(0);
 
 	// Call the search function and get paginated results.
+	let select = select_list(table_info(ctx, table)?, None, "t");
 	let sql = format!(
-		r#"SELECT * FROM "{schema}"."{pg_function_name}"($1) LIMIT {first} OFFSET {offset}"#
+		r#"SELECT {select} FROM "{schema}"."{pg_function_name}"($1) AS t LIMIT {first} OFFSET {offset}"#
 	);
 	let count_sql = format!(r#"SELECT COUNT(*) AS total FROM "{schema}"."{pg_function_name}"($1)"#);
 

@@ -20,5 +20,6 @@ pub mod filters;
 pub mod inflector;
 pub mod metadata;
 pub mod subscriptions;
+pub mod value_types;
 
 pub use builder::build_schema;

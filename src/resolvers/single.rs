@@ -31,7 +31,11 @@ use serde_json::Value;
 use tokio_postgres::types::ToSql;
 use tracing::trace;
 
-use crate::{config::Config, resolvers::connection::row_to_json, schema::cursor::decode_node_id};
+use crate::{
+	config::Config,
+	schema::cursor::decode_node_id,
+	sql::values::{row_to_json, select_list, table_info},
+};
 
 /// Resolve a single-record query by primary key (the `id` argument).
 /// Returns a plain `serde_json::Value` so nested field resolvers can use
@@ -59,6 +63,7 @@ pub async fn resolve_single(
 		.map(str::to_string);
 
 	let schema = &cfg.name;
+	let select = select_list(table_info(ctx, table)?, None, "t");
 	let mut params: Vec<Box<dyn ToSql + Sync + Send>> = vec![Box::new(id)];
 
 	// Historical tables keep every version of an entity. Select the single version whose
@@ -68,10 +73,10 @@ pub async fn resolve_single(
 		let bh = block_height.as_ref().and_then(|s| s.parse::<i64>().ok()).unwrap_or(i64::MAX);
 		params.push(Box::new(bh));
 		format!(
-			r#"SELECT * FROM "{schema}"."{table}" AS t WHERE t.id = $1 AND t._block_range @> $2::bigint ORDER BY lower(t._block_range) DESC LIMIT 1"#
+			r#"SELECT {select} FROM "{schema}"."{table}" AS t WHERE t.id = $1 AND t._block_range @> $2::bigint ORDER BY lower(t._block_range) DESC LIMIT 1"#
 		)
 	} else {
-		format!(r#"SELECT * FROM "{schema}"."{table}" AS t WHERE t.id = $1 LIMIT 1"#)
+		format!(r#"SELECT {select} FROM "{schema}"."{table}" AS t WHERE t.id = $1 LIMIT 1"#)
 	};
 
 	trace!(sql = %sql, "Executing single query");
@@ -123,9 +128,11 @@ pub async fn resolve_by_node_id(
 	};
 
 	let schema = &cfg.name;
+	let select = select_list(table_info(ctx, table)?, None, "t");
 	// Look up by the internal _id UUID column (PostGraphile-compatible nodeId encoding).
-	let sql =
-		format!(r#"SELECT * FROM "{schema}"."{table}" AS t WHERE t."_id"::text = $1 LIMIT 1"#);
+	let sql = format!(
+		r#"SELECT {select} FROM "{schema}"."{table}" AS t WHERE t."_id"::text = $1 LIMIT 1"#
+	);
 
 	trace!(sql = %sql, "Executing byNodeId query");
 

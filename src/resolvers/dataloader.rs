@@ -26,7 +26,7 @@ use deadpool_postgres::Pool;
 use serde_json::Value;
 use tracing::trace;
 
-use crate::resolvers::connection::row_to_json;
+use crate::sql::values::row_to_json;
 
 /// Key for the relation dataloader — identifies which table and optional
 /// block height to use for the batched query.
@@ -38,8 +38,9 @@ pub struct RelationKey {
 	pub schema: String,
 	/// Target table name
 	pub table: String,
-	/// Columns to fetch (sorted for deterministic hashing). Must always include `"id"`.
-	pub columns: Vec<String>,
+	/// The `SELECT` list of the columns to fetch (see [`crate::sql::values::select_list`]); it
+	/// must always include `"id"`.
+	pub select: String,
 	/// Whether the target table is historical
 	pub is_historical: bool,
 	/// Inherited block height (for historical tables)
@@ -76,17 +77,17 @@ impl Loader<RelationKey> for RelationLoader {
 
 			crate::metrics::record_dataloader_batch_size(keys.len());
 
-			// Group keys by (schema, table, columns, is_historical, block_height) since
+			// Group keys by (schema, table, select list, is_historical, block_height) since
 			// different tables or column sets need separate queries.
 			let mut groups: HashMap<
-				(String, String, Vec<String>, bool, Option<String>),
+				(String, String, String, bool, Option<String>),
 				Vec<&RelationKey>,
 			> = HashMap::new();
 			for key in &keys {
 				let group_key = (
 					key.schema.clone(),
 					key.table.clone(),
-					key.columns.clone(),
+					key.select.clone(),
 					key.is_historical,
 					key.block_height.clone(),
 				);
@@ -96,12 +97,8 @@ impl Loader<RelationKey> for RelationLoader {
 			let client = crate::db::checkout(&pool).await?;
 			let mut results = HashMap::new();
 
-			for ((schema, table, columns, is_historical, block_height), group_keys) in &groups {
+			for ((schema, table, select_cols, is_historical, block_height), group_keys) in &groups {
 				let ids: Vec<&str> = group_keys.iter().map(|k| k.id.as_str()).collect();
-
-				// Build selective column list from the key's requested columns
-				let select_cols =
-					columns.iter().map(|c| format!(r#"t."{}""#, c)).collect::<Vec<_>>().join(", ");
 
 				// Build IN clause with parameterized placeholders
 				let placeholders: Vec<String> = (1..=ids.len()).map(|i| format!("${i}")).collect();

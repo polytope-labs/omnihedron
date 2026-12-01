@@ -19,7 +19,7 @@ use crate::{
 	config::Config,
 	introspection::{
 		model::{ColumnInfo, EnumInfo, TableInfo},
-		types::pg_type_to_graphql,
+		types::{column_shape, pg_type_to_graphql},
 	},
 	resolvers,
 	schema::{
@@ -36,10 +36,14 @@ use crate::{
 		},
 		metadata::register_metadata_types,
 		subscriptions::register_subscriptions,
+		value_types::register_value_types,
 	},
-	sql::filter::{ArrayColumn, BackwardRelInfo, FilterContext, ForwardRelInfo, TableFilterInfo},
+	sql::{
+		filter::{ArrayColumn, BackwardRelInfo, FilterContext, ForwardRelInfo, TableFilterInfo},
+		values::{null_on_error, output_value, select_list, table_info},
+	},
 };
-use async_graphql::{Name, Value as GqlValue, dynamic::*};
+use async_graphql::{Value as GqlValue, dynamic::*};
 use deadpool_postgres::Pool;
 use std::collections::HashSet;
 use tracing::warn;
@@ -104,6 +108,7 @@ pub fn build_schema(
 
 	// ── Shared types ─────────────────────────────────────────────────────────
 	builder = register_scalar_filters(builder);
+	builder = register_value_types(builder);
 	builder = register_metadata_types(builder);
 	builder = register_page_info(builder);
 	builder = register_mutation_type_enum(builder);
@@ -119,9 +124,12 @@ pub fn build_schema(
 	// Relation metadata for every table, shared by all connection resolvers so a
 	// filter can follow relations to any depth.
 	let filter_ctx = Arc::new(build_filter_context(tables, &cfg.name, cfg.no_historical));
+	// Resolvers that fetch a row look the table up here to build its `SELECT` list.
+	builder = builder.data(filter_ctx.clone());
 
 	for table in tables {
-		builder = register_table_types(table, tables, builder, cfg.clone(), filter_ctx.clone());
+		builder =
+			register_table_types(table, tables, enums, builder, cfg.clone(), filter_ctx.clone());
 	}
 
 	// ── Root Query type ───────────────────────────────────────────────────────
@@ -321,8 +329,9 @@ pub fn build_schema(
 						other => other.to_string(),
 					};
 					let schema = &cfg.name;
+					let select = select_list(table_info(&ctx, &table_name)?, None, "t");
 					let sql = format!(
-						r#"SELECT * FROM "{schema}"."{table_name}" AS t WHERE t."_id"::text = $1 LIMIT 1"#
+						r#"SELECT {select} FROM "{schema}"."{table_name}" AS t WHERE t."_id"::text = $1 LIMIT 1"#
 					);
 					let req_client =
 						ctx.data::<std::sync::Arc<crate::db::RequestClient>>().map_err(|_| {
@@ -387,14 +396,18 @@ pub fn build_schema(
 		let plural_type_name = table_to_plural_type_name(&search_fn.returns_table);
 		let connection_type = format!("{plural_type_name}Connection");
 		let pg_func = search_fn.pg_name.clone();
+		let returns_table = search_fn.returns_table.clone();
 		let cfg_s = cfg.clone();
 
 		query = query.field(
 			Field::new(&search_fn.graphql_name, TypeRef::named_nn(&connection_type), move |ctx| {
 				let cfg = cfg_s.clone();
 				let pg_func = pg_func.clone();
+				let returns_table = returns_table.clone();
 				FieldFuture::new(async move {
-					let maybe = resolvers::search::resolve_search(&ctx, &pg_func, &cfg).await?;
+					let maybe =
+						resolvers::search::resolve_search(&ctx, &pg_func, &returns_table, &cfg)
+							.await?;
 					Ok(maybe.map(FieldValue::owned_any))
 				})
 			})
@@ -506,6 +519,7 @@ fn register_enum_type(enum_info: &EnumInfo, mut builder: SchemaBuilder) -> Schem
 fn register_table_types(
 	table: &TableInfo,
 	all_tables: &[TableInfo],
+	enums: &[EnumInfo],
 	mut builder: SchemaBuilder,
 	cfg: Arc<Config>,
 	filter_ctx: Arc<FilterContext>,
@@ -561,29 +575,40 @@ fn register_table_types(
 
 	for col in table.public_columns() {
 		let (base_gql_type, _) = pg_type_to_graphql(&col.pg_type, &col.udt_name);
-		// For enum columns use the resolved display name; fall back to scalar mapping.
-		let gql_type: &str = col.enum_display_name.as_deref().unwrap_or(base_gql_type);
-		let is_enum = col.enum_display_name.is_some();
+		let (element_udt, is_list) = column_shape(&col.pg_type, &col.udt_name);
+		// For enum columns use the resolved display name (for an array, its element's); fall
+		// back to scalar mapping.
+		let enum_name = col.enum_display_name.clone().or_else(|| {
+			is_list
+				.then(|| enums.iter().find(|e| e.pg_type_name == element_udt))
+				.flatten()
+				.map(|e| e.display_name.clone())
+		});
+		let gql_type: String = enum_name.clone().unwrap_or_else(|| base_gql_type.to_string());
+		let is_enum = enum_name.is_some();
 		let field_name = column_field_name(&col.name);
-		let type_ref =
-			if col.is_nullable { TypeRef::named(gql_type) } else { TypeRef::named_nn(gql_type) };
+		// An array is `[T]` with nullable elements, `[T]!` when the column is `NOT NULL`.
+		let type_ref = match (is_list, col.is_nullable) {
+			(false, true) => TypeRef::named(&gql_type),
+			(false, false) => TypeRef::named_nn(&gql_type),
+			(true, true) => TypeRef::named_list(&gql_type),
+			(true, false) => TypeRef::named_list_nn(&gql_type),
+		};
 		let col_name = col.name.clone();
+		let nullable = col.is_nullable;
 		if !entity_fields.claim(&field_name) {
 			continue;
 		}
 		entity_obj = entity_obj.field(Field::new(field_name, type_ref, move |ctx| {
 			let col = col_name.clone();
+			let gql_type = gql_type.clone();
 			FieldFuture::new(async move {
 				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
-				if is_enum {
-					// async-graphql requires GqlValue::Enum for enum fields.
-					Ok(parent
-						.get(&col)
-						.and_then(|v| v.as_str())
-						.map(|s| GqlValue::Enum(Name::new(s))))
-				} else {
-					Ok(json_field_to_gql_value(parent, &col))
-				}
+				let value = match parent.get(&col) {
+					Some(value) => output_value(&gql_type, is_enum, is_list, value),
+					None => Ok(None),
+				};
+				null_on_error(&ctx, nullable, value)
 			})
 		}));
 	}
@@ -1132,13 +1157,6 @@ fn table_filter_info(
 	}
 
 	ctx
-}
-
-// ── Value helpers ─────────────────────────────────────────────────────────────
-
-fn json_field_to_gql_value(row: &serde_json::Value, field: &str) -> Option<GqlValue> {
-	let v = row.get(field)?.clone();
-	GqlValue::from_json(v).ok()
 }
 
 #[cfg(test)]

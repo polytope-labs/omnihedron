@@ -218,12 +218,15 @@ fn json_filter() -> InputObject {
 
 // ── PostGraphile-compatible object types ────────────────────────────────────
 
-fn object_field_resolver(
+/// Resolves `field_name` off a parent value that already is the GraphQL object. A `null` value
+/// is no value, so an object-typed field is `null` and not an object of nulls.
+pub(crate) fn object_field_resolver(
 	field_name: &'static str,
 ) -> impl Fn(ResolverContext) -> FieldFuture + Send + Sync {
 	move |ctx| {
 		let val = ctx.parent_value.as_value().and_then(|v| match v {
-			async_graphql::Value::Object(map) => map.get(field_name).cloned(),
+			async_graphql::Value::Object(map) =>
+				map.get(field_name).filter(|v| **v != async_graphql::Value::Null).cloned(),
 			_ => None,
 		});
 		FieldFuture::new(async move { Ok(val.map(FieldValue::value)) })
@@ -234,7 +237,7 @@ fn interval_type() -> Object {
 	Object::new("Interval")
 		.field(Field::new(
 			"seconds",
-			TypeRef::named(TypeRef::INT),
+			TypeRef::named(TypeRef::FLOAT),
 			object_field_resolver("seconds"),
 		))
 		.field(Field::new(
@@ -250,7 +253,7 @@ fn interval_type() -> Object {
 
 fn interval_input() -> InputObject {
 	InputObject::new("IntervalInput")
-		.field(InputValue::new("seconds", TypeRef::named(TypeRef::INT)))
+		.field(InputValue::new("seconds", TypeRef::named(TypeRef::FLOAT)))
 		.field(InputValue::new("minutes", TypeRef::named(TypeRef::INT)))
 		.field(InputValue::new("hours", TypeRef::named(TypeRef::INT)))
 		.field(InputValue::new("days", TypeRef::named(TypeRef::INT)))
@@ -260,8 +263,8 @@ fn interval_input() -> InputObject {
 
 fn point_type() -> Object {
 	Object::new("Point")
-		.field(Field::new("x", TypeRef::named(TypeRef::FLOAT), object_field_resolver("x")))
-		.field(Field::new("y", TypeRef::named(TypeRef::FLOAT), object_field_resolver("y")))
+		.field(Field::new("x", TypeRef::named_nn(TypeRef::FLOAT), object_field_resolver("x")))
+		.field(Field::new("y", TypeRef::named_nn(TypeRef::FLOAT), object_field_resolver("y")))
 }
 
 fn point_input() -> InputObject {

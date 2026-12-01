@@ -36,8 +36,8 @@ use crate::{
 	config::Config,
 	hot_reload::listener::hash_name,
 	introspection::TableInfo,
-	resolvers::connection::row_to_json,
 	schema::inflector::{table_to_connection_field, table_to_type_name},
+	sql::values::{row_to_json, select_list},
 };
 
 /// Register subscription fields for every table.
@@ -93,6 +93,7 @@ pub fn register_subscriptions(
 		let pool_clone = pool.clone();
 		let cfg_clone = cfg.clone();
 		let table_name = table.name.clone();
+		let table_info = Arc::new(table.clone());
 		let schema_name = cfg.name.clone();
 
 		let sub_field =
@@ -100,6 +101,7 @@ pub fn register_subscriptions(
 				let pool = pool_clone.clone();
 				let cfg = cfg_clone.clone();
 				let table = table_name.clone();
+				let table_info = table_info.clone();
 				let schema = schema_name.clone();
 
 				// Move ctx into the async block so the future's lifetime is bound to 'a,
@@ -151,7 +153,7 @@ pub fn register_subscriptions(
 						pool,
 						cfg,
 						schema,
-						table,
+						table_info,
 						channel,
 						filter_ids,
 						filter_mutations,
@@ -181,7 +183,7 @@ async fn create_subscription_stream(
 	pool: Arc<Pool>,
 	cfg: Arc<Config>,
 	schema: String,
-	table: String,
+	table: Arc<TableInfo>,
 	channel: String,
 	filter_ids: Vec<String>,
 	filter_mutations: Vec<String>,
@@ -250,7 +252,7 @@ async fn handle_notification(
 	notif: tokio_postgres::Notification,
 	pool: Arc<Pool>,
 	schema: String,
-	table: String,
+	table: Arc<TableInfo>,
 	filter_ids: Vec<String>,
 	filter_mutations: Vec<String>,
 ) -> Option<async_graphql::Result<Value>> {
@@ -303,11 +305,13 @@ async fn handle_notification(
 async fn fetch_entity(
 	pool: &Pool,
 	schema: &str,
-	table: &str,
+	table: &TableInfo,
 	id: &str,
 ) -> anyhow::Result<Option<Value>> {
 	let client = crate::db::checkout(pool).await?;
-	let sql = format!(r#"SELECT * FROM "{schema}"."{table}" WHERE id = $1 LIMIT 1"#);
+	let select = select_list(table, None, "t");
+	let sql =
+		format!(r#"SELECT {select} FROM "{schema}"."{}" AS t WHERE t.id = $1 LIMIT 1"#, table.name);
 	let start = std::time::Instant::now();
 	let rows = client.query(&sql, &[&id]).await?;
 	crate::metrics::record_sql_query("select", start.elapsed().as_secs_f64());

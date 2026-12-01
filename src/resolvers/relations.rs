@@ -30,8 +30,8 @@ use crate::{
 	config::Config,
 	resolvers::{
 		connection::{
-			extract_order_cols, json_to_pg_params, parse_distinct, parse_orderby,
-			push_tiebreaker_clauses, reverse_order_clause, row_to_json, unique_tiebreak_cols,
+			extract_order_cols, parse_distinct, parse_orderby, push_tiebreaker_clauses,
+			reverse_order_clause, unique_tiebreak_cols,
 		},
 		dataloader::{RelationKey, RelationLoader},
 	},
@@ -39,6 +39,7 @@ use crate::{
 	sql::{
 		filter::{FilterContext, build_filter_sql},
 		pagination::{PaginationArgs, resolve_pagination},
+		values::{json_to_pg_params, row_to_json, select_list, table_info},
 	},
 };
 
@@ -119,7 +120,7 @@ pub async fn resolve_forward_relation(
 		id: id_str,
 		schema,
 		table: foreign_table.to_string(),
-		columns,
+		select: select_list(table_info(ctx, foreign_table)?, Some(&columns), "t"),
 		is_historical: foreign_is_historical,
 		block_height: inherited_height,
 	};
@@ -164,8 +165,9 @@ pub async fn resolve_backward_single(
 	}
 
 	let where_clause = format!("WHERE {}", where_parts.join(" AND "));
+	let select = select_list(table_info(ctx, child_table)?, None, "t");
 	let sql = format!(
-		r#"SELECT * FROM "{schema}"."{child_table}" AS t {where_clause} ORDER BY t._id ASC LIMIT 1"#
+		r#"SELECT {select} FROM "{schema}"."{child_table}" AS t {where_clause} ORDER BY t._id ASC LIMIT 1"#
 	);
 
 	let req_client = ctx
@@ -357,8 +359,9 @@ pub async fn resolve_backward_relation(
 
 	let needs_total = ctx.look_ahead().field("totalCount").exists();
 
+	let select = select_list(table_info(ctx, child_table)?, None, "t");
 	let sql = format!(
-		r#"SELECT {distinct_clause}t.* FROM "{schema}"."{child_table}" AS t {where_clause} {order_clause} LIMIT {limit} OFFSET {}"#,
+		r#"SELECT {distinct_clause}{select} FROM "{schema}"."{child_table}" AS t {where_clause} {order_clause} LIMIT {limit} OFFSET {}"#,
 		pagination.offset
 	);
 
@@ -494,8 +497,9 @@ pub async fn resolve_many_to_many(
 		v => v.to_string(),
 	};
 
+	let select = select_list(table_info(ctx, target_table)?, None, "b");
 	let sql = format!(
-		r#"SELECT b.*, COUNT(*) OVER() AS __total_count FROM "{schema}"."{target_table}" AS b
+		r#"SELECT {select}, COUNT(*) OVER() AS __total_count FROM "{schema}"."{target_table}" AS b
 		   JOIN "{schema}"."{junction_table}" AS j ON j."{fk_to_target}" = b."id"
 		   WHERE j."{fk_to_source}" = $1
 		   ORDER BY b.id ASC LIMIT {first} OFFSET {offset}"#
