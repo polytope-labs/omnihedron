@@ -361,8 +361,9 @@ pub fn build_schema(
 			Field::new("_metadata", TypeRef::named("_Metadata"), move |ctx| {
 				let cfg = cfg_m.clone();
 				FieldFuture::new(async move {
-					let maybe = resolvers::metadata::resolve_metadata(&ctx, &cfg).await?;
-					Ok(maybe.map(FieldValue::owned_any))
+					// Both fields are nullable: a failure is `null` plus an error with a path.
+					let maybe = resolvers::metadata::resolve_metadata(&ctx, &cfg).await;
+					Ok(null_on_error(&ctx, true, maybe)?.map(FieldValue::owned_any))
 				})
 			})
 			.argument(InputValue::new("chainId", TypeRef::named(TypeRef::STRING))),
@@ -370,11 +371,11 @@ pub fn build_schema(
 
 		let cfg_m2 = cfg.clone();
 		query = query.field(
-			Field::new("_metadatas", TypeRef::named_nn("_Metadatas"), move |ctx| {
+			Field::new("_metadatas", TypeRef::named("_Metadatas"), move |ctx| {
 				let cfg = cfg_m2.clone();
 				FieldFuture::new(async move {
-					let maybe = resolvers::metadata::resolve_metadatas(&ctx, &cfg).await?;
-					Ok(maybe.map(FieldValue::owned_any))
+					let maybe = resolvers::metadata::resolve_metadatas(&ctx, &cfg).await;
+					Ok(null_on_error(&ctx, true, maybe)?.map(FieldValue::owned_any))
 				})
 			})
 			.argument(InputValue::new("after", TypeRef::named("Cursor")))

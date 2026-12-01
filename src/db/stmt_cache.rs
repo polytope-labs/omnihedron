@@ -80,6 +80,7 @@ impl StmtCache {
 	}
 
 	/// Execute a query expecting zero or one row.
+	#[allow(dead_code)]
 	pub async fn query_opt(
 		&mut self,
 		client: &deadpool_postgres::Client,

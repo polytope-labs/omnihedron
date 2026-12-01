@@ -81,6 +81,7 @@ impl RequestClient {
 	}
 
 	/// Execute a query expecting zero or one row.
+	#[allow(dead_code)]
 	pub async fn query_opt(
 		&self,
 		sql: &str,
