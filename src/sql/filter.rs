@@ -107,6 +107,10 @@ pub const ARRAY_ANY_OPERATORS: [(&str, &str); 6] = [
 #[derive(Clone, Debug, Default)]
 pub struct FilterContext {
 	pub tables: HashMap<String, TableFilterInfo>,
+	/// The introspected definition of every table, keyed by table name. Use
+	/// [`TableInfo::column_for_field`] / [`TableInfo::column_for_enum`] to turn a
+	/// GraphQL name back into its column rather than re-deriving the column name.
+	pub infos: HashMap<String, std::sync::Arc<crate::introspection::model::TableInfo>>,
 }
 
 /// Translate a GraphQL filter input object on `table` into a SQL WHERE clause

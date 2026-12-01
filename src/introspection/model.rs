@@ -56,6 +56,27 @@ impl TableInfo {
 		})
 	}
 
+	/// The column whose GraphQL field name is `field`, e.g. `blockNumber` → `block_number`.
+	///
+	/// This is the reverse of [`crate::schema::inflector::column_field_name`]. Resolvers
+	/// must use it instead of converting the field name back to snake_case: that
+	/// conversion is lossy (`chainId` is the column `"chainId"`, not `chain_id`).
+	pub fn column_for_field(&self, field: &str) -> Option<&ColumnInfo> {
+		self.columns
+			.iter()
+			.find(|c| crate::schema::inflector::column_field_name(&c.name) == field)
+	}
+
+	/// The column whose enum name is `name`, e.g. `BLOCK_NUMBER` → `block_number`.
+	///
+	/// This is the reverse of [`crate::schema::inflector::column_enum_name`], for the
+	/// column part of `orderBy`, `distinct` and `groupBy` enum values.
+	pub fn column_for_enum(&self, name: &str) -> Option<&ColumnInfo> {
+		self.columns
+			.iter()
+			.find(|c| crate::schema::inflector::column_enum_name(&c.name) == name)
+	}
+
 	/// Returns `true` if the given column is covered by a single-column unique constraint,
 	/// indicating a one-to-one relationship when used as a foreign key.
 	pub fn is_column_unique(&self, col: &str) -> bool {
@@ -72,8 +93,7 @@ impl TableInfo {
 			self.foreign_keys.iter().map(|fk| fk.column.as_str()).collect();
 		self.public_columns()
 			.filter(|c| c.name != "id" && !fk_cols.contains(c.name.as_str()))
-			.count() ==
-			0
+			.count() == 0
 	}
 }
 

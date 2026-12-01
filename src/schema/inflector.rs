@@ -356,6 +356,59 @@ pub fn backward_relation_field(child_table: &str, fk_column: &str) -> String {
 	format!("{table_part}By{col_part}")
 }
 
+// ── One place for every GraphQL name ─────────────────────────────────────────
+//
+// The schema builder, the filter metadata and the resolvers must agree on names.
+// They all go through the functions below, so a naming rule is written once.
+
+/// GraphQL field name of a column, e.g. `block_number` → `blockNumber`.
+pub fn column_field_name(column: &str) -> String {
+	to_camel_case(column)
+}
+
+/// Enum name of a column as used in `orderBy` / `distinct` / `groupBy` values,
+/// e.g. `block_number` → `BLOCK_NUMBER`.
+pub fn column_enum_name(column: &str) -> String {
+	to_screaming_snake(column)
+}
+
+/// Field name of the forward relation that `fk` gives `table` (FK → one record).
+pub fn forward_relation_name(
+	_table: &crate::introspection::model::TableInfo,
+	fk: &crate::introspection::model::ForeignKey,
+) -> String {
+	forward_relation_field(&fk.column)
+}
+
+/// Field name, on `parent`, of the backward relation created by `fk` on `child`.
+///
+/// A unique foreign key gives a single record, any other a connection.
+pub fn backward_relation_name(
+	_parent: &crate::introspection::model::TableInfo,
+	child: &crate::introspection::model::TableInfo,
+	fk: &crate::introspection::model::ForeignKey,
+) -> String {
+	let tagged = if child.is_column_unique(&fk.column) {
+		fk.smart_tags.single_foreign_field_name.clone()
+	} else {
+		fk.smart_tags.foreign_field_name.clone()
+	};
+	tagged.unwrap_or_else(|| backward_relation_field(&child.name, &fk.column))
+}
+
+/// Name of the filter field, on `parent`'s filter input, for the backward relation
+/// created by `fk` on `child`.
+pub fn backward_relation_filter_name(
+	_parent: &crate::introspection::model::TableInfo,
+	child: &crate::introspection::model::TableInfo,
+	fk: &crate::introspection::model::ForeignKey,
+) -> String {
+	fk.smart_tags
+		.foreign_field_name
+		.clone()
+		.unwrap_or_else(|| backward_relation_field(&child.name, &fk.column))
+}
+
 /// Strip FK-style suffixes (`_id`, `_uuid`, `_fk`, etc.) from a column name.
 fn strip_fk_suffix(col: &str) -> &str {
 	for suffix in &["_id", "_uuid", "_fk"] {

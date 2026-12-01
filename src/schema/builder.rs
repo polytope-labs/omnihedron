@@ -29,9 +29,10 @@ use crate::{
 			filter_type_for as scalar_filter_for, list_filter_type_for, register_scalar_filters,
 		},
 		inflector::{
-			backward_relation_field, forward_relation_field, singularize,
-			table_to_connection_field, table_to_plural_type_name, table_to_single_field,
-			table_to_type_name, to_camel_case, to_screaming_snake,
+			backward_relation_filter_name, backward_relation_name, column_enum_name,
+			column_field_name, forward_relation_name, singularize, table_to_connection_field,
+			table_to_plural_type_name, table_to_single_field, table_to_type_name,
+			to_screaming_snake,
 		},
 		metadata::register_metadata_types,
 		subscriptions::register_subscriptions,
@@ -158,7 +159,7 @@ pub fn build_schema(
 		let fk_field_to_col: std::collections::HashMap<String, String> = table
 			.foreign_keys
 			.iter()
-			.map(|fk| (forward_relation_field(&fk.column), fk.column.clone()))
+			.map(|fk| (forward_relation_name(table, fk), fk.column.clone()))
 			.collect();
 		let fk_field_to_col = Arc::new(fk_field_to_col);
 
@@ -563,7 +564,7 @@ fn register_table_types(
 		// For enum columns use the resolved display name; fall back to scalar mapping.
 		let gql_type: &str = col.enum_display_name.as_deref().unwrap_or(base_gql_type);
 		let is_enum = col.enum_display_name.is_some();
-		let field_name = to_camel_case(&col.name);
+		let field_name = column_field_name(&col.name);
 		let type_ref =
 			if col.is_nullable { TypeRef::named(gql_type) } else { TypeRef::named_nn(gql_type) };
 		let col_name = col.name.clone();
@@ -590,7 +591,7 @@ fn register_table_types(
 	// ── Forward relation fields (FK → single related record) ───────────────
 	for fk in &table.foreign_keys {
 		let related_type = table_to_type_name(&fk.foreign_table);
-		let field_name = forward_relation_field(&fk.column); // e.g. author (from author_id)
+		let field_name = forward_relation_name(table, fk); // e.g. author (from author_id)
 		if !entity_fields.claim(&field_name) {
 			continue;
 		}
@@ -611,7 +612,7 @@ fn register_table_types(
 				.map(|t| {
 					t.foreign_keys
 						.iter()
-						.map(|fk| (forward_relation_field(&fk.column), fk.column.clone()))
+						.map(|fk| (forward_relation_name(t, fk), fk.column.clone()))
 						.collect()
 				})
 				.unwrap_or_default(),
@@ -644,7 +645,8 @@ fn register_table_types(
 			if fk.foreign_table == table.name {
 				let child_type_name = table_to_type_name(&other_table.name);
 				let child_plural_type_name = table_to_plural_type_name(&other_table.name);
-				let default_field_name = backward_relation_field(&other_table.name, &fk.column);
+				// One definition of the field name for both the single and the list form.
+				let field_name = backward_relation_name(table, other_table, fk);
 				let child_table = other_table.name.clone();
 				let fk_col = fk.column.clone();
 				let cfg_clone = cfg.clone();
@@ -654,13 +656,6 @@ fn register_table_types(
 				let is_unique = other_table.is_column_unique(&fk.column);
 
 				if is_unique {
-					// Use @singleForeignFieldName smart tag if available, else default
-					let field_name = fk
-						.smart_tags
-						.single_foreign_field_name
-						.clone()
-						.unwrap_or(default_field_name);
-
 					if !entity_fields.claim(&field_name) {
 						continue;
 					}
@@ -685,10 +680,6 @@ fn register_table_types(
 						},
 					));
 				} else {
-					// Use @foreignFieldName smart tag if available, else default
-					let field_name =
-						fk.smart_tags.foreign_field_name.clone().unwrap_or(default_field_name);
-
 					if !entity_fields.claim(&field_name) {
 						continue;
 					}
@@ -917,7 +908,7 @@ fn register_table_types(
 	}
 
 	for col in table.public_columns() {
-		let field_name = to_camel_case(&col.name);
+		let field_name = column_field_name(&col.name);
 		if !filter_fields.claim(&field_name) {
 			continue;
 		}
@@ -937,7 +928,7 @@ fn register_table_types(
 	// ── Forward relation filters + Exists filters ─────────────────────────
 	for fk in &table.foreign_keys {
 		let foreign_type = table_to_type_name(&fk.foreign_table);
-		let fk_field_name = forward_relation_field(&fk.column);
+		let fk_field_name = forward_relation_name(table, fk);
 		// Forward filter: e.g. `testAuthors: TestAuthorFilter`
 		let foreign_filter = format!("{foreign_type}Filter");
 		if filter_fields.claim(&fk_field_name) {
@@ -959,9 +950,7 @@ fn register_table_types(
 				let child_type = table_to_type_name(&other_table.name);
 				let child_filter = format!("{child_type}Filter");
 				let to_many_filter_name = format!("{type_name}ToMany{child_type}Filter");
-				let default_rel_name = backward_relation_field(&other_table.name, &fk.column);
-				let rel_field_name =
-					fk.smart_tags.foreign_field_name.clone().unwrap_or(default_rel_name);
+				let rel_field_name = backward_relation_filter_name(table, other_table, fk);
 
 				if !filter_fields.claim(&rel_field_name) {
 					continue;
@@ -985,7 +974,7 @@ fn register_table_types(
 	// ── OrderBy enum ───────────────────────────────────────────────────────
 	let mut orderby = Enum::new(&orderby_enum_name).item(EnumItem::new("NATURAL"));
 	for col in table.public_columns() {
-		let upper = to_screaming_snake(&col.name);
+		let upper = column_enum_name(&col.name);
 		orderby = orderby
 			.item(EnumItem::new(format!("{upper}_ASC")))
 			.item(EnumItem::new(format!("{upper}_DESC")));
@@ -1009,7 +998,7 @@ fn register_table_types(
 				for col in other_table.public_columns() {
 					let (_, is_numeric) = pg_type_to_graphql(&col.pg_type, &col.udt_name);
 					if is_numeric {
-						let col_upper = to_screaming_snake(&col.name);
+						let col_upper = column_enum_name(&col.name);
 						for agg in &["SUM", "AVERAGE", "MIN", "MAX"] {
 							orderby = orderby
 								.item(EnumItem::new(format!("{prefix}_{agg}_{col_upper}_ASC")))
@@ -1031,7 +1020,7 @@ fn register_table_types(
 			let singular_upper = to_screaming_snake(&singularize(&foreign_table.name));
 			let fk_upper = to_screaming_snake(&fk.column);
 			for col in foreign_table.public_columns() {
-				let col_upper = to_screaming_snake(&col.name);
+				let col_upper = column_enum_name(&col.name);
 				orderby = orderby
 					.item(EnumItem::new(format!("{singular_upper}_BY_{fk_upper}__{col_upper}_ASC")))
 					.item(EnumItem::new(format!(
@@ -1046,7 +1035,7 @@ fn register_table_types(
 	// ── Distinct enum ──────────────────────────────────────────────────────
 	let mut distinct = Enum::new(&distinct_enum_name);
 	for col in table.public_columns() {
-		let upper = to_screaming_snake(&col.name);
+		let upper = column_enum_name(&col.name);
 		distinct = distinct.item(EnumItem::new(upper));
 	}
 	builder = builder.register(distinct);
@@ -1075,6 +1064,10 @@ fn build_filter_context(tables: &[TableInfo], schema: &str, no_historical: bool)
 				(table.name.clone(), table_filter_info(table, tables, schema, no_historical))
 			})
 			.collect(),
+		infos: tables
+			.iter()
+			.map(|table| (table.name.clone(), Arc::new(table.clone())))
+			.collect(),
 	}
 }
 
@@ -1092,7 +1085,7 @@ fn table_filter_info(
 	for col in table.public_columns() {
 		if let Some(element_udt) = array_element_udt(col) {
 			ctx.array_columns.insert(
-				to_camel_case(&col.name),
+				column_field_name(&col.name),
 				ArrayColumn { json_elements: matches!(element_udt, "json" | "jsonb") },
 			);
 		}
@@ -1100,7 +1093,7 @@ fn table_filter_info(
 
 	// Forward relations + Exists
 	for fk in &table.foreign_keys {
-		let field_name = forward_relation_field(&fk.column);
+		let field_name = forward_relation_name(table, fk);
 		let foreign_is_historical = all_tables
 			.iter()
 			.find(|t| t.name == fk.foreign_table)
@@ -1124,8 +1117,7 @@ fn table_filter_info(
 	for other in all_tables {
 		for fk in &other.foreign_keys {
 			if fk.foreign_table == table.name {
-				let default_name = backward_relation_field(&other.name, &fk.column);
-				let rel_name = fk.smart_tags.foreign_field_name.clone().unwrap_or(default_name);
+				let rel_name = backward_relation_filter_name(table, other, fk);
 				ctx.backward_relations.insert(
 					rel_name,
 					BackwardRelInfo {

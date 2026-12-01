@@ -23,6 +23,8 @@ SET row_security = off;
 -- Name: app; Type: SCHEMA; Schema: -; Owner: -
 --
 
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
 CREATE SCHEMA app;
 
 
