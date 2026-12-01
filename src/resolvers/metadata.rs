@@ -335,3 +335,26 @@ async fn merge_indexer_metadata(meta: &mut serde_json::Map<String, Value>, index
 		},
 	}
 }
+
+/// Name of the argument that historical tables take: `"timestamp"` when the project
+/// keeps history by timestamp (`historicalStateEnabled = "timestamp"` in the metadata
+/// table), otherwise `"blockHeight"`.
+///
+/// This is the single definition; startup and hot reload both call it.
+pub async fn historical_arg_name(pool: &deadpool_postgres::Pool, schema: &str) -> String {
+	let client = match pool.get().await {
+		Ok(c) => c,
+		Err(_) => return "blockHeight".to_string(),
+	};
+	let sql = format!(
+		r#"SELECT value FROM "{schema}"."_metadata" WHERE key = 'historicalStateEnabled' LIMIT 1"#,
+	);
+	if let Ok(Some(row)) = client.query_opt(&sql, &[]).await {
+		if let Ok(val) = row.try_get::<_, serde_json::Value>(0) {
+			if val.as_str() == Some("timestamp") {
+				return "timestamp".to_string();
+			}
+		}
+	}
+	"blockHeight".to_string()
+}

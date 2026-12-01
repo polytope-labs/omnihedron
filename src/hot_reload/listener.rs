@@ -164,28 +164,9 @@ async fn try_build_schema(pool: &Arc<Pool>, cfg: &Arc<Config>) -> anyhow::Result
 	let enums = introspect_enums(pool, &cfg.name).await?;
 	let search_fns = introspect_search_functions(pool, &cfg.name).await?;
 	// Detect historical mode on every rebuild (it may have changed).
-	let hist_arg = detect_historical_mode(pool, &cfg.name).await;
+	let hist_arg = crate::resolvers::metadata::historical_arg_name(pool, &cfg.name).await;
 	let schema = build_schema(&tables, &enums, pool.clone(), cfg.clone(), &hist_arg, &search_fns)?;
 	Ok((schema, tables.len()))
-}
-
-/// Query `_metadata` for `historicalStateEnabled`.
-async fn detect_historical_mode(pool: &Pool, schema: &str) -> String {
-	let client = match pool.get().await {
-		Ok(c) => c,
-		Err(_) => return "blockHeight".to_string(),
-	};
-	let sql = format!(
-		r#"SELECT value FROM "{schema}"."_metadata" WHERE key = 'historicalStateEnabled' LIMIT 1"#,
-	);
-	if let Ok(Some(row)) = client.query_opt(&sql, &[]).await {
-		if let Ok(val) = row.try_get::<_, serde_json::Value>(0) {
-			if val.as_str() == Some("timestamp") {
-				return "timestamp".to_string();
-			}
-		}
-	}
-	"blockHeight".to_string()
 }
 
 async fn rebuild_schema(

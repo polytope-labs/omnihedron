@@ -79,7 +79,7 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
 	let search_fns = introspect_search_functions(&pool, &schema_name).await?;
 
 	// ── Detect historical mode ────────────────────────────────────────────────
-	let historical_arg = detect_historical_mode(&pool, &schema_name).await;
+	let historical_arg = resolvers::metadata::historical_arg_name(&pool, &schema_name).await;
 	info!(historical_arg = %historical_arg, "Historical argument name");
 
 	// ── Build GraphQL schema ──────────────────────────────────────────────────
@@ -200,29 +200,6 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
 
 	info!("Server shut down");
 	Ok(())
-}
-
-/// Query `_metadata` for `historicalStateEnabled`. Returns `"timestamp"` if the
-/// project uses timestamp-based history, otherwise `"blockHeight"`.
-async fn detect_historical_mode(pool: &deadpool_postgres::Pool, schema: &str) -> String {
-	let client = match pool.get().await {
-		Ok(c) => c,
-		Err(_) => return "blockHeight".to_string(),
-	};
-	// Try all metadata tables (plain _metadata or _metadata_0x*)
-	let sql = format!(
-		r#"SELECT value FROM "{schema}"."_metadata" WHERE key = 'historicalStateEnabled' LIMIT 1"#,
-	);
-	if let Ok(row) = client.query_opt(&sql, &[]).await {
-		if let Some(row) = row {
-			if let Ok(val) = row.try_get::<_, serde_json::Value>(0) {
-				if val.as_str() == Some("timestamp") {
-					return "timestamp".to_string();
-				}
-			}
-		}
-	}
-	"blockHeight".to_string()
 }
 
 fn setup_logging(cfg: &Config) {
