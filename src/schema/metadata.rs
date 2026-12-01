@@ -97,6 +97,19 @@ pub fn register_metadata_types(builder: SchemaBuilder) -> SchemaBuilder {
 		.field(scalar_field("latestSyncedPoiHeight", TypeRef::INT))
 		.field(scalar_field("dbSize", "BigInt"));
 
+	// `GetMetadataPlugin.ts` declares `_MetadatasEdge` although `_Metadatas` has no `edges`, so the
+	// type is listed by introspection and nothing can select it. async-graphql drops a type nothing
+	// refers to, unless it has a federation key.
+	let metadatas_edge = Object::new("_MetadatasEdge")
+		.key("cursor")
+		.field(scalar_field("cursor", "Cursor"))
+		.field(Field::new("node", TypeRef::named("_Metadata"), |ctx| {
+			FieldFuture::new(async move {
+				let parent = ctx.parent_value.try_downcast_ref::<Value>()?;
+				Ok(parent.get("node").cloned().map(FieldValue::owned_any))
+			})
+		}));
+
 	let metadatas = Object::new("_Metadatas")
 		.field(Field::new("totalCount", TypeRef::named_nn(TypeRef::INT), |ctx| {
 			FieldFuture::new(async move {
@@ -114,5 +127,9 @@ pub fn register_metadata_types(builder: SchemaBuilder) -> SchemaBuilder {
 			})
 		}));
 
-	builder.register(table_estimate).register(metadata).register(metadatas)
+	builder
+		.register(table_estimate)
+		.register(metadata)
+		.register(metadatas_edge)
+		.register(metadatas)
 }

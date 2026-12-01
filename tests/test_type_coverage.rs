@@ -214,8 +214,9 @@ async fn test_bytea_serialization() {
 	}
 	let client = TestClient::new(&rust_url());
 	let node = get_type_coverage_node(&client, "type-test-1").await;
+	// PostgreSQL's text for `bytea`, as PostGraphile returns it.
 	let val = node["colBytea"].as_str().expect("colBytea should be a hex string");
-	assert_eq!(val.to_lowercase(), "deadbeef");
+	assert_eq!(val.to_lowercase(), "\\xdeadbeef");
 }
 
 #[tokio::test]
@@ -439,7 +440,8 @@ async fn test_oid_serialization() {
 	}
 	let client = TestClient::new(&rust_url());
 	let node = get_type_coverage_node(&client, "type-test-1").await;
-	assert_eq!(node["colOid"], serde_json::json!(12345));
+	// `oid` is a `BigFloat`: text, so no digit is lost.
+	assert_eq!(node["colOid"], serde_json::json!("12345"));
 }
 
 // ─── Array type tests ───────────────────────────────────────────────────────
@@ -631,8 +633,8 @@ async fn test_bytea_array_serialization() {
 	let node = get_type_coverage_node(&client, "type-test-1").await;
 	let arr = node["colByteaArr"].as_array().expect("colByteaArr should be an array");
 	assert_eq!(arr.len(), 2);
-	assert_eq!(arr[0].as_str().unwrap().to_lowercase(), "cafe");
-	assert_eq!(arr[1].as_str().unwrap().to_lowercase(), "babe");
+	assert_eq!(arr[0].as_str().unwrap().to_lowercase(), "\\xcafe");
+	assert_eq!(arr[1].as_str().unwrap().to_lowercase(), "\\xbabe");
 }
 
 #[tokio::test]

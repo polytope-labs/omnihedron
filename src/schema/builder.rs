@@ -213,8 +213,9 @@ pub fn build_schema(
 		.argument(InputValue::new("orderByNull", TypeRef::named("NullOrder")));
 
 		if is_historical {
-			conn_field = conn_field
-				.argument(InputValue::new(historical_arg_name, TypeRef::named(TypeRef::STRING)));
+			for arg in historical_args(historical_arg_name) {
+				conn_field = conn_field.argument(arg);
+			}
 		}
 
 		if query_fields.claim(&connection_field) {
@@ -245,10 +246,9 @@ pub fn build_schema(
 			// Historical tables expose the same blockHeight/timestamp argument as the
 			// connection field so a specific version can be requested by id.
 			if is_historical {
-				single_fld = single_fld.argument(InputValue::new(
-					historical_arg_name,
-					TypeRef::named(TypeRef::STRING),
-				));
+				for arg in historical_args(historical_arg_name) {
+					single_fld = single_fld.argument(arg);
+				}
 			}
 
 			query = query.field(single_fld);
@@ -426,6 +426,15 @@ pub fn build_schema(
 	}
 
 	builder.finish().map_err(|e| anyhow::anyhow!("Schema build error: {e}"))
+}
+
+/// The arguments with which a historical table is read at a point in history: the name
+/// `@subql/query` exposes (`timestamp` or `blockHeight`, see `historical_arg_name`) and, for
+/// `timestamp`, also `blockHeight`, which this service took before. Resolvers accept either.
+fn historical_args(name: &str) -> impl Iterator<Item = InputValue> {
+	let names: &[&str] =
+		if name == "timestamp" { &["timestamp", "blockHeight"] } else { &["blockHeight"] };
+	names.iter().map(|name| InputValue::new(*name, TypeRef::named(TypeRef::STRING)))
 }
 
 // ── Helper: PageInfo ─────────────────────────────────────────────────────────
