@@ -13,7 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 //! HTTP request bodies and query strings, parsed the way the TypeScript service's Express stack
 //! parses them.
 //!
@@ -50,13 +49,9 @@ impl BodyError {
 
 	/// The JSON body the client receives.
 	pub fn body(&self) -> String {
-		let mut object = Map::new();
-		object.insert("statusCode".into(), self.status.into());
-		object.insert("message".into(), self.message.clone().into());
-		if self.named {
-			object.insert("error".into(), "Bad Request".into());
-		}
-		serde_json::to_string(&Value::Object(object)).unwrap_or_default()
+		let message = serde_json::to_string(&self.message).unwrap_or_default();
+		let name = if self.named { ",\"error\":\"Bad Request\"" } else { "" };
+		format!("{{\"statusCode\":{},\"message\":{message}{name}}}", self.status)
 	}
 }
 
@@ -75,7 +70,9 @@ fn essence(content_type: &str) -> String {
 fn parameter(content_type: &str, name: &str) -> Option<String> {
 	content_type.split(';').skip(1).find_map(|p| {
 		let (key, value) = p.split_once('=')?;
-		key.trim().eq_ignore_ascii_case(name).then(|| value.trim().trim_matches('"').to_owned())
+		key.trim()
+			.eq_ignore_ascii_case(name)
+			.then(|| value.trim().trim_matches('"').to_owned())
 	})
 }
 
@@ -114,13 +111,16 @@ pub fn parse_body(
 		},
 		"gzip" | "x-gzip" => inflate(GzDecoder::new(&body[..]))?,
 		"deflate" => inflate(ZlibDecoder::new(&body[..]))?,
-		other =>
-			return Err(BodyError::new(415, format!("unsupported content encoding \"{other}\""))),
+		other => {
+			return Err(BodyError::new(415, format!("unsupported content encoding \"{other}\"")));
+		},
 	};
 
 	// Only UTF-8 is decoded; the other `utf-*` charsets the parser lets through would be decoded
 	// by iconv, and nobody sends GraphQL that way.
-	if charset.to_ascii_lowercase().replace('_', "-") != "utf-8" && charset.to_ascii_lowercase() != "utf8" {
+	if charset.to_ascii_lowercase().replace('_', "-") != "utf-8" &&
+		charset.to_ascii_lowercase() != "utf8"
+	{
 		return Err(syntax_error("Unexpected token in JSON"));
 	}
 	let text = String::from_utf8_lossy(&raw);
@@ -133,13 +133,19 @@ pub fn parse_body(
 		// `strict`: only objects and arrays are accepted at the top level.
 		match text.trim_start_matches([' ', '\t', '\n', '\r']).chars().next() {
 			Some('{') | Some('[') => {},
-			Some(c) => return Err(syntax_error(format!("Unexpected token '{c}', \"{}\" is not valid JSON", text.chars().take(10).collect::<String>()))),
+			Some(c) => {
+				return Err(syntax_error(format!(
+					"Unexpected token '{c}', \"{}\" is not valid JSON",
+					text.chars().take(10).collect::<String>()
+				)));
+			},
 			None => return Err(syntax_error("Unexpected end of JSON input")),
 		}
 		serde_json::from_str(text).map_err(|e| syntax_error(e.to_string()))
 	} else {
-		let pairs: Vec<(String, String)> =
-			form_urlencoded::parse(text.as_bytes()).map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+		let pairs: Vec<(String, String)> = form_urlencoded::parse(text.as_bytes())
+			.map(|(k, v)| (k.into_owned(), v.into_owned()))
+			.collect();
 		if pairs.len() > PARAMETER_LIMIT {
 			return Err(BodyError::new(413, "too many parameters"));
 		}
@@ -155,7 +161,9 @@ fn syntax_error(message: impl Into<String>) -> BodyError {
 fn inflate(decoder: impl Read) -> Result<Vec<u8>, BodyError> {
 	let mut out = Vec::new();
 	let mut limited = decoder.take(BODY_LIMIT as u64 + 1);
-	limited.read_to_end(&mut out).map_err(|e| BodyError::new(400, zlib_message(&e)))?;
+	limited
+		.read_to_end(&mut out)
+		.map_err(|e| BodyError::new(400, zlib_message(&e)))?;
 	if out.len() > BODY_LIMIT {
 		return Err(BodyError::too_large());
 	}
@@ -224,7 +232,11 @@ mod tests {
 
 	const JSON: Option<&str> = Some("application/json");
 
-	fn body(content_type: Option<&str>, encoding: Option<&str>, data: &[u8]) -> Result<Value, BodyError> {
+	fn body(
+		content_type: Option<&str>,
+		encoding: Option<&str>,
+		data: &[u8],
+	) -> Result<Value, BodyError> {
 		parse_body(content_type, encoding, Some(data.len()), Bytes::copy_from_slice(data))
 	}
 
@@ -236,14 +248,29 @@ mod tests {
 
 	#[test]
 	fn other_content_types_leave_an_empty_object() {
-		for ct in [None, Some("text/plain"), Some("application/graphql"), Some("application/graphql+json"), Some("multipart/form-data; boundary=x"), Some("text/json")] {
-			assert_eq!(body(ct, None, br#"{"query":"{a}"}"#).unwrap(), serde_json::json!({}), "{ct:?}");
+		for ct in [
+			None,
+			Some("text/plain"),
+			Some("application/graphql"),
+			Some("application/graphql+json"),
+			Some("multipart/form-data; boundary=x"),
+			Some("text/json"),
+		] {
+			assert_eq!(
+				body(ct, None, br#"{"query":"{a}"}"#).unwrap(),
+				serde_json::json!({}),
+				"{ct:?}"
+			);
 		}
 	}
 
 	#[test]
 	fn content_type_matching_ignores_case_and_parameters() {
-		for ct in ["APPLICATION/JSON", "application/json; charset=utf-8", "application/json;charset=UTF-8"] {
+		for ct in [
+			"APPLICATION/JSON",
+			"application/json; charset=utf-8",
+			"application/json;charset=UTF-8",
+		] {
 			assert!(body(Some(ct), None, br#"{"a":1}"#).unwrap().is_object(), "{ct}");
 		}
 	}
@@ -274,16 +301,25 @@ mod tests {
 		data.extend_from_slice(b"\"\"}");
 		assert_eq!(data.len(), BODY_LIMIT + 1);
 		let error = body(JSON, None, &data).unwrap_err();
-		assert_eq!((error.status, error.body()), (413, r#"{"statusCode":413,"message":"request entity too large"}"#.into()));
+		assert_eq!(
+			(error.status, error.body()),
+			(413, r#"{"statusCode":413,"message":"request entity too large"}"#.into())
+		);
 		data.pop();
 		assert!(body(JSON, None, &data).is_ok());
 	}
 
 	#[test]
 	fn unsupported_charset_and_encoding_are_415() {
-		assert_eq!(body(Some("application/json; charset=latin1"), None, b"{}").unwrap_err().body(), r#"{"statusCode":415,"message":"unsupported charset \"LATIN1\""}"#);
+		assert_eq!(
+			body(Some("application/json; charset=latin1"), None, b"{}").unwrap_err().body(),
+			r#"{"statusCode":415,"message":"unsupported charset \"LATIN1\""}"#
+		);
 		assert_eq!(body(JSON, Some("br"), b"{}").unwrap_err().status, 415);
-		assert_eq!(body(JSON, Some("foo"), b"{}").unwrap_err().message, "unsupported content encoding \"foo\"");
+		assert_eq!(
+			body(JSON, Some("foo"), b"{}").unwrap_err().message,
+			"unsupported content encoding \"foo\""
+		);
 	}
 
 	fn gzip(data: &[u8]) -> Vec<u8> {
@@ -314,7 +350,12 @@ mod tests {
 
 	#[test]
 	fn urlencoded_bodies_become_objects() {
-		let v = body(Some("application/x-www-form-urlencoded"), None, b"query=%7B+a+%7D&operationName=").unwrap();
+		let v = body(
+			Some("application/x-www-form-urlencoded"),
+			None,
+			b"query=%7B+a+%7D&operationName=",
+		)
+		.unwrap();
 		assert_eq!(v, serde_json::json!({"query": "{ a }", "operationName": ""}));
 	}
 

@@ -13,7 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 //! A port of Apollo Server 3's `runHttpQuery` and request pipeline, as the TypeScript service
 //! runs them: which requests are errors, with which status, code and headers, and what a
 //! successful response contains.
@@ -24,10 +23,7 @@
 
 use std::{
 	collections::HashMap,
-	sync::{
-		Arc, Mutex,
-		atomic::Ordering,
-	},
+	sync::{Arc, Mutex, atomic::Ordering},
 };
 
 use async_graphql::{
@@ -35,7 +31,7 @@ use async_graphql::{
 	dynamic::Schema,
 	parser::{
 		parse_query,
-		types::{ExecutableDocument, OperationDefinition},
+		types::{ExecutableDocument, OperationDefinition, OperationType},
 	},
 };
 use axum::http::Method;
@@ -116,8 +112,8 @@ impl ApqCache {
 
 	fn set(&self, hash: String, query: String) {
 		let mut cache = self.0.lock().expect("apq lock");
-		if cache.len() >= Self::CAPACITY
-			&& let Some(evicted) = cache.keys().next().cloned()
+		if cache.len() >= Self::CAPACITY &&
+			let Some(evicted) = cache.keys().next().cloned()
 		{
 			cache.remove(&evicted);
 		}
@@ -177,15 +173,15 @@ fn parse_params(raw: &Json) -> Result<Params, Reply> {
 		variables: object.get("variables").cloned(),
 		extensions: object.get("extensions").cloned(),
 	};
-	if let Some(Json::String(s)) = &params.extensions
-		&& !s.is_empty()
+	if let Some(Json::String(s)) = &params.extensions &&
+		!s.is_empty()
 	{
 		params.extensions =
 			Some(serde_json::from_str(s).map_err(|_| bad("Extensions are invalid JSON."))?);
 	}
-	if let Some(query) = &params.query
-		&& truthy(query)
-		&& !query.is_string()
+	if let Some(query) = &params.query &&
+		truthy(query) &&
+		!query.is_string()
 	{
 		return Err(bad(if query.get("kind").is_some_and(|k| k == "Document") {
 			"GraphQL queries must be strings. It looks like you're sending the internal graphql-js representation of a parsed query in your request instead of a request in the GraphQL query language. You can convert an AST to a string using the `print` function from `graphql`, or use a client like `apollo-client` which converts the internal representation to a string for you."
@@ -193,8 +189,8 @@ fn parse_params(raw: &Json) -> Result<Params, Reply> {
 			"GraphQL queries must be strings."
 		}));
 	}
-	if let Some(Json::String(s)) = &params.variables
-		&& !s.is_empty()
+	if let Some(Json::String(s)) = &params.variables &&
+		!s.is_empty()
 	{
 		params.variables =
 			Some(serde_json::from_str(s).map_err(|_| bad("Variables are invalid JSON."))?);
@@ -210,8 +206,12 @@ pub async fn run_http_query(ctx: &Ctx<'_>, method: &Method, payload: Json) -> Re
 		_ => true,
 	};
 	match *method {
-		Method::POST if empty =>
-			return Reply::text(400, "POST body missing, invalid Content-Type, or JSON object has no keys."),
+		Method::POST if empty => {
+			return Reply::text(
+				400,
+				"POST body missing, invalid Content-Type, or JSON object has no keys.",
+			);
+		},
 		Method::GET if empty => return Reply::text(400, "GET query missing."),
 		Method::POST | Method::GET => {},
 		_ => {
@@ -263,11 +263,7 @@ pub async fn run_http_query(ctx: &Ctx<'_>, method: &Method, payload: Json) -> Re
 	let mut reply = if done.data.is_none() && !done.errors.is_empty() {
 		Reply::errors(status, &done.errors, done.headers)
 	} else {
-		Reply::json(
-			status,
-			&Body { errors: &done.errors, data: done.data.as_ref() },
-			done.headers,
-		)
+		Reply::json(status, &Body { errors: &done.errors, data: done.data.as_ref() }, done.headers)
 	};
 	if done.data.is_none() && done.errors.is_empty() {
 		reply.status = status;
@@ -305,6 +301,7 @@ async fn process(ctx: &Ctx<'_>, params: Params, batched: bool, method: &Method) 
 	let Outcome { errors, data, status } = outcome;
 	let body = serde_json::to_string(&Body { errors: &errors, data: data.as_ref() })
 		.unwrap_or_else(|_| "{}".into());
+	crate::metrics::record_response_size(body.len());
 	Processed { errors, data, status, headers, body }
 }
 
@@ -315,8 +312,12 @@ struct Outcome {
 }
 
 impl Outcome {
-	/// A request that failed before it ran.
-	fn failed(errors: Vec<ServerError>, status: Option<u16>) -> Self {
+	/// A request that failed before it ran. Apollo's pipeline errors carry no `locations`; only
+	/// the errors of fields that ran do.
+	fn failed(mut errors: Vec<ServerError>, status: Option<u16>) -> Self {
+		for error in &mut errors {
+			error.locations.clear();
+		}
 		Self { errors, data: None, status }
 	}
 }
@@ -331,9 +332,8 @@ async fn process_inner(
 	complexity: &mut Option<usize>,
 	headers: &mut Vec<(&'static str, String)>,
 ) -> Outcome {
-	let fail = |message: &str| {
-		Outcome::failed(vec![coded(message, None, INTERNAL_SERVER_ERROR)], None)
-	};
+	let fail =
+		|message: &str| Outcome::failed(vec![coded(message, None, INTERNAL_SERVER_ERROR)], None);
 
 	// ── Persisted queries ───────────────────────────────────────────────────────────────────
 	let persisted = params
@@ -388,6 +388,20 @@ async fn process_inner(
 	};
 	if let Err(errors) = guard::check_fragments(&doc) {
 		return Outcome::failed(errors, None);
+	}
+	// A root type that does not exist. The TypeScript service answers this from the complexity
+	// plugin with a 400, which is where the request ends up in the pipeline as well.
+	if let Ok((_, op)) = select_operation(&doc, params.operation_name.as_ref()) {
+		let registry = ctx.schema.registry();
+		let missing = match op.node.ty {
+			OperationType::Query => false,
+			OperationType::Mutation => registry.mutation_type.is_none(),
+			OperationType::Subscription => registry.subscription_type.is_none(),
+		};
+		if missing {
+			let message = format!("Schema is not configured for {}s.", op.node.ty);
+			return fail(&message);
+		}
 	}
 
 	// ── What graphql-js would find at execution, held back until validation and the limits ─
@@ -448,8 +462,10 @@ async fn process_inner(
 
 	// ── Execute ─────────────────────────────────────────────────────────────────────────────
 	let start = std::time::Instant::now();
-	let loader =
-		async_graphql::dataloader::DataLoader::new(RelationLoader::new(ctx.pool.clone()), tokio::spawn);
+	let loader = async_graphql::dataloader::DataLoader::new(
+		RelationLoader::new(ctx.pool.clone()),
+		tokio::spawn,
+	);
 	let client = match crate::db::RequestClient::new(ctx.pool).await {
 		Ok(c) => Arc::new(c),
 		Err(e) => {
@@ -464,16 +480,12 @@ async fn process_inner(
 	if let Some(name) = &engine_operation {
 		request.operation_name = Some(name.clone());
 	}
-	let request = request
-		.data(ctx.cfg.name.clone())
-		.data(loader)
-		.data(client)
-		.data(state.clone());
+	let request = request.data(ctx.cfg.name.clone()).data(loader).data(client).data(state.clone());
 	let mut response = ctx.schema.execute(request).await;
 
 	*complexity = *state.complexity.lock().expect("complexity lock");
-	if state.hooks_passed.load(Ordering::Acquire)
-		&& let Some((hash, query)) = register
+	if state.hooks_passed.load(Ordering::Acquire) &&
+		let Some((hash, query)) = register
 	{
 		ctx.apq.set(hash, query);
 	}
@@ -494,12 +506,15 @@ async fn process_inner(
 
 	// ── Shape the result like graphql-js ────────────────────────────────────────────────────
 	let mut data = response.data;
-	let mut errors: Vec<ServerError> = std::mem::take(&mut *state.field_errors.lock().expect("lock"));
+	let mut errors: Vec<ServerError> =
+		std::mem::take(&mut *state.field_errors.lock().expect("lock"));
 	let dropped = std::mem::take(&mut response.errors);
 	shape::null_holders(&mut data, &dropped);
 	errors.extend(dropped);
-	let mut errors: Vec<ServerError> =
-		errors.into_iter().map(|e| with_default_code(e, INTERNAL_SERVER_ERROR)).collect();
+	let mut errors: Vec<ServerError> = errors
+		.into_iter()
+		.map(|e| with_default_code(e, INTERNAL_SERVER_ERROR))
+		.collect();
 
 	let mut real_root_field = false;
 	if let Ok((_, op)) = select_operation(&state.doc, params.operation_name.as_ref()) {
@@ -535,7 +550,7 @@ fn select_operation<'a>(
 				(Some(op), None) => Ok(op),
 				(None, _) => Err(err("Must provide an operation.".into())),
 				_ => Err(err(
-					"Must provide operation name if query contains multiple operations.".into(),
+					"Must provide operation name if query contains multiple operations.".into()
 				)),
 			}
 		},
@@ -546,7 +561,9 @@ fn select_operation<'a>(
 				other => other.to_string(),
 			};
 			name.as_str()
-				.and_then(|wanted| doc.operations.iter().find(|(n, _)| n.map(Name::as_str) == Some(wanted)))
+				.and_then(|wanted| {
+					doc.operations.iter().find(|(n, _)| n.map(Name::as_str) == Some(wanted))
+				})
 				.ok_or_else(|| err(format!("Unknown operation named \"{shown}\".")))
 		},
 	}
@@ -591,7 +608,10 @@ fn parse_error(error: &async_graphql::parser::Error) -> ServerError {
 			"GRAPHQL_VALIDATION_FAILED",
 		),
 		E::RecursionLimitExceeded => coded(
-			format!("Syntax Error: Query nesting exceeds the maximum depth of {}.", guard::MAX_RECURSION_DEPTH),
+			format!(
+				"Syntax Error: Query nesting exceeds the maximum depth of {}.",
+				guard::MAX_RECURSION_DEPTH
+			),
 			None,
 			"GRAPHQL_PARSE_FAILED",
 		),

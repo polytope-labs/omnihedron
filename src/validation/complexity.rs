@@ -13,7 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 use std::collections::HashMap;
 
 use async_graphql::{
@@ -33,14 +32,14 @@ use super::{INTERNAL_SERVER_ERROR, coded, variables::coerce_variable_values};
 ///
 /// What it counts, as the TypeScript code does:
 ///
-/// - a field costs 1 plus the cost of its sub-selection; `__typename`, `__schema` and `__type`
-///   are not in a type's field map and cost nothing, nested fields included;
+/// - a field costs 1 plus the cost of its sub-selection; `__typename`, `__schema` and `__type` are
+///   not in a type's field map and cost nothing, nested fields included;
 /// - the fields of one object type add up; on an interface the cost is the largest over its
 ///   possible types, so `... on A` fragments compete with each other;
 /// - `@skip` / `@include` are evaluated with the coerced variables, defaults included;
 /// - `first` / `last` do not multiply anything;
-/// - with an `operation_name` only that operation counts, otherwise every operation in the
-///   document is added up, which is what the TypeScript plugin passes to the library.
+/// - with an `operation_name` only that operation counts, otherwise every operation in the document
+///   is added up, which is what the TypeScript plugin passes to the library.
 ///
 /// `variables` are the raw JSON variables of the request. They are coerced per operation; when
 /// that fails the variables count as absent, exactly as the library falls back to `{}`.
@@ -57,9 +56,8 @@ pub fn query_complexity(
 		if operation_name.is_some_and(|wanted| name.map(Name::as_str) != Some(wanted)) {
 			continue;
 		}
-		walker.vars =
-			coerce_variable_values(registry, &op.node.variable_definitions, variables)
-				.unwrap_or_default();
+		walker.vars = coerce_variable_values(registry, &op.node.variable_definitions, variables)
+			.unwrap_or_default();
 		let root = match op.node.ty {
 			OperationType::Query => Some(registry.query_type.as_str()),
 			OperationType::Mutation => registry.mutation_type.as_deref(),
@@ -121,7 +119,10 @@ impl Walker<'_> {
 			match &item.node {
 				Selection::Field(f) => {
 					// `__typename` & co. are not in the field map: no cost, and not looked into.
-					let Some(def) = fields.and_then(|fields| fields.get(f.node.name.node.as_str()))
+					let name = f.node.name.node.as_str();
+					let Some(def) = fields
+						.filter(|_| !name.starts_with("__"))
+						.and_then(|fields| fields.get(name))
 					else {
 						continue;
 					};
@@ -146,7 +147,8 @@ impl Walker<'_> {
 					else {
 						continue;
 					};
-					let cost = self.node_complexity(&fragment.node.selection_set.node, on, collected)?;
+					let cost =
+						self.node_complexity(&fragment.node.selection_set.node, on, collected)?;
 					add(&mut costs, cost, &self.possible_types(target));
 				},
 				Selection::InlineFragment(f) => {
@@ -178,7 +180,11 @@ impl Walker<'_> {
 		for (name, arg_def) in &def.args {
 			let Some(arg) = field.get_argument(name) else { continue };
 			let non_null = arg_def.ty.ends_with('!');
-			let is_null = match arg.node.clone().into_const_with(|name| self.vars.get(&name).cloned().ok_or(name)) {
+			let is_null = match arg
+				.node
+				.clone()
+				.into_const_with(|name| self.vars.get(&name).cloned().ok_or(name))
+			{
 				Err(var) => {
 					if arg_def.default_value.is_none() && non_null {
 						return Some(coded(
@@ -216,7 +222,11 @@ pub fn is_skipped(
 		};
 		let Some(arg) = directive.node.get_argument("if") else { continue };
 		// Variables are replaced by their coerced values; a literal or a variable, null is null.
-		let value = match arg.node.clone().into_const_with(|name| vars.get(&name).cloned().ok_or(name)) {
+		let value = match arg
+			.node
+			.clone()
+			.into_const_with(|name| vars.get(&name).cloned().ok_or(name))
+		{
 			Err(var) => {
 				return Err(coded(
 					format!(
@@ -278,21 +288,39 @@ mod tests {
 			})
 		};
 		Schema::build("Query", None, None)
-			.register(Interface::new("Node").field(InterfaceField::new("id", TypeRef::named(TypeRef::INT))))
-			.register(Object::new("A").implement("Node").field(leaf("id")).field(leaf("x")).field(leaf("y")).field(object("C")))
+			.register(
+				Interface::new("Node")
+					.field(InterfaceField::new("id", TypeRef::named(TypeRef::INT))),
+			)
+			.register(
+				Object::new("A")
+					.implement("Node")
+					.field(leaf("id"))
+					.field(leaf("x"))
+					.field(leaf("y"))
+					.field(object("C")),
+			)
 			.register(Object::new("B").implement("Node").field(leaf("id")).field(leaf("x")))
 			.register(Object::new("C").field(leaf("z")))
 			.register(
 				Object::new("Query")
-					.field(Field::new("a", TypeRef::named("A"), |_| FieldFuture::new(async { Ok(None::<FieldValue>) })))
+					.field(Field::new("a", TypeRef::named("A"), |_| {
+						FieldFuture::new(async { Ok(None::<FieldValue>) })
+					}))
 					.field(
-						Field::new("b", TypeRef::named("B"), |_| FieldFuture::new(async { Ok(None::<FieldValue>) }))
-							.argument(InputValue::new("first", TypeRef::named(TypeRef::INT))),
+						Field::new("b", TypeRef::named("B"), |_| {
+							FieldFuture::new(async { Ok(None::<FieldValue>) })
+						})
+						.argument(InputValue::new("first", TypeRef::named(TypeRef::INT))),
 					)
-					.field(Field::new("n", TypeRef::named("Node"), |_| FieldFuture::new(async { Ok(None::<FieldValue>) })))
+					.field(Field::new("n", TypeRef::named("Node"), |_| {
+						FieldFuture::new(async { Ok(None::<FieldValue>) })
+					}))
 					.field(
-						Field::new("flag", TypeRef::named(TypeRef::INT), |_| FieldFuture::new(async { Ok(None::<FieldValue>) }))
-							.argument(InputValue::new("on", TypeRef::named_nn(TypeRef::BOOLEAN))),
+						Field::new("flag", TypeRef::named(TypeRef::INT), |_| {
+							FieldFuture::new(async { Ok(None::<FieldValue>) })
+						})
+						.argument(InputValue::new("on", TypeRef::named_nn(TypeRef::BOOLEAN))),
 					),
 			)
 			.finish()
@@ -366,7 +394,9 @@ mod tests {
 	fn a_missing_directive_variable_is_an_error() {
 		let q = "query($w: Boolean!) { a @include(if: $w) { x } }";
 		assert!(
-			cost_with(q, None, json!({})).unwrap_err().contains("was provided the variable \"$w\"")
+			cost_with(q, None, json!({}))
+				.unwrap_err()
+				.contains("was provided the variable \"$w\"")
 		);
 		// A variable that fails coercion counts as absent, which is the same error.
 		assert!(cost_with(q, None, json!({"w": "true"})).is_err());

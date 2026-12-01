@@ -77,7 +77,7 @@ pub fn check_source_nesting(source: &str) -> Result<(), ServerError> {
 				while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
 					i += 1;
 				},
-			b'"' =>
+			b'"' => {
 				if bytes[i..].starts_with(b"\"\"\"") {
 					i += 3;
 					while i < bytes.len() && !bytes[i..].starts_with(b"\"\"\"") {
@@ -90,7 +90,8 @@ pub fn check_source_nesting(source: &str) -> Result<(), ServerError> {
 					while i < bytes.len() && bytes[i] != b'"' && bytes[i] != b'\n' {
 						i += if bytes[i] == b'\\' { 2 } else { 1 };
 					}
-				},
+				}
+			},
 			_ => {},
 		}
 		i += 1;
@@ -138,8 +139,8 @@ pub fn check_fragments(doc: &ExecutableDocument) -> Result<(), Vec<ServerError>>
 				continue;
 			}
 			let children = spreads.get(name).map(Vec::as_slice).unwrap_or_default();
-			if let Some((child, _)) = children.get(next)
-				&& doc.fragments.contains_key(*child)
+			if let Some((child, _)) = children.get(next) &&
+				doc.fragments.contains_key(*child)
 			{
 				stack.push((name, next + 1));
 				if !shapes.contains_key(*child) {
@@ -174,7 +175,9 @@ pub fn check_fragments(doc: &ExecutableDocument) -> Result<(), Vec<ServerError>>
 	}
 	if deepest > MAX_RECURSION_DEPTH {
 		return Err(vec![coded(
-			format!("The recursion depth of the query cannot be greater than `{MAX_RECURSION_DEPTH}`"),
+			format!(
+				"The recursion depth of the query cannot be greater than `{MAX_RECURSION_DEPTH}`"
+			),
 			None,
 			"GRAPHQL_VALIDATION_FAILED",
 		)]);
@@ -322,7 +325,8 @@ mod tests {
 
 	#[test]
 	fn two_fragment_cycle_names_the_route() {
-		let errors = fragments("{ ...A } fragment A on T { ...B } fragment B on T { ...A }").unwrap_err();
+		let errors =
+			fragments("{ ...A } fragment A on T { ...B } fragment B on T { ...A }").unwrap_err();
 		assert_eq!(errors, ["Cannot spread fragment \"A\" within itself via \"B\"."]);
 	}
 

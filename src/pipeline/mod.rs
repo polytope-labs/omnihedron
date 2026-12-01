@@ -13,7 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 //! The TypeScript service's GraphQL-over-HTTP behaviour, which is Apollo Server 3 behind NestJS
 //! and Express, rebuilt around the GraphQL engine.
 //!

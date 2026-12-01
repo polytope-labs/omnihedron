@@ -13,7 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 //! Request validation: the TypeScript service's query limits, variable coercion, and the bounds
 //! that keep hostile documents from exhausting the stack.
 //!
@@ -24,12 +23,14 @@
 //! - [`depth`]      — `QueryDepthLimitPlugin`, `--query-depth-limit`
 //! - [`aliases`]    — `QueryAliasLimitPlugin`, `--query-alias-limit`
 //! - [`complexity`] — `QueryComplexityPlugin` over `graphql-query-complexity`, `--query-complexity`
+//! - [`literals`]   — graphql-js's `Int` range check on argument literals
 //! - [`variables`]  — graphql-js `getVariableValues`, which TypeScript runs when it executes
 
 pub mod aliases;
 pub mod complexity;
 pub mod depth;
 pub mod guard;
+pub mod literals;
 pub mod variables;
 
 use async_graphql::{Pos, ServerError};

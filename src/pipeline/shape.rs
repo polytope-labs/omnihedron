@@ -13,7 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 //! Shaping the engine's result into what graphql-js would have produced.
 
 use std::collections::HashSet;
@@ -75,8 +74,8 @@ fn collect<'a>(
 				collect(doc, &f.node.selection_set.node, vars, keys, real, visited),
 			Selection::FragmentSpread(s) => {
 				let name = &s.node.fragment_name.node;
-				if let Some(fragment) = doc.fragments.get(name)
-					&& visited.insert(name)
+				if let Some(fragment) = doc.fragments.get(name) &&
+					visited.insert(name)
 				{
 					collect(doc, &fragment.node.selection_set.node, vars, keys, real, visited);
 				}
@@ -118,11 +117,10 @@ pub fn null_holders(data: &mut Value, errors: &[ServerError]) {
 		match error.path.len() {
 			0 => {},
 			1 => *data = Value::Null,
-			n => {
+			n =>
 				if let Some(slot) = descend(data, &error.path[..n - 1]) {
 					*slot = Value::Null;
-				}
-			},
+				},
 		}
 	}
 }
@@ -173,7 +171,10 @@ mod tests {
 
 	#[test]
 	fn meta_fields_are_not_real_fields() {
-		assert_eq!(keys("{ __typename }", Variables::default()), (vec!["__typename".into()], false));
+		assert_eq!(
+			keys("{ __typename }", Variables::default()),
+			(vec!["__typename".into()], false)
+		);
 		assert!(keys("{ __typename a }", Variables::default()).1);
 	}
 

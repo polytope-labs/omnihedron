@@ -13,7 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 //! Port of graphql-js `getVariableValues` / `coerceInputValue` (v15), which the TypeScript
 //! service runs when it executes an operation.
 //!
@@ -226,7 +225,10 @@ fn coerce(
 					on_error(
 						path,
 						value,
-						format!("Enum \"{name}\" cannot represent non-string value: {}.", inspect(value)),
+						format!(
+							"Enum \"{name}\" cannot represent non-string value: {}.",
+							inspect(value)
+						),
 					);
 					return None;
 				};
@@ -265,9 +267,10 @@ fn parse_scalar(name: &str, value: &Value) -> Result<GqlValue, String> {
 	match name {
 		"Int" => match value {
 			Value::Number(n) => {
-				let f = n.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0).ok_or_else(|| {
-					format!("Int cannot represent non-integer value: {}", inspect(value))
-				})?;
+				let f =
+					n.as_f64().filter(|f| f.is_finite() && f.fract() == 0.0).ok_or_else(|| {
+						format!("Int cannot represent non-integer value: {}", inspect(value))
+					})?;
 				if (i32::MIN as f64..=i32::MAX as f64).contains(&f) {
 					Ok(GqlValue::from(f as i64))
 				} else {
@@ -432,7 +435,9 @@ mod tests {
 		let errors = run("Q($f: Int)", json!({"f": 99999999999_i64})).unwrap_err();
 		assert_eq!(
 			errors,
-			["Variable \"$f\" got invalid value 99999999999; Int cannot represent non 32-bit signed integer value: 99999999999"]
+			[
+				"Variable \"$f\" got invalid value 99999999999; Int cannot represent non 32-bit signed integer value: 99999999999"
+			]
 		);
 		assert!(run("Q($f: Int)", json!({"f": 2147483647})).is_ok());
 		assert!(run("Q($f: Int)", json!({"f": -2147483648_i64})).is_ok());
@@ -441,11 +446,15 @@ mod tests {
 
 	#[test]
 	fn non_integers_are_rejected_with_the_graphql_js_wording() {
-		for (input, shown) in [(json!("abc"), "\"abc\""), (json!(1.5), "1.5"), (json!(true), "true")] {
+		for (input, shown) in
+			[(json!("abc"), "\"abc\""), (json!(1.5), "1.5"), (json!(true), "true")]
+		{
 			let errors = run("Q($f: Int)", json!({ "f": input })).unwrap_err();
 			assert_eq!(
 				errors,
-				[format!("Variable \"$f\" got invalid value {shown}; Int cannot represent non-integer value: {shown}")]
+				[format!(
+					"Variable \"$f\" got invalid value {shown}; Int cannot represent non-integer value: {shown}"
+				)]
 			);
 		}
 	}
@@ -487,7 +496,9 @@ mod tests {
 		let errors = run("Q($f: F)", json!({"f": {"n": 1, "tags": ["a", 2]}})).unwrap_err();
 		assert_eq!(
 			errors,
-			["Variable \"$f\" got invalid value 2 at \"f.tags[1]\"; String cannot represent a non string value: 2"]
+			[
+				"Variable \"$f\" got invalid value 2 at \"f.tags[1]\"; String cannot represent a non string value: 2"
+			]
 		);
 	}
 
@@ -495,7 +506,9 @@ mod tests {
 	fn input_objects_check_required_and_unknown_fields() {
 		assert_eq!(
 			run("Q($f: F)", json!({"f": {}})).unwrap_err(),
-			["Variable \"$f\" got invalid value {}; Field \"n\" of required type \"Int!\" was not provided."]
+			[
+				"Variable \"$f\" got invalid value {}; Field \"n\" of required type \"Int!\" was not provided."
+			]
 		);
 		let errors = run("Q($f: F)", json!({"f": {"n": 1, "nope": 1}})).unwrap_err();
 		assert!(errors[0].contains("Field \"nope\" is not defined by type \"F\"."), "{errors:?}");

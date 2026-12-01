@@ -406,7 +406,11 @@ pub fn build_schema(
 		builder = register_subscriptions(tables, pool.clone(), cfg.clone(), builder);
 	}
 
-	builder.finish().map_err(|e| anyhow::anyhow!("Schema build error: {e}"))
+	builder
+		.extension(crate::pipeline::ext::PipelineExtension)
+		.limit_recursive_depth(crate::validation::guard::MAX_RECURSION_DEPTH)
+		.finish()
+		.map_err(|e| anyhow::anyhow!("Schema build error: {e}"))
 }
 
 /// The arguments with which a historical table is read at a point in history: the name

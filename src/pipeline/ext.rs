@@ -13,7 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 //! The GraphQL engine extension that makes the engine behave like the TypeScript pipeline.
 //!
 //! Apollo Server runs, in order: parse, validate, `didResolveOperation` plugins (query
@@ -22,10 +21,10 @@
 //! inserts the rest of the sequence at the right points:
 //!
 //! - after the engine's validation succeeds it applies the limits, then reports the errors that
-//!   graphql-js would only find at execution (variable coercion, operation selection), so a
-//!   request error is never reported ahead of a validation error;
-//! - it records that execution started, which is what separates "HTTP 400, no `data`" (the
-//!   request never ran) from "HTTP 200, `data` plus `errors`" (a field failed);
+//!   graphql-js would only find at execution (variable coercion, operation selection), so a request
+//!   error is never reported ahead of a validation error;
+//! - it records that execution started, which is what separates "HTTP 400, no `data`" (the request
+//!   never ran) from "HTTP 200, `data` plus `errors`" (a field failed);
 //! - it gives every resolver error its `path`, and turns the error of a nullable field into a
 //!   `null` at the field's own position, as graphql-js does.
 
@@ -35,22 +34,18 @@ use std::sync::{
 };
 
 use async_graphql::{
-	PathSegment, QueryPathSegment, Response, ServerError, ServerResult, Value,
+	PathSegment, QueryPathSegment, Response, ServerError, ServerResult, ValidationResult, Value,
 	extensions::{
 		Extension, ExtensionContext, ExtensionFactory, NextExecute, NextResolve, NextValidation,
 		ResolveInfo,
 	},
 	parser::types::ExecutableDocument,
-	ValidationResult,
 };
 use serde_json::{Map, Value as Json};
 
 use crate::validation::{
-	INTERNAL_SERVER_ERROR,
-	aliases::validate_aliases,
-	complexity::query_complexity,
-	coded,
-	depth::validate_depth,
+	INTERNAL_SERVER_ERROR, aliases::validate_aliases, coded, complexity::query_complexity,
+	depth::validate_depth, literals::check_int_literals,
 };
 
 /// `--query-complexity`, `--query-depth-limit` and `--query-alias-limit`.
@@ -88,16 +83,12 @@ impl RequestState {
 	/// The `didResolveOperation` plugins and the start of `execute`, after validation passed.
 	fn after_validation(&self, ctx: &ExtensionContext<'_>) -> Result<(), Vec<ServerError>> {
 		let registry = &ctx.schema_env.registry;
-		let complexity = query_complexity(
-			registry,
-			&self.doc,
-			self.operation_name.as_deref(),
-			&self.variables,
-		)
-		.map_err(|e| vec![e])?;
+		let complexity =
+			query_complexity(registry, &self.doc, self.operation_name.as_deref(), &self.variables)
+				.map_err(|e| vec![e])?;
 		*self.complexity.lock().expect("complexity lock") = Some(complexity);
-		if let Some(max) = self.limits.complexity
-			&& complexity > max
+		if let Some(max) = self.limits.complexity &&
+			complexity > max
 		{
 			return Err(vec![coded(
 				format!(
@@ -122,12 +113,14 @@ pub struct PipelineExtension;
 
 impl ExtensionFactory for PipelineExtension {
 	fn create(&self) -> Arc<dyn Extension> {
-		Arc::new(PipelineExtension)
+		Arc::new(Hooks)
 	}
 }
 
+struct Hooks;
+
 #[async_graphql::async_trait::async_trait]
-impl Extension for PipelineExtension {
+impl Extension for Hooks {
 	async fn validation(
 		&self,
 		ctx: &ExtensionContext<'_>,
@@ -135,6 +128,7 @@ impl Extension for PipelineExtension {
 	) -> Result<ValidationResult, Vec<ServerError>> {
 		let result = next.run(ctx).await?;
 		if let Some(state) = ctx.data_opt::<Arc<RequestState>>() {
+			check_int_literals(&ctx.schema_env.registry, &state.doc).map_err(|e| vec![e])?;
 			state.after_validation(ctx)?;
 		}
 		Ok(result)

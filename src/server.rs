@@ -13,14 +13,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 //! HTTP server: axum router, GraphQL-over-HTTP, WebSocket subscriptions, and health checks.
 //!
 //! GraphQL is served on every path, as Apollo Server mounted at `/` behind Express is:
 //!
 //! - `POST` (single or batched) and `GET ?query=` run operations, see [`crate::pipeline`];
-//! - `OPTIONS` answers CORS preflights, `GET` with `Accept: text/html` serves the playground
-//!   when it is enabled, and `/.well-known/apollo/server-health` is Apollo's health check;
+//! - `OPTIONS` answers CORS preflights, `GET` with `Accept: text/html` serves the playground when
+//!   it is enabled, and `/.well-known/apollo/server-health` is Apollo's health check;
 //! - WebSockets on `/` (and `/ws`) serve subscriptions when they are enabled.
 //!
 //! `/health` and `/metrics` are omnihedron's own operational endpoints and keep answering `GET`;
@@ -39,7 +38,7 @@ use axum::{
 	http::{HeaderMap, HeaderValue, Method, StatusCode, header},
 	middleware,
 	response::{Html, IntoResponse, Json, Response},
-	routing::get,
+	routing::any,
 };
 use tokio::sync::RwLock;
 use tower_http::{
@@ -134,8 +133,8 @@ pub fn build_router(state: AppState) -> Router {
 	// Application routes — these are tracked by in-flight and metrics middleware. `/` and `/ws`
 	// are named so that metrics get a route label; everything else falls through to GraphQL.
 	let mut app_router = Router::new()
-		.route("/", axum::routing::any(graphql_entry))
-		.route("/ws", axum::routing::any(graphql_entry))
+		.route("/", any(graphql_entry))
+		.route("/ws", any(graphql_entry))
 		.fallback(graphql_entry);
 
 	// In-flight request tracking middleware
@@ -173,11 +172,10 @@ pub fn build_router(state: AppState) -> Router {
 	// Infrastructure routes — excluded from in-flight tracking so health checks
 	// don't delay graceful shutdown and don't inflate request metrics. They answer GET only;
 	// other methods are GraphQL requests like anywhere else.
-	let mut infra_router =
-		Router::new().route("/health", get(health_handler).fallback(graphql_entry));
+	let mut infra_router = Router::new().route("/health", any(health_or_graphql));
 
 	if cfg.metrics {
-		infra_router = infra_router.route("/metrics", get(metrics_handler).fallback(graphql_entry));
+		infra_router = infra_router.route("/metrics", any(metrics_or_graphql));
 	}
 
 	// Infra routes get trace-level request tracing
@@ -204,8 +202,27 @@ pub fn build_router(state: AppState) -> Router {
 		.merge(infra_router)
 		.merge(app_router)
 		.layer(middleware::from_fn(vary_accept_encoding))
-		.layer(CompressionLayer::new().compress_when(CompressWhat))
+		.layer(CompressionLayer::new().no_zstd().compress_when(CompressWhat))
 		.with_state(state)
+}
+
+async fn health_or_graphql(State(state): State<AppState>, req: axum::extract::Request) -> Response {
+	if req.method() == Method::GET {
+		health_handler(State(state)).await
+	} else {
+		graphql_entry(State(state), req).await
+	}
+}
+
+async fn metrics_or_graphql(
+	State(state): State<AppState>,
+	req: axum::extract::Request,
+) -> Response {
+	if req.method() == Method::GET {
+		metrics_handler(State(state)).await.into_response()
+	} else {
+		graphql_entry(State(state), req).await
+	}
 }
 
 /// Node's `compression()` adds `Vary: Accept-Encoding` to everything it sits in front of.
@@ -214,7 +231,9 @@ async fn vary_accept_encoding(req: axum::extract::Request, next: middleware::Nex
 	if response.extensions().get::<Uncompressed>().is_none() &&
 		!response.headers().contains_key(header::VARY)
 	{
-		response.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+		response
+			.headers_mut()
+			.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
 	}
 	response
 }
@@ -249,9 +268,12 @@ async fn graphql_entry(State(state): State<AppState>, req: axum::extract::Reques
 		.and_then(|v| v.to_str().ok())
 		.and_then(|v| v.parse::<usize>().ok());
 	let header_str = |name| parts.headers.get(name).and_then(|v| v.to_str().ok());
-	let bytes = match axum::body::to_bytes(body, BODY_LIMIT.max(content_length.unwrap_or(0).min(BODY_LIMIT + 1))).await {
-		Ok(bytes) => bytes,
-		Err(_) => return early(Reply::raw_json(413, BodyError::too_large().body())),
+	// A compressed body is bounded after inflating; its own size only needs a sane cap.
+	let compressed = header_str(header::CONTENT_ENCODING)
+		.is_some_and(|e| !e.trim().eq_ignore_ascii_case("identity"));
+	let cap = if compressed { COMPRESSED_BODY_CAP } else { BODY_LIMIT + 1 };
+	let Some(bytes) = read_limited(body, cap).await else {
+		return early(Reply::raw_json(413, BodyError::too_large().body()));
 	};
 	let payload = match parse_body(
 		header_str(header::CONTENT_TYPE),
@@ -276,7 +298,9 @@ async fn graphql_entry(State(state): State<AppState>, req: axum::extract::Reques
 	}
 
 	let path = parts.uri.path();
-	if path == APOLLO_HEALTH || path.strip_prefix(APOLLO_HEALTH).is_some_and(|rest| rest.starts_with('/')) {
+	if path == APOLLO_HEALTH ||
+		path.strip_prefix(APOLLO_HEALTH).is_some_and(|rest| rest.starts_with('/'))
+	{
 		let mut response = Response::new(axum::body::Body::from(r#"{"status":"pass"}"#));
 		response.headers_mut().insert(
 			header::CONTENT_TYPE,
@@ -289,7 +313,9 @@ async fn graphql_entry(State(state): State<AppState>, req: axum::extract::Reques
 		preflight(&parts.headers)
 	} else if state.cfg.playground && parts.method == Method::GET && prefers_html(&parts.headers) {
 		let mut response = Html(include_str!("graphiql.html").to_string()).into_response();
-		response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html"));
+		response
+			.headers_mut()
+			.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html"));
 		response
 	} else {
 		let payload = if parts.method == Method::GET {
@@ -307,6 +333,34 @@ async fn graphql_entry(State(state): State<AppState>, req: axum::extract::Reques
 		.headers_mut()
 		.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
 	response
+}
+
+/// Most bytes of a compressed request body that are read before it is refused.
+const COMPRESSED_BODY_CAP: usize = 8 * 1024 * 1024;
+
+/// Most bytes of a refused request body that are read and discarded, so that the client sees the
+/// refusal instead of a reset connection.
+const DRAIN_CAP: usize = 64 * 1024 * 1024;
+
+/// Read a request body of at most `cap` bytes. A longer one is discarded and `None` returned.
+async fn read_limited(body: axum::body::Body, cap: usize) -> Option<bytes::Bytes> {
+	use futures::StreamExt;
+	let mut stream = body.into_data_stream();
+	let mut buffer = bytes::BytesMut::new();
+	let (mut over, mut drained) = (false, 0usize);
+	while let Some(Ok(chunk)) = stream.next().await {
+		if over {
+			drained += chunk.len();
+			if drained > DRAIN_CAP {
+				break;
+			}
+		} else if buffer.len() + chunk.len() > cap {
+			over = true;
+		} else {
+			buffer.extend_from_slice(&chunk);
+		}
+	}
+	(!over).then(|| buffer.freeze())
 }
 
 /// A response Express sends before CORS and compression have a say.
@@ -353,7 +407,9 @@ fn prefers_html(headers: &HeaderMap) -> bool {
 	listed.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
 	listed
 		.iter()
-		.find(|(_, _, kind)| kind.eq_ignore_ascii_case("text/html") || kind.eq_ignore_ascii_case("application/json"))
+		.find(|(_, _, kind)| {
+			kind.eq_ignore_ascii_case("text/html") || kind.eq_ignore_ascii_case("application/json")
+		})
 		.is_some_and(|(_, _, kind)| kind.eq_ignore_ascii_case("text/html"))
 }
 
@@ -374,15 +430,12 @@ impl IntoResponse for Reply {
 
 async fn graphql_ws(state: AppState, ws: WebSocketUpgrade, protocol: GraphQLProtocol) -> Response {
 	let schema: Schema = state.schema.read().await.clone();
-	ws.protocols(["graphql-transport-ws", "graphql-ws"]).on_upgrade(move |stream| async move {
-		metrics::gauge!(crate::metrics::WEBSOCKET_CONNECTIONS_ACTIVE).increment(1.0);
-		GraphQLWebSocket::new(stream, schema, protocol).serve().await;
-		metrics::gauge!(crate::metrics::WEBSOCKET_CONNECTIONS_ACTIVE).decrement(1.0);
-	})
-}
-
-async fn graphiql_handler() -> impl IntoResponse {
-	Html(include_str!("graphiql.html").to_string())
+	ws.protocols(["graphql-transport-ws", "graphql-ws"])
+		.on_upgrade(move |stream| async move {
+			metrics::gauge!(crate::metrics::WEBSOCKET_CONNECTIONS_ACTIVE).increment(1.0);
+			GraphQLWebSocket::new(stream, schema, protocol).serve().await;
+			metrics::gauge!(crate::metrics::WEBSOCKET_CONNECTIONS_ACTIVE).decrement(1.0);
+		})
 }
 
 async fn health_handler(State(state): State<AppState>) -> Response {

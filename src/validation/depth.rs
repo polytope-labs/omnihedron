@@ -13,7 +13,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 use std::collections::HashMap;
 
 use async_graphql::{
@@ -60,12 +59,9 @@ fn too_deep(
 			return Some(item.pos);
 		}
 		let found = match &item.node {
-			Selection::Field(f) => {
-				too_deep(&f.node.selection_set.node, fragments, depth + 1, max)
-			},
-			Selection::InlineFragment(f) => {
-				too_deep(&f.node.selection_set.node, fragments, depth, max)
-			},
+			Selection::Field(f) => too_deep(&f.node.selection_set.node, fragments, depth + 1, max),
+			Selection::InlineFragment(f) =>
+				too_deep(&f.node.selection_set.node, fragments, depth, max),
 			Selection::FragmentSpread(s) => fragments
 				.get(&s.node.fragment_name.node)
 				.and_then(|f| too_deep(&f.node.selection_set.node, fragments, depth, max)),
