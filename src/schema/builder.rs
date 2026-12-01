@@ -23,7 +23,7 @@ use crate::{
 	},
 	resolvers,
 	schema::{
-		aggregates::{register_aggregate_types, register_grouped_aggregate_types},
+		aggregates::{connection_fields, register_aggregate_types},
 		cursor::{encode_node_id, node_id_identifier},
 		filters::{
 			build_filter_context, register_entity_filter, register_enum_filter,
@@ -39,6 +39,7 @@ use crate::{
 		value_types::register_value_types,
 	},
 	sql::{
+		aggregates::{AggregateTable, Specs},
 		filter::FilterContext,
 		values::{null_on_error, output_value},
 	},
@@ -852,53 +853,11 @@ fn register_table_types(
 			})
 		}));
 
-	if cfg.aggregate {
-		let (new_builder, agg_type_name, numeric_cols, all_cols) =
-			register_aggregate_types(table, builder);
-		builder = new_builder;
-
-		// Clone before moving into closures so grouped aggregates can share them.
-		let numeric_cols_gagg = numeric_cols.clone();
-		let all_cols_gagg = all_cols.clone();
-
-		conn_obj =
-			conn_obj.field(Field::new("aggregates", TypeRef::named(&agg_type_name), move |ctx| {
-				let num_cols = numeric_cols.clone();
-				let all = all_cols.clone();
-				FieldFuture::new(async move {
-					let maybe =
-						resolvers::aggregates::resolve_aggregates(&ctx, &num_cols, &all).await?;
-					Ok(maybe.map(FieldValue::owned_any))
-				})
-			}));
-
-		let (new_builder, agg_group_type_name, group_by_enum_name) =
-			register_grouped_aggregate_types(table, builder);
-		builder = new_builder;
-
-		conn_obj = conn_obj.field(
-			Field::new(
-				"groupedAggregates",
-				TypeRef::named_nn_list(&agg_group_type_name),
-				move |ctx| {
-					let num_cols = numeric_cols_gagg.clone();
-					let all = all_cols_gagg.clone();
-					FieldFuture::new(async move {
-						let maybe = resolvers::aggregates::resolve_grouped_aggregates(
-							&ctx, &num_cols, &all,
-						)
-						.await?;
-						match maybe {
-							Some(serde_json::Value::Array(groups)) => Ok(Some(FieldValue::list(
-								groups.into_iter().map(FieldValue::owned_any),
-							))),
-							_ => Ok(Some(FieldValue::list(std::iter::empty::<FieldValue>()))),
-						}
-					})
-				},
-			)
-			.argument(InputValue::new("groupBy", TypeRef::named_nn_list(&group_by_enum_name))),
-		);
+	// `--aggregate=false` empties the aggregate specs only: TS keeps both fields, with `keys`.
+	let aggregates = Arc::new(AggregateTable::new(table, Specs::new(cfg.aggregate)));
+	builder = register_aggregate_types(&aggregates, builder);
+	for field in connection_fields(aggregates) {
+		conn_obj = conn_obj.field(field);
 	}
 
 	builder = builder.register(conn_obj);
@@ -1012,6 +971,7 @@ mod tests {
 			primary_keys: vec!["id".to_string()],
 			foreign_keys,
 			unique_constraints: vec![],
+			unique_columns: vec![],
 			is_historical: false,
 		}
 	}

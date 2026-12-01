@@ -1,0 +1,952 @@
+// Copyright (C) 2026 Polytope Labs.
+// SPDX-License-Identifier: Apache-2.0
+
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+// 	http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The aggregate specs, as data.
+//!
+//! This is the one definition of what `@subql/query` serves for `aggregates` and
+//! `groupedAggregates` (its `PgAggregateSpecsPlugin.ts`, on top of `@graphile/pg-aggregates`).
+//! The schema registers its types from it, the resolvers build their SQL from it and decode
+//! the rows with it, so a rule is written once:
+//!
+//!   - which columns an aggregate applies to,
+//!   - the SQL expression, and whether PostgreSQL renders it as `text`,
+//!   - the GraphQL type of the result and whether it can be NULL,
+//!   - the `groupBy` values a table gets, and how `having` turns into SQL.
+
+use std::collections::HashSet;
+
+use async_graphql::Value as GqlValue;
+use serde_json::{Value, json};
+
+use crate::{
+	introspection::model::{ColumnInfo, TableInfo, is_internal_column},
+	schema::inflector::{column_enum_name, column_field_name},
+};
+
+// ── Column types ─────────────────────────────────────────────────────────────
+
+/// The PostgreSQL types the specs tell apart (`pg_type.oid` in `PgAggregateSpecsPlugin.ts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PgKind {
+	Int2,
+	Int4,
+	Int8,
+	Float4,
+	Float8,
+	Numeric,
+	Oid,
+	Date,
+	Timestamp,
+	Timestamptz,
+	Other,
+}
+
+impl PgKind {
+	pub fn of(column: &ColumnInfo) -> Self {
+		match column.udt_name.as_str() {
+			"int2" => Self::Int2,
+			"int4" => Self::Int4,
+			"int8" => Self::Int8,
+			"float4" => Self::Float4,
+			"float8" => Self::Float8,
+			"numeric" => Self::Numeric,
+			"oid" => Self::Oid,
+			"date" => Self::Date,
+			"timestamp" => Self::Timestamp,
+			"timestamptz" => Self::Timestamptz,
+			_ => Self::Other,
+		}
+	}
+
+	/// `pg_type.typcategory = 'N'` — what the TS service calls `isNumberLike`. `money` is
+	/// category N too, but SubQuery cannot create such a column, and TS fails on it anyway
+	/// (`min(money)::text` is not a number).
+	fn is_number_like(self) -> bool {
+		matches!(
+			self,
+			Self::Int2 |
+				Self::Int4 | Self::Int8 |
+				Self::Float4 | Self::Float8 |
+				Self::Numeric |
+				Self::Oid
+		)
+	}
+
+	fn is_float(self) -> bool {
+		matches!(self, Self::Float4 | Self::Float8)
+	}
+}
+
+/// The GraphQL type of an aggregate's value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Out {
+	Int,
+	BigInt,
+	Float,
+	BigFloat,
+}
+
+impl Out {
+	pub fn type_name(self) -> &'static str {
+		match self {
+			Self::Int => "Int",
+			Self::BigInt => "BigInt",
+			Self::Float => "Float",
+			Self::BigFloat => "BigFloat",
+		}
+	}
+}
+
+// ── The specs ────────────────────────────────────────────────────────────────
+
+/// One aggregate (`sum`, `min`, …), as `PgAggregateSpecsPlugin.ts` defines it.
+pub struct AggregateSpec {
+	/// The field name on `{Entity}Aggregates`. Its type is `{Entity}{Id}Aggregates`.
+	pub id: &'static str,
+	/// The SQL aggregate; `{}` stands for the column.
+	sql: &'static str,
+	/// TS casts the aggregate to `text`: clients then get PostgreSQL's exact digits, and
+	/// `having` compares text. The statistical aggregates are not cast, so their value
+	/// travels as a JSON number.
+	text: bool,
+	pub non_null: bool,
+	/// `isSuitableType`: `false` means every column.
+	numeric_only: bool,
+	result: fn(PgKind) -> Out,
+}
+
+impl AggregateSpec {
+	pub fn applies_to(&self, kind: PgKind) -> bool {
+		!self.numeric_only || kind.is_number_like()
+	}
+
+	/// The type of the value for a column of type `kind` (`pgTypeAndModifierModifier`).
+	pub fn result(&self, kind: PgKind) -> Out {
+		(self.result)(kind)
+	}
+
+	/// The `{Id}` in `{Entity}{Id}Aggregates` and `Having{Id}Input`.
+	pub fn type_suffix(&self) -> String {
+		let mut chars = self.id.chars();
+		chars
+			.next()
+			.map(|c| c.to_uppercase().chain(chars).collect())
+			.unwrap_or_default()
+	}
+
+	/// The aggregate exactly as TS writes it: what `having` compares.
+	pub fn expression(&self, column: &str) -> String {
+		let aggregate = self.sql.replace("{}", column);
+		if self.text { format!("{aggregate}::text") } else { aggregate }
+	}
+
+	/// The aggregate as `text`, for the select list: [`Self::decode`] reads it back.
+	pub fn select_text(&self, column: &str) -> String {
+		if self.text {
+			self.expression(column)
+		} else {
+			format!("({})::text", self.expression(column))
+		}
+	}
+
+	/// Turn the text PostgreSQL rendered for [`Self::select_text`] into the JSON value of the
+	/// GraphQL field, as the TS service serializes it.
+	pub fn decode(&self, kind: PgKind, text: Option<&str>) -> Value {
+		let Some(text) = text else { return Value::Null };
+		match self.result(kind) {
+			Out::BigInt => Value::String(text.to_string()),
+			// A `BigFloat` that was not cast to text came out of PostgreSQL as a JSON number,
+			// which JavaScript read as a double and printed again.
+			Out::BigFloat if self.text => Value::String(text.to_string()),
+			Out::BigFloat => Value::String(js_number_string(text)),
+			Out::Int => text.parse::<i64>().map(Value::from).unwrap_or_else(|_| text.into()),
+			// `NaN` and `Infinity` are not JSON numbers; they stay text, and the field fails.
+			Out::Float => match text.parse::<f64>() {
+				Ok(f) if f.is_finite() => json_number(f),
+				_ => text.into(),
+			},
+		}
+	}
+}
+
+/// What each field of a numeric column is, in `@graphile/pg-aggregates` order.
+pub const SPECS: [AggregateSpec; 9] = [
+	AggregateSpec {
+		id: "sum",
+		sql: "coalesce(sum({}), 0)",
+		text: true,
+		non_null: true,
+		numeric_only: true,
+		// `sum` widens: smallint and integer to bigint, bigint to numeric.
+		result: |kind| match kind {
+			PgKind::Int2 | PgKind::Int4 => Out::BigInt,
+			kind if kind.is_float() => Out::Float,
+			_ => Out::BigFloat,
+		},
+	},
+	AggregateSpec {
+		id: "distinctCount",
+		sql: "count(distinct {})",
+		text: false,
+		non_null: false,
+		numeric_only: false,
+		result: |_| Out::BigInt,
+	},
+	AggregateSpec {
+		id: "min",
+		sql: "min({})",
+		text: true,
+		non_null: false,
+		numeric_only: true,
+		result: own_type,
+	},
+	AggregateSpec {
+		id: "max",
+		sql: "max({})",
+		text: true,
+		non_null: false,
+		numeric_only: true,
+		result: own_type,
+	},
+	AggregateSpec {
+		id: "average",
+		sql: "avg({})",
+		text: true,
+		non_null: false,
+		numeric_only: true,
+		result: float_or_numeric,
+	},
+	AggregateSpec {
+		id: "stddevSample",
+		sql: "stddev_samp({})",
+		text: false,
+		non_null: false,
+		numeric_only: true,
+		result: float_or_numeric,
+	},
+	AggregateSpec {
+		id: "stddevPopulation",
+		sql: "stddev_pop({})",
+		text: false,
+		non_null: false,
+		numeric_only: true,
+		result: float_or_numeric,
+	},
+	AggregateSpec {
+		id: "varianceSample",
+		sql: "var_samp({})",
+		text: false,
+		non_null: false,
+		numeric_only: true,
+		result: float_or_numeric,
+	},
+	AggregateSpec {
+		id: "variancePopulation",
+		sql: "var_pop({})",
+		text: false,
+		non_null: false,
+		numeric_only: true,
+		result: float_or_numeric,
+	},
+];
+
+/// `min` and `max` keep the column's own type.
+fn own_type(kind: PgKind) -> Out {
+	match kind {
+		PgKind::Int2 | PgKind::Int4 => Out::Int,
+		PgKind::Int8 => Out::BigInt,
+		kind if kind.is_float() => Out::Float,
+		_ => Out::BigFloat,
+	}
+}
+
+/// Floating point columns stay floating point; everything else becomes `numeric`.
+fn float_or_numeric(kind: PgKind) -> Out {
+	if kind.is_float() { Out::Float } else { Out::BigFloat }
+}
+
+/// `pgAggregateGroupBySpecs`: a `groupBy` value that truncates a timestamp.
+pub struct Truncation {
+	/// Appended to the column's enum name, e.g. `CREATED_AT_TRUNCATED_TO_HOUR`.
+	pub suffix: &'static str,
+	sql: &'static str,
+}
+
+const TRUNCATIONS: [Truncation; 2] = [
+	Truncation { suffix: "TRUNCATED_TO_HOUR", sql: "date_trunc('hour', {})" },
+	Truncation { suffix: "TRUNCATED_TO_DAY", sql: "date_trunc('day', {})" },
+];
+
+/// The specs a schema is built from. With `--aggregate=false` TS empties both lists but keeps
+/// every other aggregate plugin, so `aggregates { keys }` and `groupedAggregates { keys }`
+/// stay.
+pub struct Specs {
+	pub aggregates: &'static [AggregateSpec],
+	pub truncations: &'static [Truncation],
+}
+
+const ENABLED: Specs = Specs { aggregates: &SPECS, truncations: &TRUNCATIONS };
+const DISABLED: Specs = Specs { aggregates: &[], truncations: &[] };
+
+impl Specs {
+	pub fn new(enabled: bool) -> &'static Specs {
+		if enabled { &ENABLED } else { &DISABLED }
+	}
+
+	pub fn is_enabled(&self) -> bool {
+		!self.aggregates.is_empty()
+	}
+}
+
+// ── Per-table view ───────────────────────────────────────────────────────────
+
+/// A column as the aggregates see it.
+pub struct AggColumn {
+	pub name: String,
+	/// The GraphQL field name.
+	pub field: String,
+	pub kind: PgKind,
+}
+
+/// One value of the `{Plural}GroupBy` enum.
+pub struct GroupBy {
+	pub value: String,
+	column: String,
+	truncation: Option<&'static Truncation>,
+}
+
+impl GroupBy {
+	/// The SQL expression grouped on, with the table aliased as `alias`.
+	pub fn expression(&self, alias: &str) -> String {
+		let column = format!("{alias}.{}", quote(&self.column));
+		match self.truncation {
+			Some(t) => t.sql.replace("{}", &column),
+			None => column,
+		}
+	}
+}
+
+/// Everything the aggregates of one table are built from. The schema registers its types
+/// from it and the resolvers read it, so both agree on columns, names and `groupBy` values.
+pub struct AggregateTable {
+	/// The database table name.
+	pub table: String,
+	pub specs: &'static Specs,
+	/// Every column, `_id` and `_block_range` included: `AddAggregateTypesPlugin.js` walks
+	/// `table.attributes` and never looks at `omit`. Columns whose field name collides with
+	/// an earlier one are dropped, as `async-graphql` panics on a duplicate field.
+	pub columns: Vec<AggColumn>,
+	pub group_by: Vec<GroupBy>,
+}
+
+impl AggregateTable {
+	pub fn new(table: &TableInfo, specs: &'static Specs) -> Self {
+		let mut fields = HashSet::new();
+		let columns = table
+			.columns
+			.iter()
+			.map(|c| AggColumn {
+				name: c.name.clone(),
+				field: column_field_name(&c.name),
+				kind: PgKind::of(c),
+			})
+			.filter(|c| fields.insert(c.field.clone()))
+			.collect();
+
+		// `AddGroupByAggregateEnumValuesForColumnsPlugin.js`: no omitted column ("grouping
+		// requires ordering") and no unique one ("no point grouping by something unique").
+		let mut values = HashSet::new();
+		let mut group_by = Vec::new();
+		for column in &table.columns {
+			let unique = table.is_unique_column(&column.name);
+			let value = column_enum_name(&column.name);
+			if is_internal_column(&column.name) || unique || !values.insert(value.clone()) {
+				continue;
+			}
+			group_by.push(GroupBy {
+				value: value.clone(),
+				column: column.name.clone(),
+				truncation: None,
+			});
+			if matches!(PgKind::of(column), PgKind::Timestamp | PgKind::Timestamptz) {
+				for t in specs.truncations {
+					group_by.push(GroupBy {
+						value: format!("{value}_{}", t.suffix),
+						column: column.name.clone(),
+						truncation: Some(t),
+					});
+				}
+			}
+		}
+
+		Self { table: table.name.clone(), specs, columns, group_by }
+	}
+
+	/// The column whose GraphQL field name is `field`.
+	pub fn column(&self, field: &str) -> Option<&AggColumn> {
+		self.columns.iter().find(|c| c.field == field)
+	}
+
+	pub fn group_by_value(&self, value: &str) -> Option<&GroupBy> {
+		self.group_by.iter().find(|g| g.value == value)
+	}
+
+	/// The columns an aggregate applies to; the aggregate has no type when there are none.
+	pub fn columns_of<'a>(
+		&'a self,
+		spec: &'a AggregateSpec,
+	) -> impl Iterator<Item = &'a AggColumn> + 'a {
+		self.columns.iter().filter(|c| spec.applies_to(c.kind))
+	}
+
+	/// `AddHavingAggregateTypesPlugin.js`: the `HAVING` condition for a `having` input, or `None`
+	/// when it filters nothing (`{}`, every operator null). `params` already holds the `WHERE`
+	/// parameters; the values added here continue the numbering.
+	///
+	/// TS has a defect here: its "nothing to filter" is `sql.true`, which does not exist in the
+	/// `pg-sql2` it runs on, so `AND: []`, `{sum: {}}` or an operator set to null fail with
+	/// `Array index 0 is undefined`. Those are valid requests; they filter nothing here.
+	pub fn having_sql(
+		&self,
+		having: &GqlValue,
+		params: &mut Vec<Value>,
+		alias: &str,
+	) -> Option<String> {
+		let GqlValue::Object(input) = having else { return None };
+		let mut fragments = Vec::new();
+		if let Some(GqlValue::List(items)) = input.get("AND") {
+			fragments.push(all_of(items.iter().map(|item| self.having_sql(item, params, alias))));
+		}
+		if let Some(GqlValue::List(items)) = input.get("OR") {
+			let children: Vec<_> =
+				items.iter().map(|item| self.having_sql(item, params, alias)).collect();
+			fragments.push(any_of(children));
+		}
+		for spec in self.specs.aggregates {
+			let Some(GqlValue::Object(columns)) = input.get(spec.id) else { continue };
+			let mut by_column = Vec::new();
+			for column in &self.columns {
+				let Some(GqlValue::Object(operators)) = columns.get(column.field.as_str()) else {
+					continue;
+				};
+				let expression = spec.expression(&format!("{alias}.{}", quote(&column.name)));
+				let mut comparisons = Vec::new();
+				for (operator, sql) in HAVING_OPERATORS {
+					let Some(value) = operators.get(operator).and_then(having_param) else {
+						continue;
+					};
+					params.push(value);
+					comparisons.push(Some(format!("({expression} {sql} ${})", params.len())));
+				}
+				by_column.push(all_of(comparisons));
+			}
+			fragments.push(all_of(by_column));
+		}
+		all_of(fragments)
+	}
+}
+
+/// `(a) AND (b)`; a condition that filters nothing is left out.
+fn all_of(conditions: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+	let conditions: Vec<String> = conditions.into_iter().flatten().collect();
+	(!conditions.is_empty()).then(|| format!("({})", conditions.join(") AND (")))
+}
+
+/// `(a) OR (b)`; one condition that filters nothing makes the whole disjunction filter nothing.
+fn any_of(conditions: Vec<Option<String>>) -> Option<String> {
+	let conditions: Option<Vec<String>> = conditions.into_iter().collect();
+	conditions.filter(|c| !c.is_empty()).map(|c| format!("({})", c.join(") OR (")))
+}
+
+/// The operators of a `Having*Filter`, in TS order.
+pub const HAVING_OPERATORS: [(&str, &str); 6] = [
+	("equalTo", "="),
+	("notEqualTo", "<>"),
+	("greaterThan", ">"),
+	("greaterThanOrEqualTo", ">="),
+	("lessThan", "<"),
+	("lessThanOrEqualTo", "<="),
+];
+
+/// A `having` value as the TS service sends it to PostgreSQL: JavaScript turns it into
+/// text, and the aggregate's own type decides how PostgreSQL reads it back.
+fn having_param(value: &GqlValue) -> Option<Value> {
+	match value {
+		GqlValue::Number(n) => Some(Value::String(match n.as_f64() {
+			Some(f) if n.is_f64() => js_number_string(&f.to_string()),
+			_ => n.to_string(),
+		})),
+		GqlValue::String(s) => Some(Value::String(s.clone())),
+		GqlValue::Boolean(b) => Some(Value::String(b.to_string())),
+		GqlValue::Enum(name) => Some(Value::String(name.to_string())),
+		_ => None,
+	}
+}
+
+/// `Having{Kind}Filter`: the filter types `pgHavingFilterTypeForTypeAndModifier` hands out.
+/// Other column types (text, uuid, …) get no `having` field.
+#[derive(Clone, Copy)]
+pub enum HavingKind {
+	Int,
+	Bigint,
+	Float,
+	Bigfloat,
+	Datetime,
+}
+
+impl HavingKind {
+	pub fn of(kind: PgKind) -> Option<Self> {
+		match kind {
+			PgKind::Int2 | PgKind::Int4 => Some(Self::Int),
+			PgKind::Int8 => Some(Self::Bigint),
+			PgKind::Float4 | PgKind::Float8 => Some(Self::Float),
+			PgKind::Numeric => Some(Self::Bigfloat),
+			PgKind::Date | PgKind::Timestamp | PgKind::Timestamptz => Some(Self::Datetime),
+			PgKind::Oid | PgKind::Other => None,
+		}
+	}
+
+	pub fn type_name(self) -> &'static str {
+		match self {
+			Self::Int => "HavingIntFilter",
+			Self::Bigint => "HavingBigintFilter",
+			Self::Float => "HavingFloatFilter",
+			Self::Bigfloat => "HavingBigfloatFilter",
+			Self::Datetime => "HavingDatetimeFilter",
+		}
+	}
+
+	/// The scalar the operators take.
+	pub fn scalar(self) -> &'static str {
+		match self {
+			Self::Int => "Int",
+			Self::Bigint => "BigInt",
+			Self::Float => "Float",
+			Self::Bigfloat => "BigFloat",
+			Self::Datetime => "Datetime",
+		}
+	}
+}
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+/// A quoted SQL identifier.
+pub fn quote(identifier: &str) -> String {
+	format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+/// A JSON number the way JavaScript prints a double: whole values without a fraction.
+pub fn json_number(f: f64) -> Value {
+	if f.is_finite() && f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 {
+		json!(f as i64)
+	} else {
+		serde_json::Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null)
+	}
+}
+
+/// `String(Number(text))` in JavaScript: how the TS service shows a PostgreSQL `numeric` it
+/// received as a JSON number. Text that is not a number is returned unchanged.
+pub fn js_number_string(text: &str) -> String {
+	let Ok(f) = text.parse::<f64>() else { return text.to_string() };
+	if f.is_nan() {
+		return "NaN".to_string();
+	}
+	if f.is_infinite() {
+		return if f < 0.0 { "-Infinity" } else { "Infinity" }.to_string();
+	}
+	if f == 0.0 {
+		return "0".to_string();
+	}
+
+	// `{:e}` prints the shortest digits that read back as the same double, the digits
+	// JavaScript uses too: `d.ddd` and the exponent of the first digit.
+	let scientific = format!("{:e}", f.abs());
+	let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+	let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+	let exponent: i32 = exponent.parse().unwrap_or(0);
+	// ECMAScript `Number::toString`: the value is 0.{digits} × 10^n.
+	let (k, n) = (digits.len() as i32, exponent + 1);
+
+	let body = if k <= n && n <= 21 {
+		format!("{digits}{}", "0".repeat((n - k) as usize))
+	} else if 0 < n && n <= 21 {
+		format!("{}.{}", &digits[..n as usize], &digits[n as usize..])
+	} else if -6 < n && n <= 0 {
+		format!("0.{}{digits}", "0".repeat(-n as usize))
+	} else {
+		let sign = if n - 1 < 0 { '-' } else { '+' };
+		let exp = (n - 1).abs();
+		if k == 1 {
+			format!("{digits}e{sign}{exp}")
+		} else {
+			format!("{}.{}e{sign}{exp}", &digits[..1], &digits[1..])
+		}
+	};
+	if f < 0.0 { format!("-{body}") } else { body }
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::introspection::model::ColumnInfo;
+
+	fn column(name: &str, udt: &str) -> ColumnInfo {
+		ColumnInfo {
+			name: name.to_string(),
+			pg_type: String::new(),
+			udt_name: udt.to_string(),
+			is_nullable: true,
+			ordinal_position: 0,
+			enum_display_name: None,
+		}
+	}
+
+	fn table(columns: Vec<ColumnInfo>, primary_keys: &[&str], unique: &[&str]) -> TableInfo {
+		TableInfo {
+			name: "events".to_string(),
+			columns,
+			primary_keys: primary_keys.iter().map(|c| c.to_string()).collect(),
+			foreign_keys: vec![],
+			unique_constraints: vec![],
+			unique_columns: unique.iter().map(|c| c.to_string()).collect(),
+			is_historical: false,
+		}
+	}
+
+	fn spec(id: &str) -> &'static AggregateSpec {
+		SPECS.iter().find(|s| s.id == id).unwrap()
+	}
+
+	#[test]
+	fn spec_order_matches_the_ts_service() {
+		let ids: Vec<_> = SPECS.iter().map(|s| s.id).collect();
+		assert_eq!(
+			ids,
+			[
+				"sum",
+				"distinctCount",
+				"min",
+				"max",
+				"average",
+				"stddevSample",
+				"stddevPopulation",
+				"varianceSample",
+				"variancePopulation"
+			]
+		);
+	}
+
+	#[test]
+	fn only_distinct_count_applies_to_every_type() {
+		for spec in &SPECS {
+			assert_eq!(spec.applies_to(PgKind::Other), spec.id == "distinctCount", "{}", spec.id);
+			assert!(spec.applies_to(PgKind::Oid), "{}", spec.id);
+			assert!(spec.applies_to(PgKind::Float4), "{}", spec.id);
+		}
+	}
+
+	#[test]
+	fn sql_matches_the_ts_wrappers() {
+		let c = "t.\"x\"";
+		assert_eq!(spec("sum").expression(c), "coalesce(sum(t.\"x\"), 0)::text");
+		assert_eq!(spec("min").expression(c), "min(t.\"x\")::text");
+		assert_eq!(spec("max").expression(c), "max(t.\"x\")::text");
+		assert_eq!(spec("average").expression(c), "avg(t.\"x\")::text");
+		assert_eq!(spec("distinctCount").expression(c), "count(distinct t.\"x\")");
+		// The four statistical aggregates have no `::text` in TS: they travel as JSON numbers.
+		assert_eq!(spec("stddevSample").expression(c), "stddev_samp(t.\"x\")");
+		assert_eq!(spec("stddevPopulation").expression(c), "stddev_pop(t.\"x\")");
+		assert_eq!(spec("varianceSample").expression(c), "var_samp(t.\"x\")");
+		assert_eq!(spec("variancePopulation").expression(c), "var_pop(t.\"x\")");
+	}
+
+	#[test]
+	fn select_text_never_double_casts() {
+		assert_eq!(spec("min").select_text("c"), "min(c)::text");
+		assert_eq!(spec("stddevSample").select_text("c"), "(stddev_samp(c))::text");
+		assert_eq!(spec("distinctCount").select_text("c"), "(count(distinct c))::text");
+	}
+
+	#[test]
+	fn result_types_follow_the_widening_rules() {
+		use Out::*;
+		use PgKind::*;
+		let table: [(&str, PgKind, Out); 24] = [
+			("sum", Int2, BigInt),
+			("sum", Int4, BigInt),
+			("sum", Int8, BigFloat),
+			("sum", Float4, Float),
+			("sum", Float8, Float),
+			("sum", Numeric, BigFloat),
+			("sum", Oid, BigFloat),
+			("min", Int2, Int),
+			("min", Int4, Int),
+			("min", Int8, BigInt),
+			("min", Float4, Float),
+			("max", Float8, Float),
+			("max", Numeric, BigFloat),
+			("max", Oid, BigFloat),
+			("average", Int4, BigFloat),
+			("average", Int8, BigFloat),
+			("average", Float4, Float),
+			("average", Numeric, BigFloat),
+			("stddevSample", Int4, BigFloat),
+			("stddevPopulation", Float8, Float),
+			("varianceSample", Numeric, BigFloat),
+			("variancePopulation", Float4, Float),
+			("distinctCount", Other, BigInt),
+			("distinctCount", Float8, BigInt),
+		];
+		for (id, kind, out) in table {
+			assert_eq!(spec(id).result(kind), out, "{id} of {kind:?}");
+		}
+	}
+
+	#[test]
+	fn only_sum_is_non_null() {
+		for spec in &SPECS {
+			assert_eq!(spec.non_null, spec.id == "sum", "{}", spec.id);
+		}
+	}
+
+	#[test]
+	fn decode_follows_the_graphql_type() {
+		// `sum` of an empty set is coalesced to 0 in SQL; NULL stays NULL for the others.
+		assert_eq!(spec("sum").decode(PgKind::Int4, Some("0")), json!("0"));
+		assert_eq!(spec("min").decode(PgKind::Int4, None), Value::Null);
+		assert_eq!(spec("min").decode(PgKind::Int2, Some("32767")), json!(32767));
+		assert_eq!(
+			spec("min").decode(PgKind::Int8, Some("9223372036854775807")),
+			json!("9223372036854775807")
+		);
+		assert_eq!(spec("max").decode(PgKind::Float4, Some("3.14")), json!(3.14));
+		assert_eq!(spec("sum").decode(PgKind::Float8, Some("0")), json!(0));
+		assert_eq!(
+			spec("average").decode(PgKind::Float4, Some("3.140000104904175")),
+			json!(3.140000104904175)
+		);
+		// `average` keeps every digit PostgreSQL printed; it is text in TS.
+		assert_eq!(
+			spec("average").decode(PgKind::Int4, Some("2156418.750000000000")),
+			json!("2156418.750000000000")
+		);
+		assert_eq!(spec("distinctCount").decode(PgKind::Other, Some("20")), json!("20"));
+		// JSON cannot hold NaN or an infinity; the text is kept and the field fails, as in TS.
+		assert_eq!(spec("sum").decode(PgKind::Float8, Some("NaN")), json!("NaN"));
+		assert_eq!(spec("min").decode(PgKind::Float8, Some("-Infinity")), json!("-Infinity"));
+	}
+
+	#[test]
+	fn statistical_aggregates_go_through_a_javascript_number() {
+		let var = spec("variancePopulation");
+		assert_eq!(var.decode(PgKind::Int4, Some("8.2500000000000000")), json!("8.25"));
+		assert_eq!(
+			spec("varianceSample").decode(PgKind::Int4, Some("9.1666666666666667")),
+			json!("9.166666666666666")
+		);
+		assert_eq!(
+			spec("varianceSample").decode(PgKind::Numeric, Some("890107021784087257125233955327")),
+			json!("8.901070217840873e+29")
+		);
+		// Floating point columns stay JSON numbers.
+		assert_eq!(var.decode(PgKind::Float8, Some("0")), json!(0));
+		assert_eq!(var.decode(PgKind::Float8, Some("1.5")), json!(1.5));
+	}
+
+	#[test]
+	fn javascript_number_printing() {
+		for (input, expected) in [
+			("0", "0"),
+			("-0", "0"),
+			("8.25", "8.25"),
+			("100", "100"),
+			("123456789012345680000", "123456789012345680000"),
+			("1e21", "1e+21"),
+			("1.5e300", "1.5e+300"),
+			("0.000001", "0.000001"),
+			("0.0000001", "1e-7"),
+			("1.2345e-9", "1.2345e-9"),
+			("-8.901070217840873e+29", "-8.901070217840873e+29"),
+			("0.1", "0.1"),
+			("NaN", "NaN"),
+			("not a number", "not a number"),
+		] {
+			assert_eq!(js_number_string(input), expected, "{input}");
+		}
+	}
+
+	#[test]
+	fn whole_floats_have_no_fraction() {
+		assert_eq!(json_number(5.0).to_string(), "5");
+		assert_eq!(json_number(-0.0).to_string(), "0");
+		assert_eq!(json_number(2.718281828459045).to_string(), "2.718281828459045");
+	}
+
+	#[test]
+	fn group_by_values_follow_the_ts_rules() {
+		let t = table(
+			vec![
+				column("id", "text"),
+				column("name", "text"),
+				column("created_at", "timestamp"),
+				column("seen_at", "timestamptz"),
+				column("day", "date"),
+				column("_id", "uuid"),
+				column("_block_range", "int8range"),
+			],
+			&["_id"],
+			&["_id", "id"],
+		);
+		let at = AggregateTable::new(&t, Specs::new(true));
+		let values: Vec<_> = at.group_by.iter().map(|g| g.value.as_str()).collect();
+		// No unique (`id`), no omitted column; only timestamps are truncated, not dates.
+		assert_eq!(
+			values,
+			[
+				"NAME",
+				"CREATED_AT",
+				"CREATED_AT_TRUNCATED_TO_HOUR",
+				"CREATED_AT_TRUNCATED_TO_DAY",
+				"SEEN_AT",
+				"SEEN_AT_TRUNCATED_TO_HOUR",
+				"SEEN_AT_TRUNCATED_TO_DAY",
+				"DAY"
+			]
+		);
+		assert_eq!(
+			at.group_by_value("CREATED_AT_TRUNCATED_TO_DAY").unwrap().expression("t"),
+			"date_trunc('day', t.\"created_at\")"
+		);
+		assert_eq!(at.group_by_value("NAME").unwrap().expression("t"), "t.\"name\"");
+	}
+
+	#[test]
+	fn disabled_aggregates_keep_plain_group_by_values() {
+		let t = table(vec![column("name", "text"), column("at", "timestamp")], &[], &[]);
+		let at = AggregateTable::new(&t, Specs::new(false));
+		let values: Vec<_> = at.group_by.iter().map(|g| g.value.as_str()).collect();
+		assert_eq!(values, ["NAME", "AT"]);
+		assert!(!at.specs.is_enabled());
+	}
+
+	#[test]
+	fn distinct_count_sees_internal_columns() {
+		let t = table(
+			vec![column("id", "text"), column("_id", "uuid"), column("_block_range", "int8range")],
+			&["_id"],
+			&[],
+		);
+		let at = AggregateTable::new(&t, Specs::new(true));
+		let fields: Vec<_> =
+			at.columns_of(spec("distinctCount")).map(|c| c.field.as_str()).collect();
+		assert_eq!(fields, ["id", "_id", "_blockRange"]);
+		assert_eq!(at.columns_of(spec("sum")).count(), 0);
+	}
+
+	/// `having_sql` nests a pair of parentheses at every level, as TS does; they do not change
+	/// the meaning, so compare with the repeats collapsed.
+	fn flat(sql: &str) -> String {
+		let mut sql = sql.to_string();
+		while sql.contains("((") || sql.contains("))") {
+			sql = sql.replace("((", "(").replace("))", ")");
+		}
+		sql
+	}
+
+	fn having(at: &AggregateTable, input: &str) -> (Option<String>, Vec<Value>) {
+		let value = GqlValue::from_json(serde_json::from_str(input).unwrap()).unwrap();
+		let mut params = vec![json!("existing")];
+		(at.having_sql(&value, &mut params, "t").map(|sql| flat(&sql)), params)
+	}
+
+	#[test]
+	fn having_compares_what_ts_compares() {
+		let t = table(
+			vec![column("n", "int4"), column("created", "timestamptz"), column("name", "text")],
+			&[],
+			&[],
+		);
+		let at = AggregateTable::new(&t, Specs::new(true));
+		let (sql, params) = having(&at, r#"{"sum": {"n": {"greaterThan": 5}}}"#);
+		// `sum` is text in TS, so `5` is compared as the text "5".
+		assert_eq!(sql.unwrap(), "(coalesce(sum(t.\"n\"), 0)::text > $2)");
+		assert_eq!(params, [json!("existing"), json!("5")]);
+
+		// `distinctCount` is a number, and the parameter numbering continues the WHERE's.
+		let (sql, params) =
+			having(&at, r#"{"distinctCount": {"n": {"equalTo": 3, "lessThan": 9}}}"#);
+		assert_eq!(
+			sql.unwrap(),
+			"(count(distinct t.\"n\") = $2) AND (count(distinct t.\"n\") < $3)"
+		);
+		assert_eq!(params, [json!("existing"), json!("3"), json!("9")]);
+	}
+
+	#[test]
+	fn having_combines_like_ts() {
+		let t = table(vec![column("n", "int4")], &[], &[]);
+		let at = AggregateTable::new(&t, Specs::new(true));
+		let (sql, params) = having(
+			&at,
+			r#"{"OR": [{"min": {"n": {"equalTo": 1}}}, {"max": {"n": {"equalTo": 2}}}]}"#,
+		);
+		assert_eq!(sql.unwrap(), "(min(t.\"n\")::text = $2) OR (max(t.\"n\")::text = $3)");
+		assert_eq!(params.len(), 3);
+		let (sql, _) = having(
+			&at,
+			r#"{"AND": [{"min": {"n": {"equalTo": 1}}}], "variancePopulation": {"n": {"lessThan": 2.5}}}"#,
+		);
+		assert_eq!(sql.unwrap(), "(min(t.\"n\")::text = $2) AND (var_pop(t.\"n\") < $3)");
+	}
+
+	#[test]
+	fn having_that_filters_nothing_has_no_condition() {
+		let t = table(vec![column("n", "int4")], &[], &[]);
+		let at = AggregateTable::new(&t, Specs::new(true));
+		for input in [
+			"{}",
+			r#"{"AND": []}"#,
+			r#"{"OR": []}"#,
+			r#"{"AND": [{}]}"#,
+			r#"{"sum": {}}"#,
+			r#"{"sum": {"n": {}}}"#,
+			r#"{"sum": {"n": {"equalTo": null}}}"#,
+		] {
+			assert_eq!(having(&at, input).0, None, "{input}");
+		}
+		// In a disjunction, "nothing to filter" is true: the other side cannot narrow it.
+		let either = r#"{"OR": [{"min": {"n": {"equalTo": 1}}}, {}]}"#;
+		assert_eq!(having(&at, either).0, None);
+	}
+
+	#[test]
+	fn having_numbers_are_text_as_javascript_prints_them() {
+		assert_eq!(having_param(&GqlValue::from(3000000)), Some(json!("3000000")));
+		assert_eq!(having_param(&GqlValue::from(1.0)), Some(json!("1")));
+		assert_eq!(having_param(&GqlValue::from(0.5)), Some(json!("0.5")));
+		assert_eq!(having_param(&GqlValue::Null), None);
+	}
+
+	#[test]
+	fn having_kinds_follow_the_column_type() {
+		assert!(matches!(HavingKind::of(PgKind::Int2), Some(HavingKind::Int)));
+		assert!(matches!(HavingKind::of(PgKind::Int8), Some(HavingKind::Bigint)));
+		assert!(matches!(HavingKind::of(PgKind::Float4), Some(HavingKind::Float)));
+		assert!(matches!(HavingKind::of(PgKind::Numeric), Some(HavingKind::Bigfloat)));
+		assert!(matches!(HavingKind::of(PgKind::Date), Some(HavingKind::Datetime)));
+		assert!(HavingKind::of(PgKind::Oid).is_none());
+		assert!(HavingKind::of(PgKind::Other).is_none());
+	}
+}

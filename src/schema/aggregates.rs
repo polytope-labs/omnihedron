@@ -13,266 +13,234 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Aggregate type registration for the `async-graphql` dynamic schema.
+//! Aggregate types for the `async-graphql` dynamic schema.
 //!
-//! [`register_aggregate_types`] generates the `{Entity}Aggregates` object type
-//! containing count, sum, min, max, average, and statistical aggregate fields
-//! for a given table.  Only columns with numeric PostgreSQL types receive
-//! sum/avg/stddev/variance fields.
+//! Everything here is derived from [`AggregateTable`] (see [`crate::sql::aggregates`]), the
+//! same description the resolvers execute, and mirrors `@graphile/pg-aggregates` as
+//! `@subql/query` configures it:
+//!
+//!   - `{Entity}Aggregates` is both the type of `aggregates` and of every `groupedAggregates` item;
+//!     it has `keys`, and one `{Entity}{Spec}Aggregates` field per aggregate,
+//!   - `{Plural}GroupBy` is the enum of `groupBy` values and `{Plural}HavingInput` the type of
+//!     `having`.
 
-use async_graphql::{Value as GqlValue, dynamic::*};
+use std::sync::Arc;
+
+use async_graphql::{Error, Value as GqlValue, dynamic::*};
+use serde_json::Value;
 
 use crate::{
-	introspection::{TableInfo, types::pg_type_to_graphql},
-	schema::inflector::{singularize, to_camel_case, to_pascal_case, to_screaming_snake},
+	resolvers,
+	schema::inflector::{table_to_type_name, to_pascal_case},
+	sql::aggregates::{AggregateSpec, AggregateTable, HAVING_OPERATORS, HavingKind, Out},
 };
 
-/// Whether a GraphQL type should be returned as a native JSON number (Int/Float)
-/// or as a BigFloat string.  PostGraphile preserves the source column type for
-/// min/max but always returns BigFloat for sum/average/stddev/variance.
-fn is_native_number(gql_type: &str) -> bool {
-	matches!(gql_type, "Int" | "Float")
+/// `{Entity}Aggregates`.
+fn container_name(at: &AggregateTable) -> String {
+	format!("{}Aggregates", table_to_type_name(&at.table))
 }
 
-/// Register all aggregate types for a given entity table.
-/// Returns `(builder, aggregate_type_name, numeric_col_info, all_public_col_names)`.
+/// `{Entity}{Spec}Aggregates`, e.g. `AssetTeleportedSumAggregates`.
+fn spec_type_name(at: &AggregateTable, spec: &AggregateSpec) -> String {
+	format!("{}{}Aggregates", table_to_type_name(&at.table), spec.type_suffix())
+}
+
+/// `{Plural}GroupBy`. TS builds it from the table name as it is in the database, so a table
+/// whose name is not plural keeps it (`TypeCoverageGroupBy`).
+fn group_by_name(at: &AggregateTable) -> String {
+	format!("{}GroupBy", to_pascal_case(&at.table))
+}
+
+fn having_input_name(at: &AggregateTable) -> String {
+	format!("{}HavingInput", to_pascal_case(&at.table))
+}
+
+fn having_spec_name(at: &AggregateTable, spec: &AggregateSpec) -> String {
+	format!("{}Having{}Input", to_pascal_case(&at.table), spec.type_suffix())
+}
+
+fn type_ref(out: Out, non_null: bool) -> TypeRef {
+	let ty = match out {
+		Out::Int => TypeRef::INT,
+		Out::Float => TypeRef::FLOAT,
+		Out::BigInt | Out::BigFloat => out.type_name(),
+	};
+	if non_null { TypeRef::named_nn(ty) } else { TypeRef::named(ty) }
+}
+
+/// A resolved aggregate value as a GraphQL value; NULL stays absent.
+fn to_gql(value: &Value) -> Option<GqlValue> {
+	match value {
+		Value::Null => None,
+		other => GqlValue::from_json(other.clone()).ok(),
+	}
+}
+
+/// A field that reads `key` from the parent object the resolver built.
 ///
-/// `numeric_col_info` is `Vec<(snake_case_name, graphql_type)>` — the graphql_type
-/// is used by the aggregate resolver to decide whether min/max should be returned as
-/// a native number or a BigFloat string.
-pub fn register_aggregate_types(
-	table: &TableInfo,
-	mut builder: SchemaBuilder,
-) -> (SchemaBuilder, String, Vec<(String, String)>, Vec<String>) {
-	let type_name = to_pascal_case(&singularize(&table.name));
-	let agg_type_name = format!("{type_name}Aggregates");
-
-	let all_cols: Vec<String> = table.public_columns().map(|c| c.name.clone()).collect();
-	let numeric_cols: Vec<(String, String)> = table
-		.public_columns()
-		.filter(|c| pg_type_to_graphql(&c.pg_type, &c.udt_name).1)
-		.map(|c| {
-			let gql_type = pg_type_to_graphql(&c.pg_type, &c.udt_name).0.to_string();
-			(c.name.clone(), gql_type)
+/// A `Float` that PostgreSQL printed as `NaN` or `Infinity` is still text when it gets here
+/// (see [`AggregateSpec::decode`]); JSON cannot hold it, and TS fails such a field too.
+fn value_field(name: &str, out: Option<Out>, ty: TypeRef) -> Field {
+	let key = name.to_string();
+	Field::new(name, ty, move |ctx| {
+		let key = key.clone();
+		FieldFuture::new(async move {
+			let parent = ctx.parent_value.try_downcast_ref::<Value>()?;
+			match parent.get(&key) {
+				Some(Value::String(text)) if out == Some(Out::Float) =>
+					Err(Error::new(format!("Float cannot represent non numeric value: \"{text}\""))),
+				value => Ok(value.and_then(to_gql)),
+			}
 		})
-		.collect();
+	})
+}
 
-	// ── Numeric sub-aggregate types ────────────────────────────────────────────
-	let has_numeric = !numeric_cols.is_empty();
-	if has_numeric {
-		// Sum / Average / Stddev / Variance — always BigFloat strings.
-		for op_name in &[
-			"Sum",
-			"Average",
-			"StddevSample",
-			"StddevPopulation",
-			"VarianceSample",
-			"VariancePopulation",
-		] {
-			let sub_type_name = format!("{type_name}{op_name}Aggregates");
-			let mut obj = Object::new(&sub_type_name);
-			for (col, _) in &numeric_cols {
-				let field_name = to_camel_case(col);
-				let key = field_name.clone();
-				obj = obj.field(Field::new(field_name, TypeRef::named("BigFloat"), move |ctx| {
-					let key = key.clone();
-					FieldFuture::new(async move {
-						let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
-						Ok(parent
-							.get(&key)
-							.and_then(|v| v.as_str())
-							.map(|s| GqlValue::String(s.to_string())))
-					})
-				}));
-			}
-			builder = builder.register(obj);
-		}
+/// A field whose value is itself an object the resolver built.
+fn object_field(name: &'static str, ty: &str) -> Field {
+	Field::new(name, TypeRef::named(ty), move |ctx| {
+		FieldFuture::new(async move {
+			let parent = ctx.parent_value.try_downcast_ref::<Value>()?;
+			Ok(parent.get(name).cloned().map(FieldValue::owned_any))
+		})
+	})
+}
 
-		// Min / Max — preserve the source column type (Int/Float → native number;
-		// BigInt/BigFloat → BigFloat string).  This matches PostGraphile behaviour.
-		for op_name in &["Min", "Max"] {
-			let sub_type_name = format!("{type_name}{op_name}Aggregates");
-			let mut obj = Object::new(&sub_type_name);
-			for (col, gql_type) in &numeric_cols {
-				let field_name = to_camel_case(col);
-				let key = field_name.clone();
-				let native = is_native_number(gql_type);
-				let type_ref = match gql_type.as_str() {
-					"Int" => TypeRef::named(TypeRef::INT),
-					"Float" => TypeRef::named(TypeRef::FLOAT),
-					"BigInt" => TypeRef::named("BigInt"),
-					_ => TypeRef::named("BigFloat"),
-				};
-				obj = obj.field(Field::new(field_name, type_ref, move |ctx| {
-					let key = key.clone();
-					FieldFuture::new(async move {
-						let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
-						let v = parent.get(&key);
-						if native {
-							Ok(v.and_then(|v| v.as_i64()).map(|n| GqlValue::Number(n.into())))
-						} else {
-							Ok(v.and_then(|v| v.as_str()).map(|s| GqlValue::String(s.to_string())))
-						}
-					})
-				}));
+/// `keys: [String!]`. A group is keyed by PostgreSQL's text for each `groupBy` value; a NULL
+/// key cannot be a `String!`, so TS answers `keys: null` and an error for that item. The
+/// `aggregates` object has no keys at all.
+fn keys_field(container: &str) -> Field {
+	let container = container.to_string();
+	Field::new("keys", TypeRef::named_nn_list(TypeRef::STRING), move |ctx| {
+		let container = container.clone();
+		FieldFuture::new(async move {
+			let parent = ctx.parent_value.try_downcast_ref::<Value>()?;
+			let Some(Value::Array(keys)) = parent.get("keys") else { return Ok(None) };
+			if let Some(index) = keys.iter().position(Value::is_null) {
+				let mut error = ctx.ctx.set_error_path(async_graphql::ServerError::new(
+					format!("Cannot return null for non-nullable field {container}.keys."),
+					Some(ctx.ctx.item.pos),
+				));
+				error.path.push(async_graphql::PathSegment::Index(index));
+				ctx.ctx.add_error(error);
+				return Ok(None);
 			}
-			builder = builder.register(obj);
+			let keys = keys.iter().filter_map(to_gql).map(FieldValue::value);
+			Ok(Some(FieldValue::list(keys)))
+		})
+	})
+}
+
+/// Register the types of one table's aggregates: its `{Entity}Aggregates`, one type per
+/// aggregate that has a column, and, when there is something to group by, the `groupBy`
+/// enum and the `having` input.
+pub fn register_aggregate_types(at: &AggregateTable, mut builder: SchemaBuilder) -> SchemaBuilder {
+	let container = container_name(at);
+	let mut object = Object::new(&container).field(keys_field(&container));
+
+	for spec in at.specs.aggregates {
+		let mut columns = at.columns_of(spec).peekable();
+		if columns.peek().is_none() {
+			// TS does not create an empty type, nor the field that would return it.
+			continue;
 		}
+		let name = spec_type_name(at, spec);
+		let mut sub = Object::new(&name);
+		for column in columns {
+			let out = spec.result(column.kind);
+			let ty = type_ref(out, spec.non_null);
+			sub = sub.field(value_field(&column.field, Some(out), ty));
+		}
+		builder = builder.register(sub);
+		object = object.field(object_field(spec.id, &name));
 	}
 
-	// ── DistinctCount: one BigInt field per public column ─────────────────────
-	{
-		let sub_type_name = format!("{type_name}DistinctCountAggregates");
-		let mut obj = Object::new(&sub_type_name);
-		for col in table.public_columns() {
-			let field_name = to_camel_case(&col.name);
-			let key = field_name.clone();
-			obj = obj.field(Field::new(field_name, TypeRef::named("BigInt"), move |ctx| {
-				let key = key.clone();
-				FieldFuture::new(async move {
-					let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
-					Ok(parent
-						.get(&key)
-						.and_then(|v| v.as_str())
-						.map(|s| GqlValue::String(s.to_string())))
-				})
-			}));
-		}
-		builder = builder.register(obj);
+	// Rust-only: the row count, without selecting a column.
+	if at.specs.is_enabled() {
+		object = object.field(value_field("count", None, TypeRef::named_nn("BigInt")));
+	}
+	builder = builder.register(object);
+
+	if at.group_by.is_empty() {
+		// TS leaves out `groupedAggregates` when there is nothing to group by.
+		return builder;
 	}
 
-	// ── Top-level {Entity}Aggregates type ─────────────────────────────────────
-	let make_sub_field = |name: &'static str, ty_suffix: &str| -> Field {
-		let sub_type = format!("{type_name}{ty_suffix}Aggregates");
-		Field::new(name, TypeRef::named(&sub_type), move |ctx| {
-			let name = name;
+	let mut group_by = Enum::new(group_by_name(at));
+	for value in &at.group_by {
+		group_by = group_by.item(EnumItem::new(&value.value));
+	}
+	builder = builder.register(group_by);
+
+	let having = having_input_name(at);
+	let mut input = InputObject::new(&having)
+		.field(InputValue::new("AND", TypeRef::named_nn_list(&having)))
+		.field(InputValue::new("OR", TypeRef::named_nn_list(&having)));
+	for spec in at.specs.aggregates {
+		// Every column with a comparable type, whether or not the aggregate suits it: TS
+		// builds the input from the columns alone and lets PostgreSQL reject `sum(timestamp)`.
+		let columns: Vec<_> = at
+			.columns
+			.iter()
+			.filter_map(|c| HavingKind::of(c.kind).map(|k| (c, k)))
+			.collect();
+		if columns.is_empty() {
+			continue;
+		}
+		let name = having_spec_name(at, spec);
+		let mut spec_input = InputObject::new(&name);
+		for (column, kind) in columns {
+			spec_input =
+				spec_input.field(InputValue::new(&column.field, TypeRef::named(kind.type_name())));
+			builder = builder.register(having_filter(kind));
+		}
+		builder = builder.register(spec_input);
+		input = input.field(InputValue::new(spec.id, TypeRef::named(&name)));
+	}
+	builder.register(input)
+}
+
+fn having_filter(kind: HavingKind) -> InputObject {
+	HAVING_OPERATORS
+		.iter()
+		.fold(InputObject::new(kind.type_name()), |filter, (operator, _)| {
+			filter.field(InputValue::new(*operator, TypeRef::named(kind.scalar())))
+		})
+}
+
+/// The `aggregates` and `groupedAggregates` fields for a connection of this table. Every kind
+/// of connection of the table (root, nested, many-to-many, search) carries both; the
+/// resolvers need only the connection's `_agg_ctx`.
+pub fn connection_fields(at: Arc<AggregateTable>) -> Vec<Field> {
+	let container = container_name(&at);
+	let aggregates = {
+		let at = at.clone();
+		Field::new("aggregates", TypeRef::named(&container), move |ctx| {
+			let at = at.clone();
 			FieldFuture::new(async move {
-				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
-				Ok(parent.get(name).cloned().map(FieldValue::owned_any))
+				let value = resolvers::aggregates::resolve_aggregates(&ctx, &at).await?;
+				Ok(Some(FieldValue::owned_any(value)))
 			})
 		})
 	};
+	let mut fields = vec![aggregates];
 
-	let mut agg_obj = Object::new(&agg_type_name)
-		.field(Field::new("count", TypeRef::named_nn("BigInt"), |ctx| {
-			FieldFuture::new(async move {
-				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
-				Ok(parent
-					.get("count")
-					.and_then(|v| v.as_str())
-					.map(|s| GqlValue::String(s.to_string())))
-			})
-		}))
-		.field(make_sub_field("distinctCount", "DistinctCount"));
-
-	if has_numeric {
-		agg_obj = agg_obj
-			.field(make_sub_field("sum", "Sum"))
-			.field(make_sub_field("min", "Min"))
-			.field(make_sub_field("max", "Max"))
-			.field(make_sub_field("average", "Average"))
-			.field(make_sub_field("stddevSample", "StddevSample"))
-			.field(make_sub_field("stddevPopulation", "StddevPopulation"))
-			.field(make_sub_field("varianceSample", "VarianceSample"))
-			.field(make_sub_field("variancePopulation", "VariancePopulation"));
-	}
-
-	builder = builder.register(agg_obj);
-	(builder, agg_type_name, numeric_cols, all_cols)
-}
-
-/// Returns `true` if the PostgreSQL column type represents a timestamp — eligible
-/// for time-truncation `groupBy` variants (`_TRUNCATED_TO_HOUR`, `_TRUNCATED_TO_DAY`).
-fn is_timestamp_col(pg_type: &str, udt_name: &str) -> bool {
-	matches!(pg_type, "timestamp without time zone" | "timestamp with time zone") ||
-		matches!(udt_name, "timestamp" | "timestamptz")
-}
-
-/// Register the `{TypeName}GroupBy` enum and `{TypeName}AggregateGroup` object type
-/// for `groupedAggregates` support.
-///
-/// For timestamp/timestamptz columns, additional time-truncation enum values are added:
-/// `{COL}_TRUNCATED_TO_HOUR` and `{COL}_TRUNCATED_TO_DAY`.
-///
-/// Returns `(builder, agg_group_type_name, group_by_enum_name)`.
-pub fn register_grouped_aggregate_types(
-	table: &TableInfo,
-	mut builder: SchemaBuilder,
-) -> (SchemaBuilder, String, String) {
-	let type_name = to_pascal_case(&singularize(&table.name));
-	let group_by_enum_name = format!("{type_name}GroupBy");
-	let agg_group_type_name = format!("{type_name}AggregateGroup");
-
-	let has_numeric = table.public_columns().any(|c| pg_type_to_graphql(&c.pg_type, &c.udt_name).1);
-
-	// ── {TypeName}GroupBy enum ─────────────────────────────────────────────
-	let mut group_by_enum = Enum::new(&group_by_enum_name);
-	for col in table.public_columns() {
-		let upper = to_screaming_snake(&col.name);
-		group_by_enum = group_by_enum.item(EnumItem::new(upper.clone()));
-		// For timestamp columns, add time-truncation variants.
-		if is_timestamp_col(&col.pg_type, &col.udt_name) {
-			group_by_enum = group_by_enum.item(EnumItem::new(format!("{upper}_TRUNCATED_TO_HOUR")));
-			group_by_enum = group_by_enum.item(EnumItem::new(format!("{upper}_TRUNCATED_TO_DAY")));
-		}
-	}
-	builder = builder.register(group_by_enum);
-
-	// ── {TypeName}AggregateGroup object type ──────────────────────────────
-	let make_agg_sub_field = |name: &'static str, ty_suffix: &str| -> Field {
-		let sub_type = format!("{type_name}{ty_suffix}Aggregates");
-		Field::new(name, TypeRef::named(&sub_type), move |ctx| {
-			let name = name;
-			FieldFuture::new(async move {
-				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
-				Ok(parent.get(name).cloned().map(FieldValue::owned_any))
-			})
-		})
-	};
-
-	let mut agg_group_obj = Object::new(&agg_group_type_name).field(Field::new(
-		"keys",
-		TypeRef::named_nn_list_nn(TypeRef::STRING),
-		|ctx| {
-			FieldFuture::new(async move {
-				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
-				match parent.get("keys") {
-					Some(serde_json::Value::Array(arr)) => {
-						let list: Vec<GqlValue> =
-							arr.iter().map(|v| GqlValue::String(json_val_to_string(v))).collect();
-						Ok(Some(FieldValue::list(list.into_iter().map(FieldValue::value))))
-					},
-					_ => Ok(Some(FieldValue::list(std::iter::empty::<FieldValue>()))),
+	if !at.group_by.is_empty() {
+		let (group_by, having) = (group_by_name(&at), having_input_name(&at));
+		fields.push(
+			Field::new("groupedAggregates", TypeRef::named_nn_list(&container), {
+				let at = at.clone();
+				move |ctx| {
+					let at = at.clone();
+					FieldFuture::new(async move {
+						let groups =
+							resolvers::aggregates::resolve_grouped_aggregates(&ctx, &at).await?;
+						Ok(Some(FieldValue::list(groups.into_iter().map(FieldValue::owned_any))))
+					})
 				}
 			})
-		},
-	));
-
-	agg_group_obj = agg_group_obj.field(make_agg_sub_field("distinctCount", "DistinctCount"));
-
-	if has_numeric {
-		agg_group_obj = agg_group_obj
-			.field(make_agg_sub_field("sum", "Sum"))
-			.field(make_agg_sub_field("min", "Min"))
-			.field(make_agg_sub_field("max", "Max"))
-			.field(make_agg_sub_field("average", "Average"))
-			.field(make_agg_sub_field("stddevSample", "StddevSample"))
-			.field(make_agg_sub_field("stddevPopulation", "StddevPopulation"))
-			.field(make_agg_sub_field("varianceSample", "VarianceSample"))
-			.field(make_agg_sub_field("variancePopulation", "VariancePopulation"));
+			.argument(InputValue::new("groupBy", TypeRef::named_nn_list_nn(group_by)))
+			.argument(InputValue::new("having", TypeRef::named(having))),
+		);
 	}
-
-	builder = builder.register(agg_group_obj);
-	(builder, agg_group_type_name, group_by_enum_name)
-}
-
-/// Convert a serde_json::Value to a String for `keys` output.
-fn json_val_to_string(v: &serde_json::Value) -> String {
-	match v {
-		serde_json::Value::String(s) => s.clone(),
-		serde_json::Value::Number(n) => n.to_string(),
-		serde_json::Value::Bool(b) => b.to_string(),
-		serde_json::Value::Null => String::new(),
-		other => other.to_string(),
-	}
+	fields
 }
