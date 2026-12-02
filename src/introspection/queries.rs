@@ -406,6 +406,42 @@ async fn fetch_foreign_keys(
 		.collect())
 }
 
+/// Fetch the single- and multi-column unique keys of `table`: both `UNIQUE`
+/// constraints and bare `CREATE UNIQUE INDEX` indexes.
+///
+/// A unique index is not a constraint, so it never appears in
+/// `information_schema.table_constraints` — but PostGraphile treats one exactly
+/// like a unique constraint when it decides whether a backward relation is a
+/// single record or a connection, so omnihedron has to see it too.
+///
+/// PostGraphile reaches that conclusion through `pg_index`:
+/// `@subql/x-graphile-build-pg` marks a column `isUnique` when a live, non-exclusion, non-partial
+/// index over that column alone is unique (`PgIntrospectionPlugin`), and `@subql/query`'s
+/// `PgBackwardRelationPlugin` requires exactly that `isUnique` flag on every
+/// foreign-key column before it emits a single-record field. The index query
+/// below mirrors those filters:
+///
+/// * `indisunique` — unique indexes only.
+/// * `indpred IS NULL` — a partial unique index does **not** count. PostGraphile drops partial
+///   indexes from its introspection entirely, so a column unique only within the predicate's subset
+///   stays a connection. Correct, too: the uniqueness it promises does not hold for the rest of the
+///   table.
+/// * `indexprs IS NULL` — an expression index does not count. PostGraphile resolves index columns
+///   by `attnum`, and an expression's `indkey` entry is `0`, which matches no column, so the flag
+///   is never set.
+/// * `indnatts = 1` — one column, and no `INCLUDE` columns either (PostGraphile counts the whole
+///   `indkey`, which covers both). This also implies `indnkeyatts = 1`, which is only available
+///   from PostgreSQL 11.
+/// * `indislive`, `NOT indisexclusion`, `NOT indcheckxmin` — an index being dropped, an exclusion
+///   constraint's index, and an index this transaction may not yet use are all skipped, exactly as
+///   the fork's `PgIntrospectionPlugin` drops them after introspecting.
+/// * `NOT indisprimary` — primary keys are left out. PostGraphile does let a single-column primary
+///   key mark its column unique; omnihedron deliberately keeps that out of scope here so this
+///   change cannot turn an existing connection field into a single record on any table whose
+///   primary key is also a foreign key.
+///
+/// `indisvalid` is deliberately not filtered, matching PostGraphile: an index left invalid by a
+/// failed `CREATE INDEX CONCURRENTLY` still marks its column unique there.
 async fn fetch_unique_constraints(
 	client: &deadpool_postgres::Object,
 	schema: &str,
@@ -437,7 +473,55 @@ async fn fetch_unique_constraints(
 			.push(r.get::<_, String>("column_name"));
 	}
 
-	Ok(map.into_values().collect())
+	let index_rows = client
+		.query(
+			r#"
+            SELECT a.attname AS column_name
+            FROM pg_catalog.pg_index i
+            JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_catalog.pg_attribute a
+              ON a.attrelid = i.indrelid
+              AND a.attnum = i.indkey[0]
+            WHERE n.nspname = $1
+              AND c.relname = $2
+              AND i.indisunique
+              AND NOT i.indisprimary
+              AND NOT i.indisexclusion
+              AND NOT i.indcheckxmin
+              AND i.indislive
+              AND i.indpred IS NULL
+              AND i.indexprs IS NULL
+              AND i.indnatts = 1
+            ORDER BY a.attname
+            "#,
+			&[&schema, &table],
+		)
+		.await?;
+
+	let index_columns: Vec<String> =
+		index_rows.iter().map(|r| r.get::<_, String>("column_name")).collect();
+
+	Ok(merge_unique_index_columns(map.into_values().collect(), index_columns))
+}
+
+/// Append each single-column unique index to the unique keys already collected
+/// from constraints, skipping any column a constraint covers on its own.
+///
+/// A `UNIQUE` constraint owns a unique index of the same name, so every
+/// constraint-backed column also comes back from the `pg_index` query above;
+/// without this the same column would be listed twice.
+fn merge_unique_index_columns(
+	mut unique_keys: Vec<Vec<String>>,
+	index_columns: Vec<String>,
+) -> Vec<Vec<String>> {
+	for col in index_columns {
+		let already_covered = unique_keys.iter().any(|key| key.len() == 1 && key[0] == col);
+		if !already_covered {
+			unique_keys.push(vec![col]);
+		}
+	}
+	unique_keys
 }
 
 #[cfg(test)]
@@ -463,6 +547,39 @@ mod tests {
 			unique_constraints: vec![],
 			is_historical: true,
 		}
+	}
+
+	#[test]
+	fn unique_index_columns_become_unique_keys() {
+		// A bare `CREATE UNIQUE INDEX` on a column no constraint covers.
+		let merged = merge_unique_index_columns(vec![], vec!["relayer_id".to_string()]);
+		assert_eq!(merged, vec![vec!["relayer_id".to_string()]]);
+		assert!(
+			TableInfo { unique_constraints: merged, ..table("relayer_activities", &[]) }
+				.is_column_unique("relayer_id")
+		);
+	}
+
+	#[test]
+	fn constraint_backed_index_is_not_listed_twice() {
+		// A `UNIQUE` constraint owns an index of the same name, so the column comes
+		// back from both queries; it must still be one single-column unique key.
+		let merged = merge_unique_index_columns(
+			vec![vec!["author_id".to_string()]],
+			vec!["author_id".to_string()],
+		);
+		assert_eq!(merged, vec![vec!["author_id".to_string()]]);
+	}
+
+	#[test]
+	fn composite_unique_constraint_does_not_shadow_a_unique_index() {
+		// A composite key promises nothing about either column on its own, so a
+		// single-column unique index over one of them is still worth recording.
+		let merged = merge_unique_index_columns(
+			vec![vec!["a".to_string(), "b".to_string()]],
+			vec!["a".to_string()],
+		);
+		assert_eq!(merged, vec![vec!["a".to_string(), "b".to_string()], vec!["a".to_string()]]);
 	}
 
 	#[test]
