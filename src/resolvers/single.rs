@@ -99,11 +99,15 @@ pub async fn resolve_single(
 
 /// Resolve a `{entity}ByNodeId(nodeId: ID!)` query.
 ///
-/// Decodes the PostGraphile-compatible nodeId (base64 `[table_name, _id_uuid]`)
-/// and performs a lookup by the internal `_id` UUID column.
+/// Decodes the PostGraphile-compatible nodeId (base64 `[table_name, pk]`) and
+/// looks the row up by `pk_column` — the same column the entity's `nodeId` field
+/// encodes. That is the internal `_id` UUID on SubQuery's history tables, and the
+/// entity's own key on a schema written without SubQuery's history columns, which
+/// has no `_id` at all.
 pub async fn resolve_by_node_id(
 	ctx: &ResolverContext<'_>,
 	table: &str,
+	pk_column: &str,
 	cfg: &Config,
 ) -> async_graphql::Result<Option<Value>> {
 	let node_id: String = ctx
@@ -123,9 +127,10 @@ pub async fn resolve_by_node_id(
 	};
 
 	let schema = &cfg.name;
-	// Look up by the internal _id UUID column (PostGraphile-compatible nodeId encoding).
-	let sql =
-		format!(r#"SELECT * FROM "{schema}"."{table}" AS t WHERE t."_id"::text = $1 LIMIT 1"#);
+	// Compared as text so the one query form serves uuid, text and integer keys alike.
+	let sql = format!(
+		r#"SELECT * FROM "{schema}"."{table}" AS t WHERE t."{pk_column}"::text = $1 LIMIT 1"#
+	);
 
 	trace!(sql = %sql, "Executing byNodeId query");
 

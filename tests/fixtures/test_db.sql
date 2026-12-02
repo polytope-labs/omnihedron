@@ -4794,3 +4794,62 @@ INSERT INTO app.test_collection_books (_id, id, title, collection_id, _block_ran
      'collection-book-3', 'Pick Three', 'collection-2', '[0,)'::int8range),
     ('55555555-5555-5555-5555-555555555504'::uuid,
      'collection-book-4', 'Unshelved', NULL, '[0,)'::int8range);
+
+-- ---------------------------------------------------------------------------
+-- Test tables WITHOUT SubQuery's history columns (`_id`, `_block_range`).
+--
+-- Omniplex writes the same app schema as SubQuery but keeps neither column, and
+-- declares its relations as `@foreignKey` smart tags in table comments instead
+-- of real FK constraints. A relation query that orders by `_id` is rejected
+-- outright by PostgreSQL against such a schema, so these three tables cover the
+-- forward relation (child → parent, via the dataloader), the backward
+-- one-to-one relation, and the backward connection.
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE app.test_orders (
+    id text NOT NULL,
+    label text NOT NULL,
+    -- Multi-word column: its GraphQL field is `placedAt`, so a forward relation
+    -- that matches selection-set names against raw column names drops it.
+    placed_at integer NOT NULL
+);
+
+ALTER TABLE app.test_orders ADD CONSTRAINT test_orders_pkey PRIMARY KEY (id);
+
+CREATE TABLE app.test_order_events (
+    id text NOT NULL,
+    status text NOT NULL,
+    -- Nullable, and backed by no FK constraint: the relation exists only in the
+    -- table comment below, exactly as omniplex declares it.
+    order_id text
+);
+
+ALTER TABLE app.test_order_events ADD CONSTRAINT test_order_events_pkey PRIMARY KEY (id);
+COMMENT ON TABLE app.test_order_events IS '@foreignKey (order_id) REFERENCES test_orders (id)|@foreignFieldName events';
+
+CREATE TABLE app.test_order_receipts (
+    id text NOT NULL,
+    headline text NOT NULL,
+    order_id text NOT NULL
+);
+
+ALTER TABLE app.test_order_receipts ADD CONSTRAINT test_order_receipts_pkey PRIMARY KEY (id);
+-- A unique FK column makes this a one-to-one relation (resolve_backward_single).
+ALTER TABLE app.test_order_receipts ADD CONSTRAINT test_order_receipts_order_id_unique UNIQUE (order_id);
+COMMENT ON TABLE app.test_order_receipts IS '@foreignKey (order_id) REFERENCES test_orders (id)|@singleForeignFieldName receipt';
+
+INSERT INTO app.test_orders (id, label, placed_at) VALUES
+    ('test-order-1', 'First order', 1700000001),
+    ('test-order-2', 'Second order', 1700000002);
+
+-- Two events on order 1 and one on order 2, so the dataloader batches two
+-- distinct parent ids into one query; the fourth has no parent at all.
+INSERT INTO app.test_order_events (id, status, order_id) VALUES
+    ('test-order-event-1', 'PLACED', 'test-order-1'),
+    ('test-order-event-2', 'FILLED', 'test-order-1'),
+    ('test-order-event-3', 'PLACED', 'test-order-2'),
+    ('test-order-event-4', 'ORPHANED', NULL);
+
+INSERT INTO app.test_order_receipts (id, headline, order_id) VALUES
+    ('test-order-receipt-1', 'Receipt for the first order', 'test-order-1'),
+    ('test-order-receipt-2', 'Receipt for the second order', 'test-order-2');

@@ -92,6 +92,13 @@ Docker Hub: `polytopelabs/omnihedron`
 - `DB_HOST_READ` read replica support
 - `--query-explain` SQL EXPLAIN logging
 - Backward relation one-to-one detection (unique FK → single record)
+- Schemas without SubQuery's history columns — `_id` and `_block_range` are independent, and
+  every query that names either one first checks that the table has it. `is_historical` tracks
+  only `_block_range`, so it must not stand in for the presence of `_id`: relation queries pick
+  their `ORDER BY` column from whether `_id` exists, and `node_id_column` in `schema/builder.rs`
+  is the one definition the `nodeId` field, `{entity}ByNodeId` and `node()` all read. Omniplex,
+  which replaces SubQuery in hyperbridge, writes the same app schema with neither column and
+  declares its relations as `@foreignKey` table comments.
 - BlockHeight in relation filter subqueries (_block_range @> in EXISTS)
 - Fulltext search sanitization (`sanitize_tsquery`)
 - Forward-relation scalar ordering (`pg-order-by-related` parity): enum `{SINGULAR_TABLE}_BY_{FK_COL}__{TARGET_COL}_ASC/DESC`, generates correlated subqueries in ORDER BY
@@ -156,7 +163,7 @@ tests/
   test_filters.rs          # 14 tests (including enum filter)
   test_ordering.rs         # 7 tests (multi-column, non-id, forward-relation scalar ordering)
   test_aggregates.rs       # 7 tests (sum, count, min, max, stddev, variance)
-  test_relations.rs        # 10 tests (forward, backward, nested relations)
+  test_relations.rs        # 19 tests (forward, backward, nested, non-history relations)
   test_historical.rs       # 3 tests (block height queries)
   test_limits.rs           # 2 tests (1 ignored)
   fixtures/test_db.sql     # Minimal 1.6MB SQL fixture
