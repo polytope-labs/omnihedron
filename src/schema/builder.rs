@@ -26,20 +26,20 @@ use crate::{
 		aggregates::{register_aggregate_types, register_grouped_aggregate_types},
 		cursor::{encode_node_id, node_id_identifier},
 		filters::{
-			filter_type_for as scalar_filter_for, list_filter_type_for, register_scalar_filters,
+			build_filter_context, register_entity_filter, register_enum_filter,
+			register_scalar_filters,
 		},
 		inflector::{
-			backward_relation_filter_name, backward_relation_name, column_enum_name,
-			column_field_name, forward_relation_name, node_id_alias, singularize,
-			table_to_connection_field, table_to_node_id_field, table_to_plural_type_name,
-			table_to_type_name, to_screaming_snake,
+			backward_relation_name, column_enum_name, column_field_name, forward_relation_name,
+			node_id_alias, singularize, table_to_connection_field, table_to_node_id_field,
+			table_to_plural_type_name, table_to_type_name, to_screaming_snake,
 		},
 		metadata::register_metadata_types,
 		subscriptions::register_subscriptions,
 		value_types::register_value_types,
 	},
 	sql::{
-		filter::{ArrayColumn, BackwardRelInfo, FilterContext, ForwardRelInfo, TableFilterInfo},
+		filter::FilterContext,
 		values::{null_on_error, output_value},
 	},
 };
@@ -56,19 +56,19 @@ use tracing::warn;
 /// its `@foreignFieldName` smart tag still pointing at a live parent, two `@derivedFrom`
 /// relations can inflect to the same name, and a table can shadow a built-in root field.
 /// Skipping the later field with a warning keeps the rest of the API serving.
-struct FieldNames {
+pub(super) struct FieldNames {
 	owner: String,
 	seen: HashSet<String>,
 }
 
 impl FieldNames {
-	fn new(owner: impl Into<String>) -> Self {
+	pub(super) fn new(owner: impl Into<String>) -> Self {
 		Self { owner: owner.into(), seen: HashSet::new() }
 	}
 
 	/// Records `name`, returning `true` when it is new and `false` (with a warning) when
 	/// it collides with a field already added to this object.
-	fn claim(&mut self, name: &str) -> bool {
+	pub(super) fn claim(&mut self, name: &str) -> bool {
 		if self.seen.insert(name.to_string()) {
 			return true;
 		}
@@ -123,7 +123,8 @@ pub fn build_schema(
 	// ── Per-entity types ─────────────────────────────────────────────────────
 	// Relation metadata for every table, shared by all connection resolvers so a
 	// filter can follow relations to any depth.
-	let filter_ctx = Arc::new(build_filter_context(tables, &cfg.name, cfg.no_historical));
+	let filter_ctx =
+		Arc::new(build_filter_context(tables, enums, &cfg.name, cfg.no_historical, cfg.aggregate));
 	// Resolvers that fetch a row look the table up here to build its `SELECT` list.
 	builder = builder.data(filter_ctx.clone());
 
@@ -140,7 +141,7 @@ pub fn build_schema(
 	let mut query_fields = FieldNames::new("Query");
 	// Reserve the built-in root fields first: they are part of the PostGraphile contract,
 	// so a table whose inflected name collides with one loses rather than aborting startup.
-	for reserved in ["query", "nodeId", "_bigIntFilters", "node", "_metadata", "_metadatas"] {
+	for reserved in ["query", "nodeId", "node", "_metadata", "_metadatas"] {
 		query_fields.claim(reserved);
 	}
 	for table in tables {
@@ -302,17 +303,6 @@ pub fn build_schema(
 	query = query.field(Field::new("nodeId", TypeRef::named_nn(TypeRef::ID), |_ctx| {
 		FieldFuture::new(async move { Ok(Some(GqlValue::String("query".to_string()))) })
 	}));
-
-	// ── Anchor scalar filter types that have no column references ─────────────
-	// async-graphql prunes registered input types that are not reachable from
-	// the schema root.  PostGraphile always includes all scalar filter types;
-	// reference BigIntFilter via an internal field argument so it survives.
-	query = query.field(
-		Field::new("_bigIntFilters", TypeRef::named(TypeRef::BOOLEAN), |_ctx| {
-			FieldFuture::new(async move { Ok(None::<FieldValue>) })
-		})
-		.argument(InputValue::new("filter", TypeRef::named("BigIntFilter"))),
-	);
 
 	// ── node(nodeId: ID!): Node root query ───────────────────────────────────
 	// Decodes the PostGraphile-compatible nodeId [table alias, ...primary key], fetches the row
@@ -501,17 +491,7 @@ fn register_enum_type(enum_info: &EnumInfo, mut builder: SchemaBuilder) -> Schem
 	builder = builder.register(gql_enum);
 
 	// ── Filter input type ────────────────────────────────────────────────────
-	let filter_name = format!("{}Filter", enum_info.display_name);
-	let enum_type_name = enum_info.display_name.clone();
-	let filter_obj = InputObject::new(&filter_name)
-		.field(InputValue::new("equalTo", TypeRef::named(&enum_type_name)))
-		.field(InputValue::new("notEqualTo", TypeRef::named(&enum_type_name)))
-		.field(InputValue::new("isNull", TypeRef::named(TypeRef::BOOLEAN)))
-		.field(InputValue::new("in", TypeRef::named_nn_list(&enum_type_name)))
-		.field(InputValue::new("notIn", TypeRef::named_nn_list(&enum_type_name)));
-	builder = builder.register(filter_obj);
-
-	builder
+	register_enum_filter(&enum_info.display_name, builder)
 }
 
 // ── Per-entity type registration ─────────────────────────────────────────────
@@ -526,7 +506,6 @@ fn register_table_types(
 ) -> SchemaBuilder {
 	let type_name = table_to_type_name(&table.name);
 	let plural_type_name = table_to_plural_type_name(&table.name);
-	let filter_type_name = format!("{type_name}Filter");
 	let orderby_enum_name = format!("{plural_type_name}OrderBy");
 	let distinct_enum_name = format!("{}_distinct_enum", &table.name);
 	let connection_type_name = format!("{plural_type_name}Connection");
@@ -925,78 +904,7 @@ fn register_table_types(
 	builder = builder.register(conn_obj);
 
 	// ── Filter input type ──────────────────────────────────────────────────
-	let mut filter_obj = InputObject::new(&filter_type_name)
-		.field(InputValue::new("and", TypeRef::named_nn_list(&filter_type_name)))
-		.field(InputValue::new("or", TypeRef::named_nn_list(&filter_type_name)))
-		.field(InputValue::new("not", TypeRef::named(&filter_type_name)));
-	let mut filter_fields = FieldNames::new(&filter_type_name);
-	for reserved in ["and", "or", "not"] {
-		filter_fields.claim(reserved);
-	}
-
-	for col in table.public_columns() {
-		let field_name = column_field_name(&col.name);
-		if !filter_fields.claim(&field_name) {
-			continue;
-		}
-		let field_filter: String = if let Some(display_name) = &col.enum_display_name {
-			format!("{display_name}Filter")
-		} else if let Some(element_udt) = array_element_udt(col) {
-			// Array column: use list filter based on element type.
-			let (element_gql_type, _) = pg_type_to_graphql("", element_udt);
-			list_filter_type_for(element_gql_type).to_string()
-		} else {
-			let (base_gql_type, _) = pg_type_to_graphql(&col.pg_type, &col.udt_name);
-			scalar_filter_for(base_gql_type).to_string()
-		};
-		filter_obj = filter_obj.field(InputValue::new(field_name, TypeRef::named(field_filter)));
-	}
-
-	// ── Forward relation filters + Exists filters ─────────────────────────
-	for fk in &table.foreign_keys {
-		let foreign_type = table_to_type_name(&fk.foreign_table);
-		let fk_field_name = forward_relation_name(table, fk);
-		// Forward filter: e.g. `testAuthors: TestAuthorFilter`
-		let foreign_filter = format!("{foreign_type}Filter");
-		if filter_fields.claim(&fk_field_name) {
-			filter_obj =
-				filter_obj.field(InputValue::new(&fk_field_name, TypeRef::named(&foreign_filter)));
-		}
-		// Exists filter: e.g. `testAuthorsExists: Boolean`
-		let exists_field = format!("{fk_field_name}Exists");
-		if filter_fields.claim(&exists_field) {
-			filter_obj =
-				filter_obj.field(InputValue::new(&exists_field, TypeRef::named(TypeRef::BOOLEAN)));
-		}
-	}
-
-	// ── Backward relation (ToMany) filters ────────────────────────────────
-	for other_table in all_tables {
-		for fk in &other_table.foreign_keys {
-			if fk.foreign_table == table.name {
-				let child_type = table_to_type_name(&other_table.name);
-				let child_filter = format!("{child_type}Filter");
-				let to_many_filter_name = format!("{type_name}ToMany{child_type}Filter");
-				let rel_field_name = backward_relation_filter_name(table, other_table, fk);
-
-				if !filter_fields.claim(&rel_field_name) {
-					continue;
-				}
-
-				// Register the ToMany filter input type (some/none/every)
-				let to_many_obj = InputObject::new(&to_many_filter_name)
-					.field(InputValue::new("some", TypeRef::named(&child_filter)))
-					.field(InputValue::new("none", TypeRef::named(&child_filter)))
-					.field(InputValue::new("every", TypeRef::named(&child_filter)));
-				builder = builder.register(to_many_obj);
-
-				filter_obj = filter_obj
-					.field(InputValue::new(&rel_field_name, TypeRef::named(&to_many_filter_name)));
-			}
-		}
-	}
-
-	builder = builder.register(filter_obj);
+	builder = register_entity_filter(table, &filter_ctx, builder);
 
 	// ── OrderBy enum ───────────────────────────────────────────────────────
 	let mut orderby = Enum::new(&orderby_enum_name).item(EnumItem::new("NATURAL"));
@@ -1069,97 +977,6 @@ fn register_table_types(
 	builder = builder.register(distinct);
 
 	builder
-}
-
-// ── Filter context builder ────────────────────────────────────────────────────
-
-/// The element type (`udt_name` without its leading `_`) of an array column, or
-/// `None` for any other column. Decides both the column's filter input type and
-/// how the SQL builder treats it, so the two cannot disagree.
-fn array_element_udt(col: &ColumnInfo) -> Option<&str> {
-	if col.enum_display_name.is_some() {
-		return None;
-	}
-	col.udt_name.strip_prefix('_')
-}
-
-/// Build the filter metadata of every table, keyed by table name.
-fn build_filter_context(tables: &[TableInfo], schema: &str, no_historical: bool) -> FilterContext {
-	FilterContext {
-		tables: tables
-			.iter()
-			.map(|table| {
-				(table.name.clone(), table_filter_info(table, tables, schema, no_historical))
-			})
-			.collect(),
-		infos: tables
-			.iter()
-			.map(|table| (table.name.clone(), Arc::new(table.clone())))
-			.collect(),
-	}
-}
-
-/// Filter metadata for `table`: the fields of its filter input that are not
-/// plain scalar columns.
-fn table_filter_info(
-	table: &TableInfo,
-	all_tables: &[TableInfo],
-	schema: &str,
-	no_historical: bool,
-) -> TableFilterInfo {
-	let mut ctx = TableFilterInfo::default();
-
-	// Array columns
-	for col in table.public_columns() {
-		if let Some(element_udt) = array_element_udt(col) {
-			ctx.array_columns.insert(
-				column_field_name(&col.name),
-				ArrayColumn { json_elements: matches!(element_udt, "json" | "jsonb") },
-			);
-		}
-	}
-
-	// Forward relations + Exists
-	for fk in &table.foreign_keys {
-		let field_name = forward_relation_name(table, fk);
-		let foreign_is_historical = all_tables
-			.iter()
-			.find(|t| t.name == fk.foreign_table)
-			.map(|t| t.is_historical)
-			.unwrap_or(false) &&
-			!no_historical;
-		ctx.forward_relations.insert(
-			field_name.clone(),
-			ForwardRelInfo {
-				schema: schema.to_string(),
-				foreign_table: fk.foreign_table.clone(),
-				fk_column: fk.column.clone(),
-				foreign_pk: "id".to_string(),
-				is_historical: foreign_is_historical,
-			},
-		);
-		ctx.exists_fields.insert(format!("{field_name}Exists"), fk.column.clone());
-	}
-
-	// Backward relations
-	for other in all_tables {
-		for fk in &other.foreign_keys {
-			if fk.foreign_table == table.name {
-				let rel_name = backward_relation_filter_name(table, other, fk);
-				ctx.backward_relations.insert(
-					rel_name,
-					BackwardRelInfo {
-						schema: schema.to_string(),
-						child_table: other.name.clone(),
-						fk_column: fk.column.clone(),
-						is_historical: other.is_historical && !no_historical,
-					},
-				);
-			}
-		}
-	}
-
-	ctx
 }
 
 // ── Value helpers ─────────────────────────────────────────────────────────────

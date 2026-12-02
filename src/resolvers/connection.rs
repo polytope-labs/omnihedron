@@ -33,9 +33,9 @@ use super::pg_error_detail;
 use crate::{
 	config::Config,
 	introspection::TableInfo,
-	schema::{cursor::encode_cursor, inflector::to_camel_case},
+	schema::{cursor::encode_cursor, filters::filter_argument, inflector::to_camel_case},
 	sql::{
-		filter::{FilterContext, TableFilterInfo, build_filter_sql},
+		filter::{FilterContext, TableFilterInfo, build_filter_sql_at},
 		pagination::{PaginationArgs, resolve_pagination},
 		values::{select_list, table_info},
 	},
@@ -84,10 +84,7 @@ pub async fn resolve_connection_ctx(
 		.and_then(|v| v.string().ok())
 		.map(str::to_string);
 
-	let filter_val: Option<Value> = ctx
-		.args
-		.get("filter")
-		.map(|v| serde_json::to_value(v.as_value()).unwrap_or(Value::Null));
+	let filter_val: Option<Value> = filter_argument(ctx);
 
 	let order_by_gql = ctx.args.get("orderBy").map(|v| v.as_value().clone());
 	let order_by_null: Option<String> =
@@ -129,8 +126,14 @@ pub async fn resolve_connection_ctx(
 	}
 
 	if let Some(f) = filter_val {
-		let (filter_conds, filter_params) =
-			build_filter_sql(&f, table, "t", &mut param_offset, filter_ctx)?;
+		let (filter_conds, filter_params) = build_filter_sql_at(
+			&f,
+			table,
+			"t",
+			&mut param_offset,
+			filter_ctx,
+			block_height.as_deref(),
+		)?;
 		conditions.extend(filter_conds);
 		params.extend(filter_params);
 	}
