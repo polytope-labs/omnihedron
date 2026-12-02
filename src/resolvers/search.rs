@@ -18,108 +18,54 @@
 //! SubQuery's `@fullText` directive creates PostgreSQL functions of the form:
 //! `search_{hash}(search text) RETURNS SETOF table`
 //!
-//! This resolver calls the function and wraps the results in a connection
-//! response (nodes, edges, pageInfo, totalCount).
+//! PostGraphile exposes such a function as a connection of the table that takes every
+//! argument of the table's own connection (`PgSearchPlugin.ts` marks it sortable), so
+//! the field is answered by the same engine as any other connection, with the function
+//! as the source of rows.
+
+use std::{collections::HashMap, sync::Arc};
 
 use async_graphql::dynamic::ResolverContext;
-use serde_json::{Value, json};
-use tokio_postgres::types::ToSql;
-use tracing::trace;
+use serde_json::Value;
 
 use crate::{
 	config::Config,
-	schema::cursor::encode_cursor,
-	sql::{
-		search::sanitize_tsquery,
-		values::{row_to_json, select_list, table_info},
-	},
+	introspection::model::TableInfo,
+	resolvers::connection::{ConnectionSource, RowSource, resolve_connection},
+	sql::{filter::FilterContext, ordering::OrderItem, search::parse},
 };
+
+/// A search function and the rows it returns.
+pub struct SearchField {
+	/// The PostgreSQL name of the function.
+	pub function: String,
+	pub table: Arc<TableInfo>,
+	pub is_historical: bool,
+	pub orders: Arc<HashMap<String, OrderItem>>,
+	pub relation_keys: Arc<HashMap<String, String>>,
+}
 
 /// Resolve a fulltext search query by calling the PostgreSQL search function.
 ///
-/// Returns a connection response with nodes, edges, pageInfo, and totalCount.
+/// `search` goes through the `pg-tsquery` parser first; a search with nothing to look
+/// for calls the function with `NULL`, which finds nothing.
 pub async fn resolve_search(
 	ctx: &ResolverContext<'_>,
-	pg_function_name: &str,
-	table: &str,
+	field: &SearchField,
 	cfg: &Config,
-) -> async_graphql::Result<Option<Value>> {
-	let schema = &cfg.name;
-
-	let search_raw: String = ctx
-		.args
-		.get("search")
-		.and_then(|v| v.string().ok())
-		.map(str::to_string)
-		.unwrap_or_default();
-
-	let search_query = match sanitize_tsquery(&search_raw) {
-		Some(q) => q,
-		None => {
-			return Ok(Some(json!({
-				"nodes": [],
-				"edges": [],
-				"pageInfo": { "hasNextPage": false, "hasPreviousPage": false },
-				"totalCount": 0,
-			})));
-		},
+	filter_ctx: &FilterContext,
+) -> async_graphql::Result<Value> {
+	let query = ctx.args.get("search").and_then(|v| v.string().ok()).and_then(parse);
+	let source = ConnectionSource {
+		table: &field.table,
+		is_historical: field.is_historical,
+		rows: RowSource::Search { function: field.function.clone(), query },
+		fixed: vec![],
+		inherited: None,
+		orders: &field.orders,
+		relation_keys: &field.relation_keys,
+		edge_extras: vec![],
+		extra_columns: vec![],
 	};
-
-	let first: usize = ctx
-		.args
-		.get("first")
-		.and_then(|v| v.i64().ok())
-		.map(|n| n.max(0) as usize)
-		.filter(|&n| n > 0)
-		.unwrap_or(cfg.query_limit)
-		.min(cfg.query_limit);
-
-	let offset: usize = ctx
-		.args
-		.get("offset")
-		.and_then(|v| v.i64().ok())
-		.map(|n| n.max(0) as usize)
-		.unwrap_or(0);
-
-	// Call the search function and get paginated results.
-	let select = select_list(table_info(ctx, table)?, None, "t");
-	let sql = format!(
-		r#"SELECT {select} FROM "{schema}"."{pg_function_name}"($1) AS t LIMIT {first} OFFSET {offset}"#
-	);
-	let count_sql = format!(r#"SELECT COUNT(*) AS total FROM "{schema}"."{pg_function_name}"($1)"#);
-
-	trace!(sql = %sql, search = %search_query, "Executing fulltext search query");
-
-	let req_client = ctx
-		.data::<std::sync::Arc<crate::db::RequestClient>>()
-		.map_err(|_| async_graphql::Error::new("Missing RequestClient in context"))?;
-	let params: Vec<&(dyn ToSql + Sync)> = vec![&search_query];
-
-	let rows = req_client.query(&sql, &params).await?;
-	let count_row = req_client.query_one(&count_sql, &params).await?;
-	let total: i64 = count_row.get("total");
-
-	let mut nodes = vec![];
-	let mut edges = vec![];
-	for row in &rows {
-		let node = row_to_json(row);
-		let cursor = encode_cursor(&[("id", node.get("id").cloned().unwrap_or(json!(null)))]);
-		edges.push(json!({ "cursor": cursor, "node": node.clone() }));
-		nodes.push(node);
-	}
-
-	let has_next = (offset + first) < total as usize;
-	let has_prev = offset > 0;
-
-	Ok(Some(json!({
-		"nodes": nodes,
-		"edges": edges,
-		"pageInfo": {
-			"hasNextPage": has_next,
-			"hasPreviousPage": has_prev,
-			"startCursor": edges.first().and_then(|e| e.get("cursor")),
-			"endCursor": edges.last().and_then(|e| e.get("cursor")),
-		},
-		"totalCount": total,
-	})))
+	resolve_connection(ctx, source, cfg, filter_ctx).await
 }

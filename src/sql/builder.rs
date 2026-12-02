@@ -13,165 +13,431 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Parameterized SQL query builder.
+//! The SQL of a connection.
 //!
-//! [`QueryBuilder`] provides a fluent API for constructing `SELECT` statements
-//! with safe `$N` parameter binding.  Column and table names are always sourced
-//! from introspection (never from user input), so they are safe to interpolate
-//! directly into the SQL string.
+//! [`ConnectionQuery`] holds what every connection has in common — a row source, the
+//! conditions that select its rows, an ordering, `distinct` columns and the validated
+//! page arguments — and writes the statements that answer a request: the page of rows,
+//! the total count and the two page-info flags. It is the one implementation behind root,
+//! nested, many-to-many and search connections, and it ports the SQL of PostGraphile's
+//! `queryFromResolveDataFactory.js` and `QueryBuilder.js`.
 //!
-//! Most resolvers currently build SQL inline for clarity; this builder is
-//! available for more complex query construction.
+//! Column and table names come from introspection and are quoted; every client value is
+//! bound as a parameter.
 
-/// A safe, parameterized SQL query builder.
-///
-/// All user-supplied values are bound as `$N` parameters via
-/// [`QueryBuilder::bind`].  Column and table names are whitelisted via
-/// introspection and never derived from user input.
-#[allow(dead_code)]
-pub struct QueryBuilder {
-	table: String,
-	schema: String,
-	columns: Vec<String>,
-	conditions: Vec<String>,
-	params: Vec<serde_json::Value>,
-	order_by: Vec<String>,
-	limit: Option<usize>,
-	offset: Option<usize>,
-	distinct_on: Vec<String>,
+use anyhow::Result;
+use serde_json::Value;
+
+use crate::sql::{
+	ordering::{OrderTerm, Ordering},
+	pagination::{Page, cursor_condition},
+};
+
+/// The bound parameters of one statement, in `$n` order.
+#[derive(Debug, Default)]
+pub struct Params(Vec<Value>);
+
+impl Params {
+	pub fn from_values(values: Vec<Value>) -> Self {
+		Self(values)
+	}
+
+	/// Bind `value` and return its placeholder.
+	pub fn push(&mut self, value: Value) -> String {
+		self.0.push(value);
+		format!("${}", self.0.len())
+	}
+
+	pub fn len(&self) -> usize {
+		self.0.len()
+	}
+
+	pub fn into_vec(self) -> Vec<Value> {
+		self.0
+	}
 }
 
-#[allow(dead_code)]
-impl QueryBuilder {
-	/// Create a new builder targeting `schema.table`.
-	pub fn new(schema: &str, table: &str) -> Self {
-		Self {
-			table: table.to_string(),
-			schema: schema.to_string(),
-			columns: vec![],
-			conditions: vec![],
-			params: vec![],
-			order_by: vec![],
-			limit: None,
-			offset: None,
-			distinct_on: vec![],
+/// How a value of a cursor is bound: as `node-postgres` binds it, because that is what
+/// the TypeScript service does with the same cursor. Strings, numbers and booleans are
+/// text; an array is a PostgreSQL array literal; any other object is JSON text.
+pub fn cursor_param(value: &Value) -> Value {
+	match value {
+		Value::Null => Value::Null,
+		Value::String(_) => value.clone(),
+		Value::Number(n) => Value::String(n.to_string()),
+		Value::Bool(b) => Value::String(b.to_string()),
+		Value::Array(items) => Value::String(array_literal(items)),
+		Value::Object(_) => Value::String(value.to_string()),
+	}
+}
+
+/// `arrayString` of `node-postgres`: `{"a","b",NULL,{"c"}}`.
+fn array_literal(items: &[Value]) -> String {
+	let elements: Vec<String> = items
+		.iter()
+		.map(|item| match item {
+			Value::Null => "NULL".to_string(),
+			Value::Array(inner) => array_literal(inner),
+			other => {
+				let text = match other {
+					Value::String(s) => s.clone(),
+					Value::Number(n) => n.to_string(),
+					Value::Bool(b) => b.to_string(),
+					object => object.to_string(),
+				};
+				format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+			},
+		})
+		.collect();
+	format!("{{{}}}", elements.join(","))
+}
+
+/// The statement for a page-info flag.
+#[derive(Debug)]
+pub enum Flag {
+	/// The answer does not depend on the data.
+	Known(bool),
+	/// A statement returning one boolean.
+	Query(String, Vec<Value>),
+}
+
+/// Name of the cursor column in the rows statement.
+pub const CURSOR_COLUMN: &str = "__cursor";
+
+/// Everything needed to write the statements of one connection request.
+pub struct ConnectionQuery {
+	/// Row source without alias: `"schema"."table"` or `"schema"."function"($1)`.
+	pub from: String,
+	/// Conditions that select the connection's rows, with `$n` placeholders numbered from
+	/// 1 in `base_params`. They exclude cursors and pagination.
+	pub base: Vec<String>,
+	pub base_params: Vec<Value>,
+	/// The columns to read, as `t."a", t."b"`.
+	pub select: String,
+	pub ordering: Ordering,
+	/// `distinct` columns, unquoted.
+	pub distinct: Vec<String>,
+	pub page: Page,
+}
+
+impl ConnectionQuery {
+	/// `WHERE …` over the base conditions and, optionally, the `after` (`lower`) and
+	/// `before` (`upper`) cursor conditions. Parameters continue the base numbering.
+	fn where_clause(&self, lower: bool, upper: bool) -> Result<(String, Vec<Value>)> {
+		let mut params = Params::from_values(self.base_params.clone());
+		let mut conditions = self.base.clone();
+		if lower && let Some(cursor) = &self.page.after {
+			conditions.push(cursor_condition(&self.ordering, cursor, true, &mut params)?);
+		}
+		if upper && let Some(cursor) = &self.page.before {
+			conditions.push(cursor_condition(&self.ordering, cursor, false, &mut params)?);
+		}
+		Ok((where_sql(&conditions), params.into_vec()))
+	}
+
+	/// The condition of one cursor alone, for the "is there anything beyond it" checks.
+	fn bound(&self, is_after: bool) -> Result<(String, Vec<Value>)> {
+		let cursor = if is_after { &self.page.after } else { &self.page.before };
+		let mut params = Params::from_values(self.base_params.clone());
+		let condition = match cursor {
+			Some(cursor) => cursor_condition(&self.ordering, cursor, is_after, &mut params)?,
+			None => "true".to_string(),
+		};
+		Ok((condition, params.into_vec()))
+	}
+
+	/// The expression PostGraphile selects as `__cursor`:
+	/// `json_build_array('prefix', json_build_array(expr, …))`.
+	fn cursor_expression(&self) -> String {
+		let prefix: Vec<String> =
+			self.ordering.prefix.iter().map(|p| format!("'{}'", p.replace('\'', "''"))).collect();
+		if self.ordering.terms.is_empty() {
+			// No primary key, no unique order: the cursor is the row number.
+			let offset = self.page.window().offset;
+			return format!(
+				"json_build_array({}, ({offset} + row_number() OVER (PARTITION BY 1)))::text",
+				prefix.join(", ")
+			);
+		}
+		let values: Vec<String> = self.ordering.terms.iter().map(cursor_value).collect();
+		format!(
+			"json_build_array({}, json_build_array({}))::text",
+			prefix.join(", "),
+			values.join(", ")
+		)
+	}
+
+	/// The page of rows. With `cursors`, each row also carries its cursor in
+	/// [`CURSOR_COLUMN`]. A `last` request is returned in reverse order.
+	pub fn rows(&self, cursors: bool) -> Result<(String, Vec<Value>)> {
+		let window = self.page.window();
+		let (where_clause, params) = self.where_clause(true, true)?;
+
+		let distinct = if self.distinct.is_empty() {
+			String::new()
+		} else {
+			let columns: Vec<String> =
+				self.distinct.iter().map(|c| crate::sql::ordering::column_expr(c)).collect();
+			format!("DISTINCT ON ({}) ", columns.join(", "))
+		};
+		let cursor = if cursors {
+			format!(", {} AS \"{CURSOR_COLUMN}\"", self.cursor_expression())
+		} else {
+			String::new()
+		};
+		let order = if self.ordering.terms.is_empty() {
+			String::new()
+		} else {
+			let terms: Vec<String> =
+				self.ordering.terms.iter().map(|t| t.sql(window.flip)).collect();
+			format!("ORDER BY {}", terms.join(", "))
+		};
+		let limit = window.limit.map(|n| format!("LIMIT {n}")).unwrap_or_default();
+		let offset = if window.offset != 0 { format!("OFFSET {}", window.offset) } else { String::new() };
+
+		let sql = format!(
+			"SELECT {distinct}{select}{cursor} FROM {from} AS t {where_clause} {order} {limit} {offset}",
+			select = self.select,
+			from = self.from,
+		);
+		Ok((sql, params))
+	}
+
+	/// `totalCount`: every row of the connection, without cursors, pagination and
+	/// `distinct`.
+	pub fn count(&self) -> (String, Vec<Value>) {
+		let sql = format!(
+			"SELECT COUNT(*) FROM {} AS t {}",
+			self.from,
+			where_sql(&self.base)
+		);
+		(sql, self.base_params.clone())
+	}
+
+	/// `pageInfo.hasNextPage`, given the number of rows the page returned.
+	///
+	/// Port of `generateNextPrevPageSql`: a `before` cursor without `first` asks whether
+	/// any row lies at or beyond it; with `first` (explicit, or the default in safe mode)
+	/// it asks whether more rows follow the page — counted from `after`, and not bounded
+	/// by `before`, exactly as PostGraphile does.
+	pub fn has_next_page(&self, page_len: usize) -> Result<Flag> {
+		let (has_first, has_before) = (self.page.first.is_some(), self.page.before.is_some());
+		if !has_before && !has_first {
+			return Ok(Flag::Known(false));
+		}
+		if has_before && !has_first {
+			let (bound, params) = self.bound(false)?;
+			let sql = format!(
+				"SELECT EXISTS (SELECT 1 FROM {} AS t {} AND NOT ({bound}))",
+				self.from,
+				where_prefix(&self.base)
+			);
+			return Ok(Flag::Query(sql, params));
+		}
+		let (where_clause, params) = self.where_clause(true, false)?;
+		let skip = self.page.window().offset + page_len as i64;
+		let sql =
+			format!("SELECT EXISTS (SELECT 1 FROM {} AS t {where_clause} OFFSET {skip})", self.from);
+		Ok(Flag::Query(sql, params))
+	}
+
+	/// `pageInfo.hasPreviousPage`, the mirror image of [`Self::has_next_page`]. An
+	/// `offset` always means there is something before the page.
+	pub fn has_previous_page(&self, page_len: usize) -> Result<Flag> {
+		if self.page.window().offset > 0 {
+			return Ok(Flag::Known(true));
+		}
+		let (has_last, has_after) = (self.page.last.is_some(), self.page.after.is_some());
+		if !has_after && !has_last {
+			return Ok(Flag::Known(false));
+		}
+		if has_after && !has_last {
+			let (bound, params) = self.bound(true)?;
+			let sql = format!(
+				"SELECT EXISTS (SELECT 1 FROM {} AS t {} AND NOT ({bound}))",
+				self.from,
+				where_prefix(&self.base)
+			);
+			return Ok(Flag::Query(sql, params));
+		}
+		let (where_clause, params) = self.where_clause(false, true)?;
+		let sql = format!(
+			"SELECT EXISTS (SELECT 1 FROM {} AS t {where_clause} OFFSET {page_len})",
+			self.from
+		);
+		Ok(Flag::Query(sql, params))
+	}
+}
+
+/// `WHERE a AND b`, or nothing.
+pub fn where_sql(conditions: &[String]) -> String {
+	if conditions.is_empty() {
+		String::new()
+	} else {
+		format!("WHERE {}", conditions.join(" AND "))
+	}
+}
+
+/// `WHERE a AND b` followed by something that continues with `AND`: with no conditions
+/// the `WHERE` is `WHERE true`.
+fn where_prefix(conditions: &[String]) -> String {
+	if conditions.is_empty() {
+		"WHERE true".to_string()
+	} else {
+		where_sql(conditions)
+	}
+}
+
+/// The JSON value of one `ORDER BY` expression in a cursor. A number that a double cannot
+/// hold exactly is written as a string, so paging over large `bigint`/`numeric` values is
+/// exact (PostGraphile rounds them and repeats rows).
+fn cursor_value(term: &OrderTerm) -> String {
+	if term.wide {
+		format!(
+			"CASE WHEN abs(({e})::numeric) > 9007199254740991 THEN to_json(({e})::text) ELSE to_json({e}) END",
+			e = term.expr
+		)
+	} else {
+		term.expr.clone()
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use serde_json::json;
+
+	use super::*;
+	use crate::{
+		schema::cursor::encode_cursor,
+		sql::{
+			ordering::{OrderTerm, Ordering},
+			pagination::{Page, RawArgs},
+		},
+	};
+
+	fn ordering() -> Ordering {
+		Ordering {
+			prefix: vec!["primary_key_asc".to_string()],
+			terms: vec![OrderTerm {
+				expr: "t.\"_id\"".to_string(),
+				ascending: true,
+				nulls_first: None,
+				wide: false,
+			}],
+			unique: true,
 		}
 	}
 
-	/// Select specific columns. If not called, defaults to `SELECT t.*`.
-	pub fn select(mut self, cols: Vec<String>) -> Self {
-		self.columns = cols;
-		self
+	fn query(args: RawArgs) -> ConnectionQuery {
+		ConnectionQuery {
+			from: "\"app\".\"books\"".to_string(),
+			base: vec!["t._block_range @> $1::bigint".to_string()],
+			base_params: vec![json!("9223372036854775807")],
+			select: "t.\"id\"".to_string(),
+			ordering: ordering(),
+			distinct: vec![],
+			page: Page::new(args, true, 100).unwrap(),
+		}
 	}
 
-	/// Add a raw `WHERE` condition. Use `$N` placeholders and push the
-	/// corresponding values via [`QueryBuilder::bind`].
-	pub fn where_raw(mut self, cond: String) -> Self {
-		self.conditions.push(cond);
-		self
+	fn args() -> RawArgs {
+		RawArgs::default()
 	}
 
-	/// Bind a parameter value, advancing the internal `$N` counter.
-	pub fn bind(mut self, value: serde_json::Value) -> Self {
-		self.params.push(value);
-		self
+	fn cursor(id: &str) -> String {
+		encode_cursor(&["primary_key_asc".to_string()], &[json!(id)])
 	}
 
-	/// Add an `ORDER BY` clause fragment, e.g. `"t.block_number ASC"`.
-	pub fn order(mut self, clause: String) -> Self {
-		self.order_by.push(clause);
-		self
+	#[test]
+	fn node_postgres_array_literals() {
+		assert_eq!(cursor_param(&json!([10, 20])), json!("{\"10\",\"20\"}"));
+		assert_eq!(cursor_param(&json!(["a\"b", null, ["c"]])), json!("{\"a\\\"b\",NULL,{\"c\"}}"));
+		assert_eq!(cursor_param(&json!(true)), json!("true"));
+		assert_eq!(cursor_param(&json!(null)), json!(null));
 	}
 
-	/// Set the `LIMIT` clause.
-	pub fn limit(mut self, n: usize) -> Self {
-		self.limit = Some(n);
-		self
+	#[test]
+	fn rows_page() {
+		let mut a = args();
+		a.first = Some(3);
+		a.offset = Some(2);
+		let (sql, params) = query(a).rows(true).unwrap();
+		assert_eq!(
+			sql,
+			"SELECT t.\"id\", json_build_array('primary_key_asc', json_build_array(t.\"_id\"))::text AS \"__cursor\" FROM \"app\".\"books\" AS t WHERE t._block_range @> $1::bigint ORDER BY t.\"_id\" ASC LIMIT 3 OFFSET 2"
+		);
+		assert_eq!(params.len(), 1);
 	}
 
-	/// Set the `OFFSET` clause.
-	pub fn offset(mut self, n: usize) -> Self {
-		self.offset = Some(n);
-		self
+	#[test]
+	fn last_flips_the_order() {
+		let mut a = args();
+		a.last = Some(2);
+		let (sql, _) = query(a).rows(false).unwrap();
+		assert!(sql.contains("ORDER BY t.\"_id\" DESC LIMIT 2"), "{sql}");
 	}
 
-	/// Add `DISTINCT ON (cols)` to the query.
-	pub fn distinct_on(mut self, cols: Vec<String>) -> Self {
-		self.distinct_on = cols;
-		self
+	#[test]
+	fn both_cursors_are_applied() {
+		let mut a = args();
+		a.after = Some(cursor("a"));
+		a.before = Some(cursor("b"));
+		let (sql, params) = query(a).rows(false).unwrap();
+		assert!(sql.contains("t.\"_id\" > $2"), "{sql}");
+		assert!(sql.contains("t.\"_id\" < $4"), "{sql}");
+		assert_eq!(params.len(), 5);
 	}
 
-	/// Finalize and return `(sql_string, bound_params)`.
-	pub fn build(self) -> (String, Vec<serde_json::Value>) {
-		let alias = "t";
-		let select_clause = if self.columns.is_empty() {
-			format!("{alias}.*")
-		} else {
-			self.columns
-				.iter()
-				.map(|c| format!("{alias}.{c}"))
-				.collect::<Vec<_>>()
-				.join(", ")
+	#[test]
+	fn count_ignores_cursors_and_pagination() {
+		let mut a = args();
+		a.first = Some(1);
+		a.after = Some(cursor("a"));
+		let (sql, params) = query(a).count();
+		assert_eq!(sql, "SELECT COUNT(*) FROM \"app\".\"books\" AS t WHERE t._block_range @> $1::bigint");
+		assert_eq!(params.len(), 1);
+	}
+
+	#[test]
+	fn unbounded_forward_page_has_no_next_page() {
+		assert!(matches!(query(args()).has_next_page(5).unwrap(), Flag::Known(false)));
+		assert!(matches!(query(args()).has_previous_page(5).unwrap(), Flag::Known(false)));
+	}
+
+	#[test]
+	fn offset_means_a_previous_page() {
+		let mut a = args();
+		a.first = Some(2);
+		a.offset = Some(1);
+		assert!(matches!(query(a).has_previous_page(2).unwrap(), Flag::Known(true)));
+	}
+
+	#[test]
+	fn next_page_counts_past_the_page() {
+		let mut a = args();
+		a.first = Some(2);
+		a.offset = Some(1);
+		let Flag::Query(sql, _) = query(a).has_next_page(2).unwrap() else { panic!() };
+		assert!(sql.ends_with("OFFSET 3)"), "{sql}");
+	}
+
+	#[test]
+	fn before_without_first_looks_at_rows_beyond_the_cursor() {
+		let mut a = args();
+		a.before = Some(cursor("b"));
+		let Flag::Query(sql, params) = query(a).has_next_page(2).unwrap() else { panic!() };
+		assert!(sql.contains("AND NOT ((("), "{sql}");
+		assert_eq!(params.len(), 3);
+	}
+
+	#[test]
+	fn wide_numbers_are_written_exactly() {
+		let term = OrderTerm {
+			expr: "t.\"amount\"".to_string(),
+			ascending: true,
+			nulls_first: None,
+			wide: true,
 		};
-
-		let distinct_clause = if self.distinct_on.is_empty() {
-			String::new()
-		} else {
-			let cols = self
-				.distinct_on
-				.iter()
-				.map(|c| format!("{alias}.{c}"))
-				.collect::<Vec<_>>()
-				.join(", ");
-			format!("DISTINCT ON ({cols}) ")
-		};
-
-		let from_clause = format!(r#""{}"."{}""#, self.schema, self.table);
-
-		let where_clause = if self.conditions.is_empty() {
-			String::new()
-		} else {
-			format!("WHERE {}", self.conditions.join(" AND "))
-		};
-
-		let order_clause = if self.order_by.is_empty() {
-			String::new()
-		} else {
-			format!("ORDER BY {}", self.order_by.join(", "))
-		};
-
-		let limit_clause = self.limit.map(|n| format!("LIMIT {n}")).unwrap_or_default();
-
-		let offset_clause = self.offset.map(|n| format!("OFFSET {n}")).unwrap_or_default();
-
-		let sql = format!(
-            "SELECT {distinct_clause}{select_clause} FROM {from_clause} AS {alias} {where_clause} {order_clause} {limit_clause} {offset_clause}"
-        )
-        .trim()
-        .to_string();
-
-		(sql, self.params)
-	}
-
-	/// Build a `COUNT(*)` version of the same query (no `ORDER BY`, `LIMIT`, or `OFFSET`).
-	pub fn build_count(self) -> (String, Vec<serde_json::Value>) {
-		let alias = "t";
-		let from_clause = format!(r#""{}"."{}""#, self.schema, self.table);
-		let where_clause = if self.conditions.is_empty() {
-			String::new()
-		} else {
-			format!("WHERE {}", self.conditions.join(" AND "))
-		};
-
-		let sql = format!("SELECT COUNT(*) AS total FROM {from_clause} AS {alias} {where_clause}")
-			.trim()
-			.to_string();
-
-		(sql, self.params)
-	}
-
-	/// Current number of bound parameters — useful for generating `$N` placeholders.
-	pub fn param_count(&self) -> usize {
-		self.params.len()
+		assert!(cursor_value(&term).starts_with("CASE WHEN abs((t.\"amount\")::numeric)"));
 	}
 }

@@ -18,9 +18,10 @@ use std::sync::Arc;
 use crate::{
 	config::Config,
 	introspection::{
-		model::{ColumnInfo, EnumInfo, TableInfo},
+		model::{ColumnInfo, EnumInfo, ForeignKey, TableInfo},
 		types::{column_shape, pg_type_to_graphql},
 	},
+	pipeline::shape::lookahead,
 	resolvers,
 	schema::{
 		aggregates::{connection_fields, register_aggregate_types},
@@ -30,23 +31,27 @@ use crate::{
 			register_scalar_filters,
 		},
 		inflector::{
-			backward_relation_name, column_enum_name, column_field_name, forward_relation_name,
-			node_id_alias, singularize, table_to_connection_field, table_to_node_id_field,
-			table_to_plural_type_name, table_to_type_name, to_screaming_snake,
+			backward_relation_connection_name, backward_relation_name, column_field_name,
+			forward_relation_name, node_id_alias,
+			table_to_connection_field, table_to_node_id_field, table_to_plural_type_name,
+			table_to_single_field, table_to_type_name, to_camel_case, to_pascal_case,
 		},
 		metadata::register_metadata_types,
+		ordering::{OrderContext, distinct_values, order_map, order_values},
 		subscriptions::register_subscriptions,
 		value_types::register_value_types,
 	},
 	sql::{
 		aggregates::{AggregateTable, Specs},
 		filter::FilterContext,
+		height::LATEST,
+		ordering::OrderItem,
 		values::{null_on_error, output_value},
 	},
 };
 use async_graphql::{Value as GqlValue, dynamic::*};
 use deadpool_postgres::Pool;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use tracing::warn;
 
 /// Guards against duplicate field names on a single GraphQL object.
@@ -102,7 +107,7 @@ pub fn build_schema(
 	let mut builder = Schema::build("Query", None, subscription_root)
 		.register(Scalar::new("BigInt"))
 		.register(Scalar::new("BigFloat"))
-		.register(Scalar::new("Cursor"))
+		.register(Scalar::new("Cursor").validator(|value| matches!(value, GqlValue::String(_))))
 		.register(Scalar::new("Date"))
 		.register(Scalar::new("Datetime"))
 		.register(Scalar::new("JSON"));
@@ -132,9 +137,18 @@ pub fn build_schema(
 	// Resolvers that fetch a row look the table up here to build its `SELECT` list.
 	builder = builder.data(filter_ctx.clone());
 
+	let metas = table_metas(tables, &cfg);
 	for table in tables {
-		builder =
-			register_table_types(table, tables, enums, builder, cfg.clone(), filter_ctx.clone());
+		builder = register_table_types(
+			table,
+			tables,
+			enums,
+			builder,
+			cfg.clone(),
+			filter_ctx.clone(),
+			&metas,
+			historical_arg_name,
+		);
 	}
 
 	// ── Root Query type ───────────────────────────────────────────────────────
@@ -153,68 +167,38 @@ pub fn build_schema(
 		let plural_type_name = table_to_plural_type_name(&table.name);
 		let connection_field = table_to_connection_field(&table.name);
 		let connection_type = format!("{plural_type_name}Connection");
-		let filter_type = format!("{type_name}Filter");
-		let orderby_enum = format!("{plural_type_name}OrderBy");
 		let distinct_enum = format!("{}_distinct_enum", &table.name);
 		let cfg_clone = cfg.clone();
 		let is_historical = table.is_historical && !cfg.no_historical;
-		let col_names: Vec<String> = table.columns.iter().map(|c| c.name.clone()).collect();
+		let meta = metas[&table.name].clone();
 
-		// Build FK field → column map for selective SELECT (forward relations)
-		let fk_field_to_col: std::collections::HashMap<String, String> = table
-			.foreign_keys
-			.iter()
-			.map(|fk| (forward_relation_name(table, fk), fk.column.clone()))
-			.collect();
-		let fk_field_to_col = Arc::new(fk_field_to_col);
-
-		// Connection (list) query. Nullable, as in the TypeScript schema, so that a root field
-		// that fails is `null` and leaves the others alone.
-		let mut conn_field = Field::new(&connection_field, TypeRef::named(&connection_type), {
-			let table_name = table.name.clone();
+		// Connection (list) query. Like every root field of PostGraphile it is nullable: a
+		// failing list is `null` and its siblings still answer.
+		let conn_field = Field::new(&connection_field, TypeRef::named(&connection_type), {
 			let cfg = cfg_clone.clone();
-			let col_names = col_names.clone();
-			let primary_keys = table.primary_keys.clone();
 			let filter_ctx = filter_ctx.clone();
-			let fk_map = fk_field_to_col.clone();
 			move |ctx| {
-				let table_name = table_name.clone();
-				let cfg = cfg.clone();
-				let col_names = col_names.clone();
-				let primary_keys = primary_keys.clone();
-				let filter_ctx = filter_ctx.clone();
-				let fk_map = fk_map.clone();
+				let (cfg, filter_ctx, meta) = (cfg.clone(), filter_ctx.clone(), meta.clone());
 				FieldFuture::new(async move {
-					let maybe = resolvers::connection::resolve_connection_ctx(
-						&ctx,
-						&table_name,
-						&cfg,
+					let source = resolvers::connection::ConnectionSource {
+						table: &meta.table,
 						is_historical,
-						&col_names,
-						&primary_keys,
-						&filter_ctx,
-						&fk_map,
-					)
-					.await?;
-					Ok(maybe.map(FieldValue::owned_any))
+						rows: resolvers::connection::RowSource::Table,
+						fixed: vec![],
+						inherited: None,
+						orders: &meta.orders,
+						relation_keys: &meta.relation_keys,
+						edge_extras: vec![],
+						extra_columns: vec![],
+					};
+					let value =
+						resolvers::connection::resolve_connection(&ctx, source, &cfg, &filter_ctx)
+							.await;
+					Ok(null_on_error(&ctx, true, value.map(Some))?.map(FieldValue::owned_any))
 				})
 			}
-		})
-		.argument(InputValue::new("first", TypeRef::named(TypeRef::INT)))
-		.argument(InputValue::new("last", TypeRef::named(TypeRef::INT)))
-		.argument(InputValue::new("after", TypeRef::named("Cursor")))
-		.argument(InputValue::new("before", TypeRef::named("Cursor")))
-		.argument(InputValue::new("offset", TypeRef::named(TypeRef::INT)))
-		.argument(InputValue::new("orderBy", TypeRef::named_nn_list(&orderby_enum)))
-		.argument(InputValue::new("filter", TypeRef::named(&filter_type)))
-		.argument(InputValue::new("distinct", TypeRef::named_nn_list(&distinct_enum)))
-		.argument(InputValue::new("orderByNull", TypeRef::named("NullOrder")));
-
-		if is_historical {
-			for arg in historical_args(historical_arg_name) {
-				conn_field = conn_field.argument(arg);
-			}
-		}
+		});
+		let conn_field = connection_arguments(conn_field, &ConnectionArgs::of(table, &cfg, historical_arg_name));
 
 		if query_fields.claim(&connection_field) {
 			query = query.field(conn_field);
@@ -258,14 +242,8 @@ pub fn build_schema(
 			// Historical tables expose the same blockHeight/timestamp argument as the
 			// connection field so a specific version can be requested by key.
 			if is_historical {
-				// The name `@subql/query` takes has the open version as its default: only an
-				// explicit `null` reads no version.
-				for (i, arg) in historical_args(historical_arg_name).enumerate() {
-					single_fld = single_fld.argument(if i == 0 {
-						arg.default_value(GqlValue::String("9223372036854775807".to_string()))
-					} else {
-						arg
-					});
+				for arg in historical_args(historical_arg_name) {
+					single_fld = single_fld.argument(arg);
 				}
 			}
 
@@ -369,38 +347,42 @@ pub fn build_schema(
 	}
 
 	// ── Fulltext search queries ───────────────────────────────────────────────
+	// A search function is a connection of its table (`PgSearchPlugin.ts` marks it
+	// sortable): the arguments are those of the table's own connection, `search` aside.
 	for search_fn in search_functions {
-		// Find the table this search function returns.
-		let table_info = tables.iter().find(|t| t.name == search_fn.returns_table);
-		if table_info.is_none() {
+		let Some(table) = tables.iter().find(|t| t.name == search_fn.returns_table) else {
 			continue;
-		}
-		if !query_fields.claim(&search_fn.graphql_name) {
+		};
+		let field_name = search_fn.graphql_name.clone();
+		if !query_fields.claim(&field_name) {
 			continue;
 		}
 
-		let plural_type_name = table_to_plural_type_name(&search_fn.returns_table);
-		let connection_type = format!("{plural_type_name}Connection");
-		let pg_func = search_fn.pg_name.clone();
-		let returns_table = search_fn.returns_table.clone();
+		let is_historical = table.is_historical && !cfg.no_historical;
+		let meta = metas[&table.name].clone();
+		let search = Arc::new(resolvers::search::SearchField {
+			function: search_fn.pg_name.clone(),
+			table: meta.table.clone(),
+			is_historical,
+			orders: meta.orders.clone(),
+			relation_keys: meta.relation_keys.clone(),
+		});
 		let cfg_s = cfg.clone();
+		let filter_ctx = filter_ctx.clone();
 
-		query = query.field(
-			Field::new(&search_fn.graphql_name, TypeRef::named_nn(&connection_type), move |ctx| {
-				let cfg = cfg_s.clone();
-				let pg_func = pg_func.clone();
-				let returns_table = returns_table.clone();
-				FieldFuture::new(async move {
-					let maybe =
-						resolvers::search::resolve_search(&ctx, &pg_func, &returns_table, &cfg)
-							.await?;
-					Ok(maybe.map(FieldValue::owned_any))
-				})
+		let args = ConnectionArgs {
+			distinct: None,
+			search: true,
+			..ConnectionArgs::of(table, &cfg, historical_arg_name)
+		};
+		let field = Field::new(&field_name, TypeRef::named(&args.connection), move |ctx| {
+			let (cfg, search, filter_ctx) = (cfg_s.clone(), search.clone(), filter_ctx.clone());
+			FieldFuture::new(async move {
+				let value = resolvers::search::resolve_search(&ctx, &search, &cfg, &filter_ctx).await;
+				Ok(null_on_error(&ctx, true, value.map(Some))?.map(FieldValue::owned_any))
 			})
-			.argument(InputValue::new("search", TypeRef::named_nn(TypeRef::STRING)))
-			.argument(InputValue::new("first", TypeRef::named(TypeRef::INT)))
-			.argument(InputValue::new("offset", TypeRef::named(TypeRef::INT))),
-		);
+		});
+		query = query.field(connection_arguments(field, &args));
 	}
 
 	builder = builder.register(query);
@@ -423,7 +405,12 @@ pub fn build_schema(
 fn historical_args(name: &str) -> impl Iterator<Item = InputValue> {
 	let names: &[&str] =
 		if name == "timestamp" { &["timestamp", "blockHeight"] } else { &["blockHeight"] };
-	names.iter().map(|name| InputValue::new(*name, TypeRef::named(TypeRef::STRING)))
+	// The argument of the reference defaults to the open end of every range; the extra one
+	// does not, so that giving it takes precedence.
+	names.iter().enumerate().map(|(i, name)| {
+		let arg = InputValue::new(*name, TypeRef::named(TypeRef::STRING));
+		if i == 0 { arg.default_value(GqlValue::String(LATEST.to_string())) } else { arg }
+	})
 }
 
 // ── Helper: PageInfo ─────────────────────────────────────────────────────────
@@ -503,6 +490,48 @@ fn register_enum_type(enum_info: &EnumInfo, mut builder: SchemaBuilder) -> Schem
 	register_enum_filter(&enum_info.display_name, builder)
 }
 
+/// The field that reads the column `col` of the entity it is on, as PostGraphile types it.
+fn column_field(col: &ColumnInfo, enums: &[EnumInfo]) -> (String, Field) {
+	let (base_gql_type, _) = pg_type_to_graphql(&col.pg_type, &col.udt_name);
+	let (element_udt, is_list) = column_shape(&col.pg_type, &col.udt_name);
+	// For enum columns use the resolved display name (for an array, its element's); fall
+	// back to scalar mapping.
+	let enum_name = col.enum_display_name.clone().or_else(|| {
+		is_list
+			.then(|| enums.iter().find(|e| e.pg_type_name == element_udt))
+			.flatten()
+			.map(|e| e.display_name.clone())
+	});
+	let gql_type: String = enum_name.clone().unwrap_or_else(|| base_gql_type.to_string());
+	let is_enum = enum_name.is_some();
+	let field_name = column_field_name(&col.name);
+	// An array is `[T]` with nullable elements, `[T]!` when the column is `NOT NULL`.
+	let type_ref = match (is_list, col.is_nullable) {
+		(false, true) => TypeRef::named(&gql_type),
+		(false, false) => TypeRef::named_nn(&gql_type),
+		(true, true) => TypeRef::named_list(&gql_type),
+		(true, false) => TypeRef::named_list_nn(&gql_type),
+	};
+	let col_name = col.name.clone();
+	let nullable = col.is_nullable;
+	let mut field = Field::new(field_name.clone(), type_ref, move |ctx| {
+		let col = col_name.clone();
+		let gql_type = gql_type.clone();
+		FieldFuture::new(async move {
+			let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
+			let value = match parent.get(&col) {
+				Some(value) => output_value(&gql_type, is_enum, is_list, value),
+				None => Ok(None),
+			};
+			null_on_error(&ctx, nullable, value)
+		})
+	});
+	if let Some(reason) = &col.deprecation {
+		field = field.deprecation(Some(reason.as_str()));
+	}
+	(field_name, field)
+}
+
 // ── Per-entity type registration ─────────────────────────────────────────────
 
 fn register_table_types(
@@ -512,6 +541,8 @@ fn register_table_types(
 	mut builder: SchemaBuilder,
 	cfg: Arc<Config>,
 	filter_ctx: Arc<FilterContext>,
+	metas: &HashMap<String, Arc<TableMeta>>,
+	historical_arg_name: &str,
 ) -> SchemaBuilder {
 	let type_name = table_to_type_name(&table.name);
 	let plural_type_name = table_to_plural_type_name(&table.name);
@@ -560,45 +591,9 @@ fn register_table_types(
 	}
 
 	for col in table.public_columns() {
-		let (base_gql_type, _) = pg_type_to_graphql(&col.pg_type, &col.udt_name);
-		let (element_udt, is_list) = column_shape(&col.pg_type, &col.udt_name);
-		// For enum columns use the resolved display name (for an array, its element's); fall
-		// back to scalar mapping.
-		let enum_name = col.enum_display_name.clone().or_else(|| {
-			is_list
-				.then(|| enums.iter().find(|e| e.pg_type_name == element_udt))
-				.flatten()
-				.map(|e| e.display_name.clone())
-		});
-		let gql_type: String = enum_name.clone().unwrap_or_else(|| base_gql_type.to_string());
-		let is_enum = enum_name.is_some();
-		let field_name = column_field_name(&col.name);
-		// An array is `[T]` with nullable elements, `[T]!` when the column is `NOT NULL`.
-		let type_ref = match (is_list, col.is_nullable) {
-			(false, true) => TypeRef::named(&gql_type),
-			(false, false) => TypeRef::named_nn(&gql_type),
-			(true, true) => TypeRef::named_list(&gql_type),
-			(true, false) => TypeRef::named_list_nn(&gql_type),
-		};
-		let col_name = col.name.clone();
-		let nullable = col.is_nullable;
+		let (field_name, field) = column_field(col, enums);
 		if !entity_fields.claim(&field_name) {
 			continue;
-		}
-		let mut field = Field::new(field_name, type_ref, move |ctx| {
-			let col = col_name.clone();
-			let gql_type = gql_type.clone();
-			FieldFuture::new(async move {
-				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
-				let value = match parent.get(&col) {
-					Some(value) => output_value(&gql_type, is_enum, is_list, value),
-					None => Ok(None),
-				};
-				null_on_error(&ctx, nullable, value)
-			})
-		});
-		if let Some(reason) = &col.deprecation {
-			field = field.deprecation(Some(reason.as_str()));
 		}
 		entity_obj = entity_obj.field(field);
 	}
@@ -611,6 +606,7 @@ fn register_table_types(
 			continue;
 		}
 		let fk_col = fk.column.clone();
+		let foreign_column = fk.foreign_column.clone();
 		let foreign_table = fk.foreign_table.clone();
 		// Determine whether the related table is historical so the resolver can
 		// apply `_block_range` filtering when a blockHeight is inherited.
@@ -636,6 +632,7 @@ fn register_table_types(
 		entity_obj =
 			entity_obj.field(Field::new(field_name, TypeRef::named(&related_type), move |ctx| {
 				let fk_col = fk_col.clone();
+				let foreign_column = foreign_column.clone();
 				let foreign_table = foreign_table.clone();
 				let foreign_columns = foreign_columns.clone();
 				let foreign_fk_fields = foreign_fk_fields.clone();
@@ -644,6 +641,7 @@ fn register_table_types(
 						&ctx,
 						&foreign_table,
 						&fk_col,
+						&foreign_column,
 						foreign_is_historical,
 						&foreign_columns,
 						&foreign_fk_fields,
@@ -656,158 +654,109 @@ fn register_table_types(
 
 	// ── Backward relation fields (child → parent connection or single) ────
 	for other_table in all_tables {
-		for fk in &other_table.foreign_keys {
-			if fk.foreign_table == table.name {
-				let child_type_name = table_to_type_name(&other_table.name);
-				let child_plural_type_name = table_to_plural_type_name(&other_table.name);
-				// One definition of the field name for both the single and the list form.
-				let field_name = backward_relation_name(table, other_table, fk);
-				let child_table = other_table.name.clone();
-				let fk_col = fk.column.clone();
-				let cfg_clone = cfg.clone();
-				let child_is_historical = other_table.is_historical && !cfg.no_historical;
+		for fk in other_table.foreign_keys.iter().filter(|fk| fk.foreign_table == table.name) {
+			let child_meta = metas[&other_table.name].clone();
+			let child_is_historical = other_table.is_historical && !cfg.no_historical;
+			let relation = Arc::new(resolvers::relations::BackwardRelation {
+				child: child_meta.table.clone(),
+				fk_column: fk.column.clone(),
+				parent_column: fk.foreign_column.clone(),
+				child_is_historical,
+				orders: child_meta.orders.clone(),
+				relation_keys: child_meta.relation_keys.clone(),
+			});
+			let field_name = backward_relation_name(table, other_table, fk);
+			let child_args = ConnectionArgs::of(other_table, &cfg, historical_arg_name);
 
-				// One-to-one: FK column has a unique constraint → single record field
-				let is_unique = other_table.is_column_unique(&fk.column);
-
-				if is_unique {
-					if !entity_fields.claim(&field_name) {
-						continue;
-					}
-
-					// Single record backward relation (one-to-one)
-					entity_obj = entity_obj.field(Field::new(
-						field_name,
-						TypeRef::named(&child_type_name),
-						move |ctx| {
-							let child_table = child_table.clone();
-							let fk_col = fk_col.clone();
-							FieldFuture::new(async move {
-								let maybe = resolvers::relations::resolve_backward_single(
-									&ctx,
-									&child_table,
-									&fk_col,
-									child_is_historical,
-								)
-								.await?;
-								Ok(maybe.map(FieldValue::owned_any))
-							})
-						},
-					));
-				} else {
-					if !entity_fields.claim(&field_name) {
-						continue;
-					}
-
-					// Many backward relation (one-to-many) → connection
-					let child_conn_type = format!("{child_plural_type_name}Connection");
-					let child_filter_type = format!("{child_type_name}Filter");
-					let child_orderby_enum = format!("{child_plural_type_name}OrderBy");
-					let child_distinct_enum = format!("{}_distinct_enum", &other_table.name);
-					let child_primary_keys = other_table.primary_keys.clone();
-					let filter_ctx = filter_ctx.clone();
-
+			// One-to-one: a unique foreign key is a single record field …
+			let mut connection_name = field_name.clone();
+			if other_table.is_column_unique(&fk.column) {
+				connection_name = backward_relation_connection_name(table, other_table, fk);
+				if entity_fields.claim(&field_name) {
+					let relation = relation.clone();
+					let distinct = format!("{}_distinct_enum", &other_table.name);
 					entity_obj = entity_obj.field(
-						Field::new(field_name, TypeRef::named_nn(&child_conn_type), move |ctx| {
-							let child_table = child_table.clone();
-							let fk_col = fk_col.clone();
-							let cfg = cfg_clone.clone();
-							let child_primary_keys = child_primary_keys.clone();
-							let filter_ctx = filter_ctx.clone();
+						Field::new(
+							field_name.clone(),
+							TypeRef::named(table_to_type_name(&other_table.name)),
+							move |ctx| {
+								let relation = relation.clone();
+								FieldFuture::new(async move {
+									let maybe = resolvers::relations::resolve_backward_single(
+										&ctx,
+										&relation.child.name,
+										&relation.fk_column,
+										&relation.parent_column,
+										relation.child_is_historical,
+									)
+									.await
+									.map_err(lookahead)?;
+									Ok(maybe.map(FieldValue::owned_any))
+								})
+							},
+						)
+						.argument(distinct_argument(&distinct)),
+					);
+				}
+			}
+
+			// … and every foreign key gives a connection, deprecated next to a single field.
+			if entity_fields.claim(&connection_name) {
+				let mut field = Field::new(
+					&connection_name,
+					TypeRef::named_nn(&child_args.connection),
+					{
+						let (cfg, filter_ctx) = (cfg.clone(), filter_ctx.clone());
+						move |ctx| {
+							let (cfg, relation, filter_ctx) =
+								(cfg.clone(), relation.clone(), filter_ctx.clone());
 							FieldFuture::new(async move {
-								let maybe = resolvers::relations::resolve_backward_relation(
+								let value = resolvers::relations::resolve_backward_relation(
 									&ctx,
-									&child_table,
-									&fk_col,
-									child_is_historical,
-									&child_primary_keys,
+									&relation,
 									&cfg,
 									&filter_ctx,
 								)
-								.await?;
-								Ok(maybe.map(FieldValue::owned_any))
+								.await
+								.map_err(lookahead)?;
+								Ok(Some(FieldValue::owned_any(value)))
 							})
-						})
-						.argument(InputValue::new("first", TypeRef::named(TypeRef::INT)))
-						.argument(InputValue::new("last", TypeRef::named(TypeRef::INT)))
-						.argument(InputValue::new("offset", TypeRef::named(TypeRef::INT)))
-						.argument(InputValue::new("after", TypeRef::named("Cursor")))
-						.argument(InputValue::new("before", TypeRef::named("Cursor")))
-						.argument(InputValue::new(
-							"orderBy",
-							TypeRef::named_nn_list(&child_orderby_enum),
-						))
-						.argument(InputValue::new("filter", TypeRef::named(&child_filter_type)))
-						.argument(InputValue::new(
-							"distinct",
-							TypeRef::named_nn_list(&child_distinct_enum),
-						))
-						.argument(InputValue::new("orderByNull", TypeRef::named("NullOrder"))),
-					);
+						}
+					},
+				);
+				if connection_name != field_name {
+					let reason = format!("Please use {field_name} instead");
+					field = field.deprecation(Some(&reason));
 				}
+				entity_obj = entity_obj.field(connection_arguments(field, &child_args));
 			}
 		}
 	}
 
-	// ── Many-to-many relation fields (via junction tables) ───────────────
-	for junction in all_tables {
-		if !junction.is_junction_table() {
+	// ── Many-to-many relation fields (through a table with two foreign keys) ─
+	for relation in many_to_many_relations(table, all_tables) {
+		if !entity_fields.claim(&relation.field) {
 			continue;
 		}
-		let fks = &junction.foreign_keys;
-		// For each pair of FKs in the junction table, if one points to this table,
-		// the other is the target. Register a shortcut field on this entity.
-		// A self-referencing junction (both FKs point at this table) would otherwise
-		// register the same field name twice — once per iteration — so only the first
-		// FK gets a shortcut field.
-		let self_referencing = fks[0].foreign_table == fks[1].foreign_table;
-		for (i, fk) in fks.iter().enumerate() {
-			if fk.foreign_table != table.name {
-				continue;
-			}
-			if self_referencing && i == 1 {
-				continue;
-			}
-			let other_fk = &fks[1 - i]; // the other FK
-			let target_plural = table_to_plural_type_name(&other_fk.foreign_table);
-			let target_conn = format!("{target_plural}Connection");
-			let field_name = table_to_connection_field(&other_fk.foreign_table);
-			if !entity_fields.claim(&field_name) {
-				continue;
-			}
-			let junction_name = junction.name.clone();
-			let fk_to_source = fk.column.clone();
-			let fk_to_target = other_fk.column.clone();
-			let target_table = other_fk.foreign_table.clone();
-			let cfg_clone = cfg.clone();
-
-			entity_obj = entity_obj.field(
-				Field::new(&field_name, TypeRef::named_nn(&target_conn), move |ctx| {
-					let junction = junction_name.clone();
-					let fk_src = fk_to_source.clone();
-					let fk_tgt = fk_to_target.clone();
-					let target = target_table.clone();
-					let cfg = cfg_clone.clone();
-					FieldFuture::new(async move {
-						let maybe = resolvers::relations::resolve_many_to_many(
-							&ctx, &junction, &fk_src, &fk_tgt, &target, &cfg,
-						)
-						.await?;
-						Ok(maybe.map(FieldValue::owned_any))
-					})
-				})
-				.argument(InputValue::new("first", TypeRef::named(TypeRef::INT)))
-				.argument(InputValue::new("last", TypeRef::named(TypeRef::INT)))
-				.argument(InputValue::new("offset", TypeRef::named(TypeRef::INT))),
-			);
-		}
+		let field;
+		(builder, field) = register_many_to_many(
+			&relation,
+			&type_name,
+			builder,
+			&cfg,
+			&filter_ctx,
+			metas,
+			enums,
+			historical_arg_name,
+		);
+		entity_obj = entity_obj.field(field);
 	}
 
 	builder = builder.register(entity_obj);
 
 	// ── Edge type ──────────────────────────────────────────────────────────
 	let edge_obj = Object::new(&edge_type_name)
-		.field(Field::new("cursor", TypeRef::named_nn("Cursor"), |ctx| {
+		.field(Field::new("cursor", TypeRef::named("Cursor"), |ctx| {
 			FieldFuture::new(async move {
 				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
 				Ok(parent
@@ -816,7 +765,7 @@ fn register_table_types(
 					.map(|s| GqlValue::String(s.to_string())))
 			})
 		}))
-		.field(Field::new("node", TypeRef::named_nn(&type_name), |ctx| {
+		.field(Field::new("node", TypeRef::named(&type_name), |ctx| {
 			FieldFuture::new(async move {
 				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
 				Ok(parent.get("node").cloned().map(FieldValue::owned_any))
@@ -829,7 +778,7 @@ fn register_table_types(
 	// try_downcast_ref::<serde_json::Value>().  For list fields we use
 	// FieldValue::list() so each element is individually accessible.
 	let mut conn_obj = Object::new(&connection_type_name)
-		.field(Field::new("nodes", TypeRef::named_nn_list_nn(&type_name), |ctx| {
+		.field(Field::new("nodes", TypeRef::named_list_nn(&type_name), |ctx| {
 			FieldFuture::new(async move {
 				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
 				let nodes: Vec<serde_json::Value> =
@@ -874,76 +823,348 @@ fn register_table_types(
 	builder = register_entity_filter(table, &filter_ctx, builder);
 
 	// ── OrderBy enum ───────────────────────────────────────────────────────
-	let mut orderby = Enum::new(&orderby_enum_name).item(EnumItem::new("NATURAL"));
-	for col in table.public_columns() {
-		let upper = column_enum_name(&col.name);
-		orderby = orderby
-			.item(EnumItem::new(format!("{upper}_ASC")))
-			.item(EnumItem::new(format!("{upper}_DESC")));
+	// The values are those the resolvers use: see `schema::ordering`.
+	let mut orderby = Enum::new(&orderby_enum_name);
+	for value in &metas[&table.name].enum_values {
+		orderby = orderby.item(EnumItem::new(value));
 	}
-
-	// ── Aggregate orderBy enum values (PgOrderByAggregatesPlugin) ─────────
-	// For each backward relation, add COUNT and per-numeric-column aggregate variants.
-	for other_table in all_tables {
-		for fk in &other_table.foreign_keys {
-			if fk.foreign_table == table.name {
-				let child_upper = to_screaming_snake(&other_table.name);
-				let fk_upper = to_screaming_snake(&fk.column);
-				let prefix = format!("{child_upper}_BY_{fk_upper}");
-
-				// Count aggregate
-				orderby = orderby
-					.item(EnumItem::new(format!("{prefix}_COUNT_ASC")))
-					.item(EnumItem::new(format!("{prefix}_COUNT_DESC")));
-
-				// Per-numeric-column aggregates
-				for col in other_table.public_columns() {
-					let (_, is_numeric) = pg_type_to_graphql(&col.pg_type, &col.udt_name);
-					if is_numeric {
-						let col_upper = column_enum_name(&col.name);
-						for agg in &["SUM", "AVERAGE", "MIN", "MAX"] {
-							orderby = orderby
-								.item(EnumItem::new(format!("{prefix}_{agg}_{col_upper}_ASC")))
-								.item(EnumItem::new(format!("{prefix}_{agg}_{col_upper}_DESC")));
-						}
-					}
-				}
-			}
-		}
-	}
-
-	// ── Forward relation scalar orderBy (pg-order-by-related) ────────────
-	// For each FK on this table, add ordering by any public column on the
-	// referenced parent table.  Uses double-underscore `__` separator to
-	// distinguish from aggregate ordering (single underscore).
-	// Pattern: {SINGULAR_FOREIGN_TABLE}_BY_{FK_COL}__{TARGET_COL}_ASC/DESC
-	for fk in &table.foreign_keys {
-		if let Some(foreign_table) = all_tables.iter().find(|t| t.name == fk.foreign_table) {
-			let singular_upper = to_screaming_snake(&singularize(&foreign_table.name));
-			let fk_upper = to_screaming_snake(&fk.column);
-			for col in foreign_table.public_columns() {
-				let col_upper = column_enum_name(&col.name);
-				orderby = orderby
-					.item(EnumItem::new(format!("{singular_upper}_BY_{fk_upper}__{col_upper}_ASC")))
-					.item(EnumItem::new(format!(
-						"{singular_upper}_BY_{fk_upper}__{col_upper}_DESC"
-					)));
-			}
-		}
-	}
-
 	builder = builder.register(orderby);
 
 	// ── Distinct enum ──────────────────────────────────────────────────────
 	let mut distinct = Enum::new(&distinct_enum_name);
-	for col in table.public_columns() {
-		// The reference only upper-cases the column name here; unlike `orderBy` it does not
-		// separate the words (`chainId` is `CHAINID`).
-		distinct = distinct.item(EnumItem::new(to_screaming_snake(&col.name)));
+	for value in distinct_values(table) {
+		distinct = distinct.item(EnumItem::new(value));
 	}
 	builder = builder.register(distinct);
 
 	builder
+}
+
+// ── Connection fields ─────────────────────────────────────────────────────────
+
+/// What the connection fields that read a table need, fixed when the schema is built.
+struct TableMeta {
+	table: Arc<TableInfo>,
+	/// What each value of the table's `orderBy` enum means.
+	orders: Arc<HashMap<String, OrderItem>>,
+	/// The values of the `orderBy` enum, in order.
+	enum_values: Vec<String>,
+	/// Relation field → the column of this table that the relation reads.
+	relation_keys: Arc<HashMap<String, String>>,
+}
+
+fn table_metas(tables: &[TableInfo], cfg: &Config) -> HashMap<String, Arc<TableMeta>> {
+	let ctx = OrderContext {
+		schema: &cfg.name,
+		all_tables: tables,
+		aggregates: cfg.aggregate,
+		no_historical: cfg.no_historical,
+	};
+	tables
+		.iter()
+		.map(|table| {
+			let values = order_values(table, &ctx);
+			let mut seen = HashSet::new();
+			let enum_values =
+				values.iter().map(|v| v.name.clone()).filter(|n| seen.insert(n.clone())).collect();
+
+			let mut keys = HashMap::new();
+			for fk in &table.foreign_keys {
+				keys.insert(forward_relation_name(table, fk), fk.column.clone());
+			}
+			for other in tables {
+				for fk in other.foreign_keys.iter().filter(|fk| fk.foreign_table == table.name) {
+					keys.insert(backward_relation_name(table, other, fk), fk.foreign_column.clone());
+				}
+			}
+
+			let meta = TableMeta {
+				table: Arc::new(table.clone()),
+				orders: Arc::new(order_map(values)),
+				enum_values,
+				relation_keys: Arc::new(keys),
+			};
+			(table.name.clone(), Arc::new(meta))
+		})
+		.collect()
+}
+
+/// The arguments of a connection field and the types they take.
+struct ConnectionArgs {
+	/// The connection type the field returns.
+	connection: String,
+	order_by: String,
+	filter: String,
+	/// The `distinct` enum; search connections have no such argument.
+	distinct: Option<String>,
+	/// The name of the historical argument, for fields over historical tables.
+	historical: Option<String>,
+	/// The field takes the text to search for.
+	search: bool,
+}
+
+impl ConnectionArgs {
+	/// The arguments of the connections of `table`, whatever the field that leads to them.
+	fn of(table: &TableInfo, cfg: &Config, historical_arg_name: &str) -> Self {
+		let plural = table_to_plural_type_name(&table.name);
+		let is_historical = table.is_historical && !cfg.no_historical;
+		ConnectionArgs {
+			connection: format!("{plural}Connection"),
+			order_by: format!("{plural}OrderBy"),
+			filter: format!("{}Filter", table_to_type_name(&table.name)),
+			distinct: Some(format!("{}_distinct_enum", table.name)),
+			historical: is_historical.then(|| historical_arg_name.to_string()),
+			search: false,
+		}
+	}
+}
+
+/// `distinct: [Enum] = null`.
+fn distinct_argument(enum_name: &str) -> InputValue {
+	InputValue::new("distinct", TypeRef::named_list(enum_name)).default_value(GqlValue::Null)
+}
+
+/// Add the arguments every connection takes, in the order PostGraphile lists them.
+fn connection_arguments(mut field: Field, args: &ConnectionArgs) -> Field {
+	let int = || TypeRef::named(TypeRef::INT);
+	if args.search {
+		field = field.argument(InputValue::new("search", TypeRef::named(TypeRef::STRING)));
+	}
+	field = field
+		.argument(InputValue::new("first", int()))
+		.argument(InputValue::new("last", int()))
+		.argument(InputValue::new("offset", int()))
+		.argument(InputValue::new("before", TypeRef::named("Cursor")))
+		.argument(InputValue::new("after", TypeRef::named("Cursor")));
+	if let Some(name) = &args.historical {
+		for arg in historical_args(name) {
+			field = field.argument(arg);
+		}
+	}
+	field = field
+		.argument(InputValue::new("orderBy", TypeRef::named_nn_list(&args.order_by)))
+		.argument(InputValue::new("orderByNull", TypeRef::named("NullOrder")))
+		.argument(InputValue::new("filter", TypeRef::named(&args.filter)));
+	if let Some(distinct) = &args.distinct {
+		field = field.argument(distinct_argument(distinct));
+	}
+	field
+}
+
+/// A many-to-many relation (`@graphile-contrib/pg-many-to-many`): a table with two foreign
+/// keys links the table that one of them references (the left) to the table the other one
+/// references (the right).
+struct ManyToManyRelation<'a> {
+	/// The field on the left table.
+	field: String,
+	junction: &'a TableInfo,
+	/// The key of the junction that references the left table.
+	left: &'a ForeignKey,
+	/// The key of the junction that references the right table.
+	right_key: &'a ForeignKey,
+	right: &'a TableInfo,
+	/// Several junction rows may link the same two rows, so the edge reads them as a
+	/// connection; otherwise it carries the columns of the one junction row.
+	allows_multiple_edges: bool,
+}
+
+/// The many-to-many relations that start at `table`.
+///
+/// Every table with a foreign key to `table` is a junction towards each of its other foreign
+/// keys, unless either key is unique (that would be a one-to-one relation).
+fn many_to_many_relations<'a>(
+	table: &TableInfo,
+	all_tables: &'a [TableInfo],
+) -> Vec<ManyToManyRelation<'a>> {
+	let mut relations = Vec::new();
+	for junction in all_tables {
+		for (left_index, left) in junction.foreign_keys.iter().enumerate() {
+			if left.foreign_table != table.name {
+				continue;
+			}
+			for (right_index, right_key) in junction.foreign_keys.iter().enumerate() {
+				if right_index == left_index {
+					continue;
+				}
+				let Some(right) = all_tables.iter().find(|t| t.name == right_key.foreign_table)
+				else {
+					continue;
+				};
+				let (l, r) = (left.column.as_str(), right_key.column.as_str());
+				if junction.is_unique_constraint(&[l]) || junction.is_unique_constraint(&[r]) {
+					continue;
+				}
+				let field = to_camel_case(&format!(
+					"{}-by-{}-{}-and-{}",
+					table_to_connection_field(&right.name),
+					table_to_single_field(&junction.name),
+					column_field_name(l),
+					column_field_name(r),
+				));
+				let allows_multiple_edges =
+					!(junction.is_unique_constraint(&[l, r]) || junction.is_unique_constraint(&[r, l]));
+				relations.push(ManyToManyRelation {
+					field,
+					junction,
+					left,
+					right_key,
+					right,
+					allows_multiple_edges,
+				});
+			}
+		}
+	}
+	relations
+}
+
+/// Register the connection and edge types of a many-to-many relation and its field on the
+/// left table's entity.
+#[allow(clippy::too_many_arguments)]
+fn register_many_to_many(
+	relation: &ManyToManyRelation<'_>,
+	left_type: &str,
+	mut builder: SchemaBuilder,
+	cfg: &Arc<Config>,
+	filter_ctx: &Arc<FilterContext>,
+	metas: &HashMap<String, Arc<TableMeta>>,
+	enums: &[EnumInfo],
+	historical_arg_name: &str,
+) -> (SchemaBuilder, Field) {
+	let right_type = table_to_type_name(&relation.right.name);
+	let edge_name = to_pascal_case(&format!("{left_type}-{}-many-to-many-edge", relation.field));
+	let connection_name =
+		to_pascal_case(&format!("{left_type}-{}-many-to-many-connection", relation.field));
+	let right_meta = metas[&relation.right.name].clone();
+	let junction_meta = metas[&relation.junction.name].clone();
+	let right_args = ConnectionArgs::of(relation.right, cfg, historical_arg_name);
+
+	// ── Edge ─────────────────────────────────────────────────────────────────
+	let mut edge = Object::new(&edge_name)
+		.field(Field::new("cursor", TypeRef::named("Cursor"), |ctx| {
+			FieldFuture::new(async move {
+				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
+				Ok(parent.get("cursor").and_then(|v| v.as_str()).map(|s| GqlValue::String(s.into())))
+			})
+		}))
+		.field(Field::new("node", TypeRef::named(&right_type), |ctx| {
+			FieldFuture::new(async move {
+				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
+				Ok(parent.get("node").cloned().map(FieldValue::owned_any))
+			})
+		}));
+
+	if relation.allows_multiple_edges {
+		// The junction rows between the two nodes.
+		let junction_args = ConnectionArgs::of(
+			relation.junction,
+			cfg,
+			historical_arg_name,
+		);
+		let edge_relation = Arc::new(resolvers::relations::EdgeJunction {
+			junction: junction_meta.table.clone(),
+			to_right: relation.right_key.column.clone(),
+			right_column: relation.right_key.foreign_column.clone(),
+			to_left: relation.left.column.clone(),
+			junction_is_historical: relation.junction.is_historical && !cfg.no_historical,
+			orders: junction_meta.orders.clone(),
+			relation_keys: junction_meta.relation_keys.clone(),
+		});
+		let name = backward_relation_connection_name(relation.right, relation.junction, relation.right_key);
+		let (cfg, filter_ctx) = (cfg.clone(), filter_ctx.clone());
+		let field = Field::new(name, TypeRef::named_nn(&junction_args.connection), move |ctx| {
+			let (cfg, relation, filter_ctx) = (cfg.clone(), edge_relation.clone(), filter_ctx.clone());
+			FieldFuture::new(async move {
+				let value =
+					resolvers::relations::resolve_edge_junction(&ctx, &relation, &cfg, &filter_ctx)
+						.await
+						.map_err(lookahead)?;
+				Ok(Some(FieldValue::owned_any(value)))
+			})
+		});
+		edge = edge.field(connection_arguments(field, &junction_args));
+	} else {
+		// The columns of the one junction row, but its two keys.
+		let keys = [relation.left.column.as_str(), relation.right_key.column.as_str()];
+		let mut names = HashSet::new();
+		for column in relation.junction.public_columns().filter(|c| !keys.contains(&c.name.as_str())) {
+			let (name, field) = column_field(column, enums);
+			if names.insert(name) {
+				edge = edge.field(field);
+			}
+		}
+	}
+	builder = builder.register(edge);
+
+	// ── Connection ───────────────────────────────────────────────────────────
+	let mut connection = Object::new(&connection_name)
+		.field(Field::new("nodes", TypeRef::named_list_nn(&right_type), |ctx| {
+			FieldFuture::new(async move {
+				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
+				let nodes: Vec<serde_json::Value> =
+					parent.get("nodes").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+				Ok(Some(FieldValue::list(nodes.into_iter().map(FieldValue::owned_any))))
+			})
+		}))
+		.field(Field::new("edges", TypeRef::named_nn_list_nn(&edge_name), |ctx| {
+			FieldFuture::new(async move {
+				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
+				let edges: Vec<serde_json::Value> =
+					parent.get("edges").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+				Ok(Some(FieldValue::list(edges.into_iter().map(FieldValue::owned_any))))
+			})
+		}))
+		.field(Field::new("pageInfo", TypeRef::named_nn("PageInfo"), |ctx| {
+			FieldFuture::new(async move {
+				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
+				Ok(parent.get("pageInfo").cloned().map(FieldValue::owned_any))
+			})
+		}))
+		.field(Field::new("totalCount", TypeRef::named_nn(TypeRef::INT), |ctx| {
+			FieldFuture::new(async move {
+				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
+				Ok(parent.get("totalCount").and_then(|v| v.as_i64()).map(|n| GqlValue::Number(n.into())))
+			})
+		}));
+	let aggregates = Arc::new(AggregateTable::new(relation.right, Specs::new(cfg.aggregate)));
+	for field in connection_fields(aggregates) {
+		connection = connection.field(field);
+	}
+	builder = builder.register(connection);
+
+	// ── The field ────────────────────────────────────────────────────────────
+	let many = Arc::new(resolvers::relations::ManyToMany {
+		junction: junction_meta.table.clone(),
+		parent_column: relation.left.foreign_column.clone(),
+		to_left: relation.left.column.clone(),
+		to_right: relation.right_key.column.clone(),
+		right_column: relation.right_key.foreign_column.clone(),
+		right: right_meta.table.clone(),
+		right_is_historical: relation.right.is_historical && !cfg.no_historical,
+		orders: right_meta.orders.clone(),
+		relation_keys: right_meta.relation_keys.clone(),
+		edge_columns: if relation.allows_multiple_edges {
+			HashMap::new()
+		} else {
+			let keys = [relation.left.column.as_str(), relation.right_key.column.as_str()];
+			relation
+				.junction
+				.public_columns()
+				.filter(|c| !keys.contains(&c.name.as_str()))
+				.map(|c| (column_field_name(&c.name), c.name.clone()))
+				.collect()
+		},
+	});
+	let (cfg, filter_ctx) = (cfg.clone(), filter_ctx.clone());
+	let field = Field::new(&relation.field, TypeRef::named_nn(&connection_name), move |ctx| {
+		let (cfg, many, filter_ctx) = (cfg.clone(), many.clone(), filter_ctx.clone());
+		FieldFuture::new(async move {
+			let value = resolvers::relations::resolve_many_to_many(&ctx, &many, &cfg, &filter_ctx)
+				.await
+				.map_err(lookahead)?;
+			Ok(Some(FieldValue::owned_any(value)))
+		})
+	});
+	(builder, connection_arguments(field, &right_args))
 }
 
 // ── Value helpers ─────────────────────────────────────────────────────────────

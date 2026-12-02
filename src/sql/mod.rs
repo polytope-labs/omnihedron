@@ -16,14 +16,19 @@
 //! SQL construction utilities.
 //!
 //! - [`aggregates`] — the aggregate specs: SQL, result types, `groupBy` values and `having`
-//! - [`builder`]    — fluent [`builder::QueryBuilder`] for parameterized `SELECT` statements
+//! - [`builder`]    — the statements of a connection: rows, count and page-info flags
 //! - [`filter`]     — translates GraphQL filter input objects into `WHERE` clause fragments
-//! - [`pagination`] — cursor and offset pagination helpers
+//! - [`height`]     — the historical value of a request
+//! - [`ordering`]   — the `ORDER BY` terms and cursor prefix of a connection
+//! - [`pagination`] — `first`/`last`/`offset`/`after`/`before` rules and cursor conditions
+//! - [`search`]     — parses the `search` argument of full-text connections
 //! - [`values`]     — row `SELECT` lists, row decoding and query parameters
 
 pub mod aggregates;
 pub mod builder;
 pub mod filter;
+pub mod height;
+pub mod ordering;
 pub mod pagination;
 pub mod search;
 pub mod values;

@@ -19,6 +19,7 @@ pub mod cursor;
 pub mod filters;
 pub mod inflector;
 pub mod metadata;
+pub mod ordering;
 pub mod subscriptions;
 pub mod value_types;
 

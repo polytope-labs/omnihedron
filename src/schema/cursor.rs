@@ -13,9 +13,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 /// The identifier of a primary-key value in a `nodeId`.
 ///
@@ -85,29 +85,33 @@ pub fn decode_node_id(node_id: &str) -> Option<(String, Vec<Value>)> {
 	Some((alias, parts.collect()))
 }
 
-/// Encode a cursor from an ordered list of (field_name, value) pairs.
+/// The message PostGraphile gives for a cursor it cannot read.
+pub const INVALID_CURSOR: &str =
+	"Invalid cursor, please enter a cursor from a previous request, or null.";
+
+/// Encode a PostGraphile cursor: `base64(JSON.stringify([...prefix, [...values]]))`.
 ///
-/// The cursor is base64(JSON object) — compatible with PostGraphile's format.
-pub fn encode_cursor(fields: &[(&str, Value)]) -> String {
-	let mut map = Map::new();
-	for (k, v) in fields {
-		map.insert(k.to_string(), v.clone());
-	}
-	let json = Value::Object(map).to_string();
-	BASE64.encode(json.as_bytes())
+/// `prefix` names the ordering the cursor was made under (`["primary_key_asc"]`,
+/// `["name_desc"]`, …) and `values` holds the value of every `ORDER BY` expression of
+/// the row. A cursor is only meaningful under the ordering that made it, which is how
+/// a cursor from another `orderBy` is told apart.
+pub fn encode_cursor(prefix: &[String], values: &[Value]) -> String {
+	let mut parts: Vec<Value> = prefix.iter().cloned().map(Value::String).collect();
+	parts.push(Value::Array(values.to_vec()));
+	encode_value(&Value::Array(parts))
 }
 
-/// Decode a cursor back to a JSON object.
-pub fn decode_cursor(cursor: &str) -> Result<Map<String, Value>> {
-	let bytes = BASE64
-		.decode(cursor)
-		.map_err(|e| anyhow::anyhow!("Invalid cursor (base64): {e}"))?;
-	let json: Value = serde_json::from_slice(&bytes)
-		.map_err(|e| anyhow::anyhow!("Invalid cursor (JSON): {e}"))?;
-	match json {
-		Value::Object(map) => Ok(map),
-		_ => bail!("Cursor must be a JSON object"),
-	}
+/// `base64(JSON.stringify(cursor))` for a cursor already in its JSON form.
+pub fn encode_value(cursor: &Value) -> String {
+	BASE64.encode(cursor.to_string().as_bytes())
+}
+
+/// Decode a cursor the way PostGraphile does: `JSON.parse` of the Node.js
+/// `Buffer.from(cursor, "base64")` text. The result is not checked to be an array here;
+/// see [`crate::sql::pagination`].
+pub fn decode_cursor(cursor: &str) -> Result<Value> {
+	let text = String::from_utf8_lossy(&node_base64_decode(cursor)).into_owned();
+	serde_json::from_str(&text).map_err(|_| anyhow::anyhow!(INVALID_CURSOR))
 }
 
 #[cfg(test)]
@@ -158,11 +162,41 @@ mod tests {
 	}
 
 	#[test]
-	fn roundtrip() {
-		let fields = [("id", json!("abc123")), ("block_number", json!(42))];
-		let encoded = encode_cursor(&fields);
-		let decoded = decode_cursor(&encoded).unwrap();
-		assert_eq!(decoded["id"], json!("abc123"));
-		assert_eq!(decoded["block_number"], json!(42));
+	fn cursors_encode_as_postgraphile_does() {
+		// `["id_asc",["author-bob"]]` — the cursor TS gives for `testAuthors(orderBy: ID_ASC)`.
+		let cursor = encode_cursor(&["id_asc".to_string()], &[json!("author-bob")]);
+		assert_eq!(cursor, "WyJpZF9hc2MiLFsiYXV0aG9yLWJvYiJdXQ==");
+	}
+
+	#[test]
+	fn several_prefixes_come_before_the_values() {
+		let prefix = ["chain_desc".to_string(), "amount_asc".to_string()];
+		let cursor = encode_cursor(&prefix, &[json!("EVM-97"), json!(100), json!(null)]);
+		let decoded = decode_cursor(&cursor).unwrap();
+		assert_eq!(decoded, json!(["chain_desc", "amount_asc", ["EVM-97", 100, null]]));
+	}
+
+	#[test]
+	fn cursors_decode_what_they_encode() {
+		let values = [json!("a\"b"), json!(1.5), json!(true)];
+		let decoded = decode_cursor(&encode_cursor(&["x".to_string()], &values)).unwrap();
+		assert_eq!(decoded, json!(["x", ["a\"b", 1.5, true]]));
+	}
+
+	#[test]
+	fn cursors_decode_like_node_buffers() {
+		// Unpadded and with a stray character: Node reads both.
+		let padded = "WyJpZF9hc2MiLFsiYXV0aG9yLWJvYiJdXQ==";
+		let expected = json!(["id_asc", ["author-bob"]]);
+		assert_eq!(decode_cursor(padded.trim_end_matches('=')).unwrap(), expected);
+		assert_eq!(decode_cursor("WyJpZF9hc2Mi LFsiYXV0aG9yLWJvYiJdXQ==").unwrap(), expected);
+	}
+
+	#[test]
+	fn garbage_is_an_invalid_cursor() {
+		for bad in ["garbage", "e30x", "bm90LWpzb24="] {
+			let err = decode_cursor(bad).unwrap_err().to_string();
+			assert_eq!(err, INVALID_CURSOR, "{bad}");
+		}
 	}
 }

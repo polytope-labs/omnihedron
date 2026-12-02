@@ -13,101 +13,307 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Cursor-based and offset pagination helpers.
+//! Connection arguments: `first`, `last`, `offset`, `after`, `before`.
 //!
-//! [`resolve_pagination`] translates the standard GraphQL pagination arguments
-//! (`first`, `last`, `after`, `before`, `offset`) into a [`PaginationResult`]
-//! that resolvers can apply directly to their SQL queries.
+//! Port of `PgConnectionArgFirstLastBeforeAfter.ts` (argument rules) and of the keyset
+//! comparator in `queryFromResolveDataFactory.js` (cursor conditions). One implementation
+//! serves every kind of connection: root, nested, many-to-many and search.
 
-use crate::schema::cursor::decode_cursor;
+use anyhow::{Result, bail};
 use serde_json::Value;
 
-/// The parsed, validated pagination arguments from a GraphQL connection field.
+use crate::{
+	schema::cursor::{INVALID_CURSOR, decode_cursor},
+	sql::{
+		builder::{Params, cursor_param},
+		ordering::Ordering,
+	},
+};
+
+/// The arguments as the client sent them.
 #[derive(Debug, Default)]
-pub struct PaginationArgs {
-	/// Return the first N results (forward pagination).
-	pub first: Option<usize>,
-	/// Return the last N results (backward pagination).
-	pub last: Option<usize>,
-	/// Return results after this opaque cursor (exclusive).
+pub struct RawArgs {
+	pub first: Option<i64>,
+	pub last: Option<i64>,
+	pub offset: Option<i64>,
 	pub after: Option<String>,
-	/// Return results before this opaque cursor (exclusive).
 	pub before: Option<String>,
-	/// Skip this many rows (simple offset; takes precedence over cursors).
-	pub offset: Option<usize>,
 }
 
-/// The resolved pagination state to be applied to a SQL query.
-pub struct PaginationResult {
-	/// The effective `LIMIT` value (derived from `first`/`last` or the default).
-	#[allow(dead_code)]
-	pub limit: usize,
-	/// The effective `OFFSET` value.
-	pub offset: usize,
-	/// An optional `(WHERE condition, bound values)` pair generated from the
-	/// `after` or `before` cursor argument.
-	pub cursor_condition: Option<(String, Vec<Value>)>,
-	/// `true` when the query is a backward-pagination request (`last` was set).
-	/// The resolver may reverse the result set before returning it.
-	#[allow(dead_code)]
-	pub is_backwards: bool,
+/// The arguments after PostGraphile's rules were applied.
+#[derive(Debug, PartialEq)]
+pub struct Page {
+	/// `first`, clamped to the query limit; in safe mode the query limit when neither
+	/// `first` nor `last` was given.
+	pub first: Option<i64>,
+	/// `last`, clamped to the query limit.
+	pub last: Option<i64>,
+	pub offset: i64,
+	/// The decoded cursors: always JSON arrays.
+	pub after: Option<Value>,
+	pub before: Option<Value>,
 }
 
-/// Translate [`PaginationArgs`] into a [`PaginationResult`].
+/// The `LIMIT`/`OFFSET` a [`Page`] asks for.
+#[derive(Debug, PartialEq)]
+pub struct Window {
+	pub limit: Option<i64>,
+	pub offset: i64,
+	/// `last` was given: fetch in reverse order and reverse the rows back.
+	pub flip: bool,
+}
+
+impl Page {
+	/// Apply the rules of `PgConnectionArgFirstLastBeforeAfter.ts`, in its order.
+	///
+	/// `0` and `""` count as "not given" (they are falsy in JavaScript). Negative
+	/// `first`/`last`/`offset` are kept: PostgreSQL rejects them in `LIMIT`/`OFFSET`
+	/// with the error PostGraphile returns.
+	pub fn new(args: RawArgs, unsafe_mode: bool, query_limit: i64) -> Result<Page> {
+		let first = args.first.filter(|&n| n != 0);
+		let last = args.last.filter(|&n| n != 0);
+		let offset = args.offset.filter(|&n| n != 0);
+
+		// Without `--unsafe` an unbounded request is limited; an explicit one is clamped
+		// to the limit in either mode.
+		let first_limit = match first {
+			Some(n) => Some(n.min(query_limit)),
+			None if last.is_none() && !unsafe_mode => Some(query_limit),
+			None => None,
+		};
+
+		let after = parse_cursor(args.after)?;
+		let before = parse_cursor(args.before)?;
+
+		let last_limit = match last {
+			Some(n) => {
+				if first.is_some() {
+					bail!("We don't support setting both first and last");
+				}
+				if offset.is_some() {
+					bail!("We don't support setting both offset and last");
+				}
+				Some(n.min(query_limit))
+			},
+			None => None,
+		};
+
+		Ok(Page {
+			first: first_limit,
+			last: last_limit,
+			offset: offset.unwrap_or(0),
+			after,
+			before,
+		})
+	}
+
+	/// `getFinalLimitAndOffset` of `QueryBuilder.js`.
+	pub fn window(&self) -> Window {
+		match self.last {
+			Some(last) => Window { limit: Some(last), offset: 0, flip: true },
+			None => Window { limit: self.first, offset: self.offset, flip: false },
+		}
+	}
+}
+
+fn parse_cursor(cursor: Option<String>) -> Result<Option<Value>> {
+	let Some(cursor) = cursor.filter(|c| !c.is_empty()) else { return Ok(None) };
+	let value = decode_cursor(&cursor)?;
+	// `cursorValue.slice` is called on it later; anything but an array fails there.
+	if !value.is_array() {
+		bail!(INVALID_CURSOR);
+	}
+	Ok(Some(value))
+}
+
+/// The condition that keeps the rows after (`is_after`) or before a cursor, in
+/// `ordering`.
 ///
-/// `order_cols` must be the same columns used in the `ORDER BY` clause so that
-/// the cursor condition correctly compares against the right fields.
-/// `param_offset` is incremented for each new `$N` placeholder emitted.
-/// `default_limit` is used when neither `first` nor `last` is provided.
-pub fn resolve_pagination(
-	args: &PaginationArgs,
-	order_cols: &[String],
-	param_offset: &mut usize,
-	default_limit: usize,
-) -> anyhow::Result<PaginationResult> {
-	// Match PostGraphile: reject invalid combinations.
-	if args.first.is_some() && args.last.is_some() {
-		anyhow::bail!("We don't support setting both first and last");
+/// For terms `a, b` and an `after` cursor:
+/// `a > $1 OR (a = $1 AND (b > $2 OR (b = $2 AND false)))`, with `>` or `<` chosen per
+/// term from its direction. The cursor must have been made under the same ordering:
+/// the condition starts with a comparison of the cursor prefixes, so a foreign cursor
+/// matches nothing instead of the wrong rows.
+pub fn cursor_condition(
+	ordering: &Ordering,
+	cursor: &Value,
+	is_after: bool,
+	params: &mut Params,
+) -> Result<String> {
+	if ordering.terms.is_empty() {
+		bail!("Cannot use 'before'/'after' without unique 'orderBy'");
 	}
-	if args.offset.is_some() && args.last.is_some() {
-		anyhow::bail!("We don't support setting both offset and last");
+	if !ordering.unique {
+		bail!(
+			"The order supplied is not unique, so before/after cursors cannot be used. Please \
+			 ensure the supplied order includes all the columns from the primary key or a unique \
+			 constraint."
+		);
 	}
 
-	let limit = args.first.or(args.last).unwrap_or(default_limit);
-	let offset = args.offset.unwrap_or(0);
+	let Value::Array(parts) = cursor else { bail!(INVALID_CURSOR) };
+	let Some((values, prefixes)) = parts.split_last() else { return Ok("false".to_string()) };
+	let Value::Array(values) = values else { return Ok("false".to_string()) };
+	if prefixes.len() != ordering.prefix.len() {
+		return Ok("false".to_string());
+	}
 
-	let mut cursor_condition: Option<(String, Vec<Value>)> = None;
+	// Values past the last term are ignored; only referenced ones may be bound.
+	let placeholders: Vec<String> = values
+		.iter()
+		.take(ordering.terms.len())
+		.map(|v| params.push(cursor_param(v)))
+		.collect();
+	let value_sql = |i: usize| placeholders.get(i).map_or("NULL", String::as_str);
 
-	if let Some(after) = &args.after {
-		let cursor_map = decode_cursor(after)?;
-		// Build (col1, col2, ...) > (val1, val2, ...) for ASC ordering
-		if !order_cols.is_empty() {
-			let cols = order_cols.iter().map(|c| format!("t.{c}")).collect::<Vec<_>>().join(", ");
-			let mut vals = vec![];
-			let mut placeholders = vec![];
-			for col in order_cols {
-				*param_offset += 1;
-				placeholders.push(format!("${}", param_offset));
-				let col_val = cursor_map.get(col).cloned().unwrap_or(Value::Null);
-				vals.push(col_val);
-			}
-			cursor_condition = Some((format!("({cols}) > ({})", placeholders.join(", ")), vals));
+	let mut filter = "false".to_string();
+	for (i, term) in ordering.terms.iter().enumerate().rev() {
+		let op = if term.ascending == is_after { ">" } else { "<" };
+		let value = value_sql(i);
+		filter = format!(
+			"(({expr} {op} {value}) OR ({expr} = {value} AND {filter}))",
+			expr = term.expr
+		);
+	}
+
+	let own: Vec<String> =
+		ordering.prefix.iter().map(|p| format!("'{}'", p.replace('\'', "''"))).collect();
+	let theirs: Vec<String> = prefixes.iter().map(|p| params.push(cursor_param(p))).collect();
+	Ok(format!("((({}) = ({})) AND ({filter}))", own.join(", "), theirs.join(", ")))
+}
+
+#[cfg(test)]
+mod tests {
+	use serde_json::json;
+
+	use super::*;
+	use crate::sql::ordering::{OrderTerm, Ordering};
+
+	fn raw(first: Option<i64>, last: Option<i64>, offset: Option<i64>) -> RawArgs {
+		RawArgs { first, last, offset, after: None, before: None }
+	}
+
+	fn ord(terms: &[(&str, bool)]) -> Ordering {
+		Ordering {
+			prefix: vec!["x_asc".to_string()],
+			terms: terms
+				.iter()
+				.map(|(expr, ascending)| OrderTerm {
+					expr: expr.to_string(),
+					ascending: *ascending,
+					nulls_first: None,
+					wide: false,
+				})
+				.collect(),
+			unique: true,
 		}
-	} else if let Some(before) = &args.before {
-		let cursor_map = decode_cursor(before)?;
-		if !order_cols.is_empty() {
-			let cols = order_cols.iter().map(|c| format!("t.{c}")).collect::<Vec<_>>().join(", ");
-			let mut vals = vec![];
-			let mut placeholders = vec![];
-			for col in order_cols {
-				*param_offset += 1;
-				placeholders.push(format!("${}", param_offset));
-				let col_val = cursor_map.get(col).cloned().unwrap_or(Value::Null);
-				vals.push(col_val);
-			}
-			cursor_condition = Some((format!("({cols}) < ({})", placeholders.join(", ")), vals));
+	}
+
+	#[test]
+	fn safe_mode_limits_an_unbounded_request() {
+		let page = Page::new(raw(None, None, None), false, 100).unwrap();
+		assert_eq!(page.first, Some(100));
+		let page = Page::new(raw(None, None, None), true, 100).unwrap();
+		assert_eq!(page.first, None);
+	}
+
+	#[test]
+	fn explicit_limits_are_clamped_in_both_modes() {
+		for unsafe_mode in [false, true] {
+			assert_eq!(Page::new(raw(Some(500), None, None), unsafe_mode, 100).unwrap().first, Some(100));
+			assert_eq!(Page::new(raw(None, Some(500), None), unsafe_mode, 100).unwrap().last, Some(100));
 		}
 	}
 
-	Ok(PaginationResult { limit, offset, cursor_condition, is_backwards: args.last.is_some() })
+	#[test]
+	fn zero_means_not_given() {
+		let page = Page::new(raw(Some(0), Some(0), Some(0)), true, 100).unwrap();
+		assert_eq!((page.first, page.last, page.offset), (None, None, 0));
+		// `last` with `offset: 0` is fine, and `first: 0` next to `last` is too.
+		assert!(Page::new(raw(None, Some(2), Some(0)), true, 100).is_ok());
+		assert!(Page::new(raw(Some(0), Some(2), None), true, 100).is_ok());
+	}
+
+	#[test]
+	fn conflicting_arguments_are_rejected() {
+		assert!(Page::new(raw(Some(1), Some(1), None), true, 100).is_err());
+		assert!(Page::new(raw(None, Some(1), Some(1)), true, 100).is_err());
+	}
+
+	#[test]
+	fn negative_values_reach_postgres() {
+		let page = Page::new(raw(Some(-1), None, Some(-2)), true, 100).unwrap();
+		assert_eq!((page.first, page.offset), (Some(-1), -2));
+	}
+
+	#[test]
+	fn last_flips_the_window() {
+		let page = Page::new(raw(None, Some(3), None), true, 100).unwrap();
+		assert_eq!(page.window(), Window { limit: Some(3), offset: 0, flip: true });
+	}
+
+	#[test]
+	fn empty_and_invalid_cursors() {
+		let mut args = raw(None, None, None);
+		args.after = Some(String::new());
+		assert_eq!(Page::new(args, true, 100).unwrap().after, None);
+
+		for bad in ["garbage", "e30="] {
+			let mut args = raw(None, None, None);
+			args.before = Some(bad.to_string());
+			assert!(Page::new(args, true, 100).is_err(), "{bad}");
+		}
+	}
+
+	#[test]
+	fn keyset_follows_each_terms_direction() {
+		let ordering = ord(&[("t.a", true), ("t.b", false)]);
+		let cursor = json!(["x_asc", [1, 2]]);
+		let mut params = Params::default();
+		let sql = cursor_condition(&ordering, &cursor, true, &mut params).unwrap();
+		assert_eq!(
+			sql,
+			"((('x_asc') = ($3)) AND (((t.a > $1) OR (t.a = $1 AND ((t.b < $2) OR (t.b = $2 AND false))))))"
+		);
+		assert_eq!(params.into_vec(), vec![json!("1"), json!("2"), json!("x_asc")]);
+	}
+
+	#[test]
+	fn before_flips_every_comparison() {
+		let ordering = ord(&[("t.a", true)]);
+		let mut params = Params::default();
+		let sql =
+			cursor_condition(&ordering, &json!(["x_asc", [1]]), false, &mut params).unwrap();
+		assert!(sql.contains("t.a < $1"), "{sql}");
+		let mut params = Params::default();
+		let desc = ord(&[("t.a", false)]);
+		let sql = cursor_condition(&desc, &json!(["x_asc", [1]]), false, &mut params).unwrap();
+		assert!(sql.contains("t.a > $1"), "{sql}");
+	}
+
+	#[test]
+	fn a_cursor_of_another_shape_matches_nothing() {
+		let ordering = ord(&[("t.a", true)]);
+		let mut params = Params::default();
+		for cursor in [json!(["a", "b", [1]]), json!(["x_asc"]), json!(["x_asc", 5])] {
+			let sql = cursor_condition(&ordering, &cursor, true, &mut params).unwrap();
+			assert_eq!(sql, "false", "{cursor}");
+		}
+	}
+
+	#[test]
+	fn missing_cursor_values_compare_with_null() {
+		let ordering = ord(&[("t.a", true), ("t.b", true)]);
+		let mut params = Params::default();
+		let sql = cursor_condition(&ordering, &json!(["x_asc", [1]]), true, &mut params).unwrap();
+		assert!(sql.contains("t.b > NULL"), "{sql}");
+	}
+
+	#[test]
+	fn an_unordered_set_cannot_use_cursors() {
+		let mut unordered = ord(&[("t.a", true)]);
+		unordered.terms.clear();
+		let mut params = Params::default();
+		assert!(cursor_condition(&unordered, &json!(["x_asc", []]), true, &mut params).is_err());
+	}
 }

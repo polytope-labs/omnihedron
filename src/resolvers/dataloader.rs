@@ -26,25 +26,30 @@ use deadpool_postgres::Pool;
 use serde_json::Value;
 use tracing::trace;
 
-use crate::sql::values::row_to_json;
+use crate::sql::{
+	height::Height,
+	values::{json_to_pg_params, row_to_json},
+};
 
 /// Key for the relation dataloader — identifies which table and optional
 /// block height to use for the batched query.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RelationKey {
-	/// The ID value to look up
+	/// The value to look up
 	pub id: String,
+	/// The column the value is looked up in: the one the foreign key references
+	pub key_column: String,
 	/// Schema name
 	pub schema: String,
 	/// Target table name
 	pub table: String,
 	/// The `SELECT` list of the columns to fetch (see [`crate::sql::values::select_list`]); it
-	/// must always include `"id"`.
+	/// must include the key column.
 	pub select: String,
 	/// Whether the target table is historical
 	pub is_historical: bool,
-	/// Inherited block height (for historical tables)
-	pub block_height: Option<String>,
+	/// The height the parent entity was read at, which the related row is read at too
+	pub block_height: Option<Height>,
 }
 
 /// Batches forward relation lookups into a single IN query.
@@ -80,13 +85,14 @@ impl Loader<RelationKey> for RelationLoader {
 			// Group keys by (schema, table, select list, is_historical, block_height) since
 			// different tables or column sets need separate queries.
 			let mut groups: HashMap<
-				(String, String, String, bool, Option<String>),
+				(String, String, String, String, bool, Option<Height>),
 				Vec<&RelationKey>,
 			> = HashMap::new();
 			for key in &keys {
 				let group_key = (
 					key.schema.clone(),
 					key.table.clone(),
+					key.key_column.clone(),
 					key.select.clone(),
 					key.is_historical,
 					key.block_height.clone(),
@@ -97,14 +103,17 @@ impl Loader<RelationKey> for RelationLoader {
 			let client = crate::db::checkout(&pool).await?;
 			let mut results = HashMap::new();
 
-			for ((schema, table, select_cols, is_historical, block_height), group_keys) in &groups {
+			for ((schema, table, key_column, select_cols, is_historical, block_height), group_keys) in
+				&groups
+			{
 				let ids: Vec<&str> = group_keys.iter().map(|k| k.id.as_str()).collect();
 
 				// Build IN clause with parameterized placeholders
 				let placeholders: Vec<String> = (1..=ids.len()).map(|i| format!("${i}")).collect();
 				let in_clause = placeholders.join(", ");
 
-				let mut where_parts = vec![format!("t.id IN ({in_clause})")];
+				let mut where_parts =
+					vec![format!("t.\"{}\" IN ({in_clause})", key_column.replace('"', "\"\""))];
 				let mut param_count = ids.len();
 
 				if *is_historical {
@@ -121,17 +130,15 @@ impl Loader<RelationKey> for RelationLoader {
 
 				trace!(sql = %sql, count = ids.len(), "Executing batched relation query");
 
-				// Build params
-				let mut params: Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> =
-					Vec::new();
-				for id in &ids {
-					params.push(Box::new(id.to_string()));
-				}
+				// The row is read at the height of its parent, the latest one when the parent
+				// has none. The value reaches PostgreSQL as the client sent it, so an invalid
+				// one is a database error, as in PostGraphile.
+				let mut values: Vec<Value> =
+					ids.iter().map(|id| Value::String(id.to_string())).collect();
 				if *is_historical {
-					let bh: i64 =
-						block_height.as_ref().and_then(|s| s.parse().ok()).unwrap_or(i64::MAX);
-					params.push(Box::new(bh));
+					values.push(block_height.clone().unwrap_or_else(Height::latest).param());
 				}
+				let params = json_to_pg_params(&values);
 
 				let pg_refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = params
 					.iter()
@@ -145,15 +152,14 @@ impl Loader<RelationKey> for RelationLoader {
 				// Map results back to keys by id
 				for row in &rows {
 					let mut node = row_to_json(row);
-					// Propagate block height for nested relations
-					if *is_historical {
-						if let (Value::Object(map), Some(bh)) = (&mut node, block_height) {
-							map.insert("_block_height".to_string(), serde_json::json!(bh));
-						}
+					// Propagate the height for nested relations
+					if let Some(height) = block_height {
+						height.stamp(&mut node);
 					}
-					if let Some(id_val) =
-						node.get("id").and_then(|v| v.as_str()).map(str::to_string)
-					{
+					if let Some(id_val) = node.get(key_column).map(|v| match v {
+						Value::String(s) => s.clone(),
+						other => other.to_string(),
+					}) {
 						// Find the matching key(s) and insert results
 						for key in group_keys.iter() {
 							if key.id == id_val {
