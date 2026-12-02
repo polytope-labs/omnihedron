@@ -168,8 +168,9 @@ pub fn build_schema(
 			.collect();
 		let fk_field_to_col = Arc::new(fk_field_to_col);
 
-		// Connection (list) query
-		let mut conn_field = Field::new(&connection_field, TypeRef::named_nn(&connection_type), {
+		// Connection (list) query. Nullable, as in the TypeScript schema, so that a root field
+		// that fails is `null` and leaves the others alone.
+		let mut conn_field = Field::new(&connection_field, TypeRef::named(&connection_type), {
 			let table_name = table.name.clone();
 			let cfg = cfg_clone.clone();
 			let col_names = col_names.clone();
