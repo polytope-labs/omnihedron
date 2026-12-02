@@ -124,13 +124,15 @@ pub fn build_schema(
 	}
 
 	// ── Root Query type ───────────────────────────────────────────────────────
-	// Build a table_name → type_name map for the node() resolver.
-	// nodeId encodes [table_name, _id_uuid], so we decode table_name and map to the
-	// GraphQL type name for FieldValue::with_type().
-	let table_to_type: std::collections::HashMap<String, String> = tables
+	// Build a table_name → (type_name, nodeId column) map for the node() resolver.
+	// nodeId encodes [table_name, pk], so we decode table_name and map to the
+	// GraphQL type name for FieldValue::with_type() and to the column the pk came
+	// from. Only tables that implement the Node interface (i.e. have an `id`
+	// column) belong here — node() returns Node.
+	let table_to_type: std::collections::HashMap<String, (String, String)> = tables
 		.iter()
-		.filter(|t| t.columns.iter().any(|c| c.name == "_id"))
-		.map(|t| (t.name.clone(), table_to_type_name(&t.name)))
+		.filter(|t| t.public_columns().any(|c| c.name == "id"))
+		.map(|t| (t.name.clone(), (table_to_type_name(&t.name), node_id_column(t))))
 		.collect();
 	let table_to_type = Arc::new(table_to_type);
 
@@ -249,14 +251,21 @@ pub fn build_schema(
 		let by_node_id_field = format!("{single_field}ByNodeId");
 		let table_name3 = table.name.clone();
 		let cfg_clone3 = cfg.clone();
+		let node_id_col = node_id_column(table);
 		if query_fields.claim(&by_node_id_field) {
 			query = query.field(
 				Field::new(&by_node_id_field, TypeRef::named(&type_name), move |ctx| {
 					let table_name = table_name3.clone();
 					let cfg = cfg_clone3.clone();
+					let node_id_col = node_id_col.clone();
 					FieldFuture::new(async move {
-						let maybe =
-							resolvers::single::resolve_by_node_id(&ctx, &table_name, &cfg).await?;
+						let maybe = resolvers::single::resolve_by_node_id(
+							&ctx,
+							&table_name,
+							&node_id_col,
+							&cfg,
+						)
+						.await?;
 						Ok(maybe.map(FieldValue::owned_any))
 					})
 				})
@@ -311,9 +320,10 @@ pub fn build_schema(
 						})?;
 					let (table_name, pk_val) = decode_node_id(&node_id_str)
 						.map_err(|e| async_graphql::Error::new(format!("Invalid nodeId: {e}")))?;
-					let type_name = table_to_type.get(&table_name).cloned().ok_or_else(|| {
-						async_graphql::Error::new(format!("Unknown table: {table_name}"))
-					})?;
+					let (type_name, pk_column) =
+						table_to_type.get(&table_name).cloned().ok_or_else(|| {
+							async_graphql::Error::new(format!("Unknown table: {table_name}"))
+						})?;
 					let pk_str = match &pk_val {
 						serde_json::Value::String(s) => s.clone(),
 						serde_json::Value::Number(n) => n.to_string(),
@@ -321,7 +331,7 @@ pub fn build_schema(
 					};
 					let schema = &cfg.name;
 					let sql = format!(
-						r#"SELECT * FROM "{schema}"."{table_name}" AS t WHERE t."_id"::text = $1 LIMIT 1"#
+						r#"SELECT * FROM "{schema}"."{table_name}" AS t WHERE t."{pk_column}"::text = $1 LIMIT 1"#
 					);
 					let req_client =
 						ctx.data::<std::sync::Arc<crate::db::RequestClient>>().map_err(|_| {
@@ -502,6 +512,26 @@ fn register_enum_type(enum_info: &EnumInfo, mut builder: SchemaBuilder) -> Schem
 
 // ── Per-entity type registration ─────────────────────────────────────────────
 
+/// The column whose value a table's `nodeId` encodes.
+///
+/// PostGraphile's `nodeId` carries the row's primary key. On SubQuery's history
+/// tables that key is the internal `_id` surrogate, which keeps each version of
+/// an entity distinct. A schema written without SubQuery's history columns has no
+/// `_id`, so the entity's own `id` — or its declared primary key, for a table
+/// without one — stands in.
+///
+/// Every producer and consumer of a `nodeId` reads the column from here, so the
+/// `nodeId` field, `{entity}ByNodeId` and `node()` cannot disagree about it.
+fn node_id_column(table: &TableInfo) -> String {
+	if table.columns.iter().any(|c| c.name == "_id") {
+		"_id".to_string()
+	} else if table.public_columns().any(|c| c.name == "id") {
+		"id".to_string()
+	} else {
+		table.primary_keys.first().cloned().unwrap_or_else(|| "id".to_string())
+	}
+}
+
 fn register_table_types(
 	table: &TableInfo,
 	all_tables: &[TableInfo],
@@ -529,29 +559,20 @@ fn register_table_types(
 	let mut entity_fields = FieldNames::new(&type_name);
 
 	// nodeId: PostGraphile-compatible computed field.
-	// Format: base64(["table_name", _id_uuid]) — matches PostGraphile exactly.
-	// `_id` is always fetched in the SELECT (see filter_columns_by_request rule 2).
-	// Falls back to base64(["table_name", id_string]) for tables without `_id`.
+	// Format: base64(["table_name", pk]) — matches PostGraphile exactly, where the
+	// pk is `_id` on SubQuery's history tables (always fetched in the SELECT, see
+	// filter_columns_by_request rule 2) and the entity's own key elsewhere.
 	{
-		let has_internal_id = table.columns.iter().any(|c| c.name == "_id");
 		let table_name_for_node = table.name.clone();
-		let fallback_pk = if has_id_col {
-			"id".to_string()
-		} else {
-			table.primary_keys.first().cloned().unwrap_or_else(|| "id".to_string())
-		};
+		let pk_column = node_id_column(table);
 		entity_fields.claim("nodeId");
 		entity_obj =
 			entity_obj.field(Field::new("nodeId", TypeRef::named_nn(TypeRef::ID), move |ctx| {
 				let table_name = table_name_for_node.clone();
-				let fallback = fallback_pk.clone();
+				let pk_column = pk_column.clone();
 				FieldFuture::new(async move {
 					let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
-					let pk_val = if has_internal_id {
-						parent.get("_id").cloned().unwrap_or(serde_json::Value::Null)
-					} else {
-						parent.get(&fallback).cloned().unwrap_or(serde_json::Value::Null)
-					};
+					let pk_val = parent.get(&pk_column).cloned().unwrap_or(serde_json::Value::Null);
 					let node_id = encode_node_id(&table_name, &pk_val);
 					Ok(Some(GqlValue::String(node_id)))
 				})
@@ -649,6 +670,10 @@ fn register_table_types(
 				let fk_col = fk.column.clone();
 				let cfg_clone = cfg.clone();
 				let child_is_historical = other_table.is_historical && !cfg.no_historical;
+				// Independent of `is_historical`, which only tracks `_block_range`:
+				// a schema written without SubQuery's history columns has neither,
+				// and ordering a relation query by a missing `_id` fails outright.
+				let child_has_internal_id = other_table.columns.iter().any(|c| c.name == "_id");
 
 				// One-to-one: FK column has a unique constraint → single record field
 				let is_unique = other_table.is_column_unique(&fk.column);
@@ -678,6 +703,7 @@ fn register_table_types(
 									&child_table,
 									&fk_col,
 									child_is_historical,
+									child_has_internal_id,
 								)
 								.await?;
 								Ok(maybe.map(FieldValue::owned_any))

@@ -121,6 +121,10 @@ pub async fn resolve_forward_relation(
 		table: foreign_table.to_string(),
 		columns,
 		is_historical: foreign_is_historical,
+		// `_id` exists independently of `_block_range`: a schema written without
+		// SubQuery's history columns has neither, and ordering by `_id` there
+		// makes PostgreSQL reject the query.
+		has_internal_id: foreign_columns.iter().any(|c| c == "_id"),
 		block_height: inherited_height,
 	};
 
@@ -134,6 +138,7 @@ pub async fn resolve_backward_single(
 	child_table: &str,
 	fk_column: &str,
 	child_is_historical: bool,
+	child_has_internal_id: bool,
 ) -> async_graphql::Result<Option<Value>> {
 	let parent = ctx.parent_value.try_downcast_ref::<Value>()?;
 	let parent_id = match parent.get("id") {
@@ -164,8 +169,9 @@ pub async fn resolve_backward_single(
 	}
 
 	let where_clause = format!("WHERE {}", where_parts.join(" AND "));
+	let order_by = super::relation_order_by(child_has_internal_id);
 	let sql = format!(
-		r#"SELECT * FROM "{schema}"."{child_table}" AS t {where_clause} ORDER BY t._id ASC LIMIT 1"#
+		r#"SELECT * FROM "{schema}"."{child_table}" AS t {where_clause} ORDER BY {order_by} ASC LIMIT 1"#
 	);
 
 	let req_client = ctx

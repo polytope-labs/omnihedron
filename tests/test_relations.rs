@@ -489,3 +489,143 @@ async fn test_relation_filters_on_nested_connection() {
 	.await;
 	assert_eq!(ids(&data["testCollectionBooks"]["nodes"]), ["collection-book-4"]);
 }
+
+// ---------------------------------------------------------------------------
+// Relations on tables without SubQuery's history columns.
+//
+// Omniplex writes the same app schema as SubQuery but keeps neither `_id` nor
+// `_block_range`, and declares its relations as `@foreignKey` smart tags in
+// table comments. A relation query that orders by `_id` is rejected by
+// PostgreSQL against such a table, which resolves the relation field to null
+// and reports "db error" — so these are Rust-only probes of the SQL the two
+// relation resolvers build. The fixture's `test_orders` family carries no
+// history columns; `test_authors`/`test_books` keep both.
+// ---------------------------------------------------------------------------
+
+/// Assert the response carries no GraphQL errors, printing them if it does.
+fn assert_no_errors(label: &str, resp: &Value) {
+	assert!(resp.get("errors").is_none(), "{label}: unexpected errors: {resp:#?}");
+}
+
+/// A forward relation (child → parent) on a table with no `_id` column. This
+/// goes through the batched `RelationLoader`, which ordered every batch by
+/// `t._id`.
+#[tokio::test]
+async fn test_forward_relation_without_history_columns() {
+	if !services_available() {
+		eprintln!("SKIP: Services not available.");
+		return;
+	}
+	let rust = TestClient::new(&rust_url())
+		.query(
+			r#"{
+                testOrderEvents(orderBy: ID_ASC) {
+                    nodes { id status order { id label placedAt } }
+                }
+            }"#,
+		)
+		.await;
+
+	assert_no_errors("forward relation without history columns", &rust);
+	let nodes = rust.pointer("/data/testOrderEvents/nodes").expect("nodes missing");
+	let nodes = nodes.as_array().expect("nodes not an array");
+	assert_eq!(nodes.len(), 4, "expected 4 events: {nodes:#?}");
+
+	// Two parents batched into one dataloader query, each resolved to its own row.
+	assert_eq!(nodes[0]["order"]["id"], "test-order-1");
+	assert_eq!(nodes[0]["order"]["label"], "First order");
+	assert_eq!(nodes[1]["order"]["id"], "test-order-1");
+	assert_eq!(nodes[2]["order"]["id"], "test-order-2");
+	// A multi-word column must survive the selective SELECT.
+	assert_eq!(nodes[2]["order"]["placedAt"], 1700000002);
+	// A null FK stays null rather than erroring.
+	assert!(nodes[3]["order"].is_null(), "orphaned event: {:#?}", nodes[3]);
+
+	println!("forward relation without history columns ✓");
+}
+
+/// A backward one-to-one relation on a table with no `_id` column
+/// (`resolve_backward_single`, reached because the FK column is unique).
+#[tokio::test]
+async fn test_backward_single_relation_without_history_columns() {
+	if !services_available() {
+		eprintln!("SKIP: Services not available.");
+		return;
+	}
+	let client = TestClient::new(&rust_url());
+
+	let rust = client
+		.query(r#"{ testOrder(id: "test-order-1") { id receipt { id headline } } }"#)
+		.await;
+	assert_no_errors("backward single relation without history columns", &rust);
+	let order = rust.pointer("/data/testOrder").expect("testOrder missing");
+	assert_eq!(order["receipt"]["id"], "test-order-receipt-1");
+	assert_eq!(order["receipt"]["headline"], "Receipt for the first order");
+
+	// The forward leg of the same one-to-one pair, which the dataloader serves.
+	let rust = client
+		.query(r#"{ testOrderReceipt(id: "test-order-receipt-2") { id order { id label } } }"#)
+		.await;
+	assert_no_errors("forward leg of the one-to-one relation", &rust);
+	let receipt = rust.pointer("/data/testOrderReceipt").expect("testOrderReceipt missing");
+	assert_eq!(receipt["order"]["id"], "test-order-2");
+
+	println!("backward single relation without history columns ✓");
+}
+
+/// The backward connection on the same tables: its ordering already fell back
+/// to the primary key, so this guards against a regression.
+#[tokio::test]
+async fn test_backward_connection_without_history_columns() {
+	if !services_available() {
+		eprintln!("SKIP: Services not available.");
+		return;
+	}
+	let rust = TestClient::new(&rust_url())
+		.query(
+			r#"{
+                testOrders(orderBy: ID_ASC) {
+                    nodes { id events(orderBy: ID_ASC) { totalCount nodes { id status } } }
+                }
+            }"#,
+		)
+		.await;
+
+	assert_no_errors("backward connection without history columns", &rust);
+	let nodes = rust.pointer("/data/testOrders/nodes").expect("nodes missing");
+	assert_eq!(nodes[0]["events"]["totalCount"], 2);
+	assert_eq!(nodes[0]["events"]["nodes"][0]["id"], "test-order-event-1");
+	assert_eq!(nodes[1]["events"]["totalCount"], 1);
+
+	println!("backward connection without history columns ✓");
+}
+
+/// `nodeId` encodes `_id` on a history table and the entity's own key where
+/// there is none, so `{entity}ByNodeId` and `node()` must look the row up by
+/// the same column rather than assuming `_id`.
+#[tokio::test]
+async fn test_node_id_without_history_columns() {
+	if !services_available() {
+		eprintln!("SKIP: Services not available.");
+		return;
+	}
+	let client = TestClient::new(&rust_url());
+
+	let rust = client.query(r#"{ testOrder(id: "test-order-1") { nodeId } }"#).await;
+	assert_no_errors("nodeId on a table without history columns", &rust);
+	let node_id = rust.pointer("/data/testOrder/nodeId").and_then(|v| v.as_str()).expect("nodeId");
+
+	let rust = client
+		.query(&format!(r#"{{ testOrderByNodeId(nodeId: "{node_id}") {{ id label }} }}"#))
+		.await;
+	assert_no_errors("testOrderByNodeId", &rust);
+	assert_eq!(rust.pointer("/data/testOrderByNodeId/id").unwrap(), "test-order-1");
+
+	let rust = client
+		.query(&format!(r#"{{ node(nodeId: "{node_id}") {{ ... on TestOrder {{ id label }} }} }}"#))
+		.await;
+	assert_no_errors("node() on a table without history columns", &rust);
+	assert_eq!(rust.pointer("/data/node/id").unwrap(), "test-order-1");
+
+	println!("nodeId round-trip without history columns ✓");
+}

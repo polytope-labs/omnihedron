@@ -40,8 +40,12 @@ pub struct RelationKey {
 	pub table: String,
 	/// Columns to fetch (sorted for deterministic hashing). Must always include `"id"`.
 	pub columns: Vec<String>,
-	/// Whether the target table is historical
+	/// Whether the target table is historical (has `_block_range`)
 	pub is_historical: bool,
+	/// Whether the target table has SubQuery's internal `_id` surrogate key.
+	/// Tracked separately from `is_historical`: it decides the `ORDER BY`
+	/// column, and a schema written without history columns has no `_id`.
+	pub has_internal_id: bool,
 	/// Inherited block height (for historical tables)
 	pub block_height: Option<String>,
 }
@@ -76,10 +80,10 @@ impl Loader<RelationKey> for RelationLoader {
 
 			crate::metrics::record_dataloader_batch_size(keys.len());
 
-			// Group keys by (schema, table, columns, is_historical, block_height) since
-			// different tables or column sets need separate queries.
+			// Group keys by (schema, table, columns, is_historical, has_internal_id,
+			// block_height) since different tables or column sets need separate queries.
 			let mut groups: HashMap<
-				(String, String, Vec<String>, bool, Option<String>),
+				(String, String, Vec<String>, bool, bool, Option<String>),
 				Vec<&RelationKey>,
 			> = HashMap::new();
 			for key in &keys {
@@ -88,6 +92,7 @@ impl Loader<RelationKey> for RelationLoader {
 					key.table.clone(),
 					key.columns.clone(),
 					key.is_historical,
+					key.has_internal_id,
 					key.block_height.clone(),
 				);
 				groups.entry(group_key).or_default().push(key);
@@ -96,7 +101,11 @@ impl Loader<RelationKey> for RelationLoader {
 			let client = crate::db::checkout(&pool).await?;
 			let mut results = HashMap::new();
 
-			for ((schema, table, columns, is_historical, block_height), group_keys) in &groups {
+			for (
+				(schema, table, columns, is_historical, has_internal_id, block_height),
+				group_keys,
+			) in &groups
+			{
 				let ids: Vec<&str> = group_keys.iter().map(|k| k.id.as_str()).collect();
 
 				// Build selective column list from the key's requested columns
@@ -116,8 +125,9 @@ impl Loader<RelationKey> for RelationLoader {
 				}
 
 				let where_clause = format!("WHERE {}", where_parts.join(" AND "));
+				let order_by = crate::resolvers::relation_order_by(*has_internal_id);
 				let sql = format!(
-					r#"SELECT {select_cols} FROM "{schema}"."{table}" AS t {where_clause} ORDER BY t._id ASC"#
+					r#"SELECT {select_cols} FROM "{schema}"."{table}" AS t {where_clause} ORDER BY {order_by} ASC"#
 				);
 
 				trace!(sql = %sql, count = ids.len(), "Executing batched relation query");
@@ -140,7 +150,10 @@ impl Loader<RelationKey> for RelationLoader {
 					.collect();
 
 				let sql_start = std::time::Instant::now();
-				let rows = client.query(&sql, &pg_refs).await?;
+				let rows = client
+					.query(&sql, &pg_refs)
+					.await
+					.map_err(crate::resolvers::pg_to_gql_error)?;
 				crate::metrics::record_sql_query("select", sql_start.elapsed().as_secs_f64());
 
 				// Map results back to keys by id

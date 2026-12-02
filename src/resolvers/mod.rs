@@ -30,6 +30,36 @@ pub mod relations;
 pub mod search;
 pub mod single;
 
+/// The column a relation lookup orders by, as a `t.`-qualified SQL fragment.
+///
+/// SubQuery's history tables carry an internal `_id` surrogate key and keep
+/// several versions of each entity, so `_id` is the only total order over them.
+/// A schema written without SubQuery's history columns has no `_id` at all, and
+/// PostgreSQL rejects the whole query when an `ORDER BY` names a column that
+/// does not exist — so those tables order by `id` instead.
+///
+/// This turns on whether the table *has* an `_id` column, not on whether it is
+/// historical: `is_historical` tracks `_block_range`, and a table can have
+/// either column without the other.
+pub fn relation_order_by(has_internal_id: bool) -> &'static str {
+	if has_internal_id { r#"t."_id""# } else { r#"t."id""# }
+}
+
+#[cfg(test)]
+mod tests {
+	use super::relation_order_by;
+
+	#[test]
+	fn orders_history_tables_by_internal_id() {
+		assert_eq!(relation_order_by(true), r#"t."_id""#);
+	}
+
+	#[test]
+	fn orders_tables_without_internal_id_by_id() {
+		assert_eq!(relation_order_by(false), r#"t."id""#);
+	}
+}
+
 /// Extract the actual PostgreSQL error message from a `tokio_postgres::Error`.
 ///
 /// `tokio_postgres::Error`'s `Display` just shows "db error" for server-side
