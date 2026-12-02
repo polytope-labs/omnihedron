@@ -66,7 +66,7 @@ fn type_ref(out: Out, non_null: bool) -> TypeRef {
 	let ty = match out {
 		Out::Int => TypeRef::INT,
 		Out::Float => TypeRef::FLOAT,
-		Out::BigInt | Out::BigFloat => out.type_name(),
+		Out::BigInt | Out::BigFloat | Out::Scalar(_) => out.type_name(),
 	};
 	if non_null { TypeRef::named_nn(ty) } else { TypeRef::named(ty) }
 }
@@ -151,7 +151,11 @@ pub fn register_aggregate_types(at: &AggregateTable, mut builder: SchemaBuilder)
 		for column in columns {
 			let out = spec.result(column.kind);
 			let ty = type_ref(out, spec.non_null);
-			sub = sub.field(value_field(&column.field, Some(out), ty));
+			let mut field = value_field(&column.field, Some(out), ty);
+			if let Some(reason) = &column.deprecation {
+				field = field.deprecation(Some(reason.as_str()));
+			}
+			sub = sub.field(field);
 		}
 		builder = builder.register(sub);
 		object = object.field(object_field(spec.id, &name));
@@ -440,6 +444,29 @@ mod tests {
 		for gone in ["SumAggregates", "DistinctCountAggregates", "HavingSumInput", "count"] {
 			assert!(!sdl.contains(gone), "{gone} must not exist: {sdl}");
 		}
+	}
+
+	/// A column tagged `@deprecated` has deprecated aggregate fields, in every aggregate type
+	/// and nowhere else (`PgColumnDeprecationPlugin`).
+	#[test]
+	fn deprecated_columns_have_deprecated_aggregate_fields() {
+		let mut table = events();
+		table.columns[1].deprecation = Some("use score".to_string());
+		let sdl = sdl(&table, true);
+		let deprecated = "@deprecated(reason: \"use score\")";
+		assert!(
+			body(&sdl, "type TestEventSumAggregates")
+				.contains(&format!("amount: BigFloat! {deprecated}").as_str()),
+			"{sdl}"
+		);
+		assert!(
+			body(&sdl, "type TestEventDistinctCountAggregates")
+				.contains(&format!("amount: BigInt {deprecated}").as_str()),
+			"{sdl}"
+		);
+		// One field in each of the nine aggregate types, and nothing else: not the groupBy
+		// value, not the having field.
+		assert_eq!(sdl.matches("use score").count(), 9, "{sdl}");
 	}
 
 	/// A table with nothing to group by has no `groupedAggregates`, as in TS.

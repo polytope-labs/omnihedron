@@ -31,7 +31,10 @@ use async_graphql::Value as GqlValue;
 use serde_json::Value;
 
 use crate::{
-	introspection::model::{ColumnInfo, TableInfo, is_internal_column},
+	introspection::{
+		model::{ColumnInfo, TableInfo, is_internal_column},
+		types::pg_type_to_graphql,
+	},
 	schema::inflector::{column_enum_name, column_field_name},
 };
 
@@ -47,11 +50,29 @@ pub enum PgKind {
 	Float8,
 	Numeric,
 	Oid,
+	Money,
+	/// `regclass`, `regtype`, …: the GraphQL scalar the column itself has.
+	Reg(&'static str),
 	Date,
 	Timestamp,
 	Timestamptz,
 	Other,
 }
+
+/// The object-identifier types besides `oid`, all of `pg_type.typcategory = 'N'`.
+const REG_TYPES: [&str; 11] = [
+	"regproc",
+	"regprocedure",
+	"regoper",
+	"regoperator",
+	"regclass",
+	"regtype",
+	"regconfig",
+	"regdictionary",
+	"regnamespace",
+	"regrole",
+	"regcollation",
+];
 
 impl PgKind {
 	pub fn of(column: &ColumnInfo) -> Self {
@@ -63,6 +84,8 @@ impl PgKind {
 			"float8" => Self::Float8,
 			"numeric" => Self::Numeric,
 			"oid" => Self::Oid,
+			"money" => Self::Money,
+			reg if REG_TYPES.contains(&reg) => Self::Reg(pg_type_to_graphql("", reg).0),
 			"date" => Self::Date,
 			"timestamp" => Self::Timestamp,
 			"timestamptz" => Self::Timestamptz,
@@ -70,9 +93,7 @@ impl PgKind {
 		}
 	}
 
-	/// `pg_type.typcategory = 'N'` — what the TS service calls `isNumberLike`. `money` is
-	/// category N too, but SubQuery cannot create such a column, and TS fails on it anyway
-	/// (`min(money)::text` is not a number).
+	/// `pg_type.typcategory = 'N'` — what the TS service calls `isNumberLike`.
 	fn is_number_like(self) -> bool {
 		matches!(
 			self,
@@ -80,7 +101,8 @@ impl PgKind {
 				Self::Int4 | Self::Int8 |
 				Self::Float4 | Self::Float8 |
 				Self::Numeric |
-				Self::Oid
+				Self::Oid | Self::Money |
+				Self::Reg(_)
 		)
 	}
 
@@ -96,6 +118,8 @@ pub enum Out {
 	BigInt,
 	Float,
 	BigFloat,
+	/// Another scalar, printed as the text PostgreSQL rendered (`RegClass`).
+	Scalar(&'static str),
 }
 
 impl Out {
@@ -105,6 +129,7 @@ impl Out {
 			Self::BigInt => "BigInt",
 			Self::Float => "Float",
 			Self::BigFloat => "BigFloat",
+			Self::Scalar(name) => name,
 		}
 	}
 }
@@ -184,9 +209,11 @@ pub const SPECS: [AggregateSpec; 9] = [
 		text: true,
 		non_null: true,
 		numeric_only: true,
-		// `sum` widens: smallint and integer to bigint, bigint to numeric.
+		// `sum` widens: smallint and integer to bigint, bigint to numeric. A float and `money`
+		// keep their type; everything else falls back to numeric.
 		result: |kind| match kind {
 			PgKind::Int2 | PgKind::Int4 => Out::BigInt,
+			PgKind::Money => Out::Float,
 			kind if kind.is_float() => Out::Float,
 			_ => Out::BigFloat,
 		},
@@ -262,6 +289,8 @@ fn own_type(kind: PgKind) -> Out {
 	match kind {
 		PgKind::Int2 | PgKind::Int4 => Out::Int,
 		PgKind::Int8 => Out::BigInt,
+		PgKind::Money => Out::Float,
+		PgKind::Reg(name) => Out::Scalar(name),
 		kind if kind.is_float() => Out::Float,
 		_ => Out::BigFloat,
 	}
@@ -313,6 +342,9 @@ pub struct AggColumn {
 	/// The GraphQL field name.
 	pub field: String,
 	pub kind: PgKind,
+	/// The reason of the column's `@deprecated` tag: its aggregate fields are deprecated too
+	/// (`PgColumnDeprecationPlugin` looks at every field of an attribute).
+	pub deprecation: Option<String>,
 }
 
 /// One value of the `{Plural}GroupBy` enum.
@@ -356,6 +388,7 @@ impl AggregateTable {
 				name: c.name.clone(),
 				field: column_field_name(&c.name),
 				kind: PgKind::of(c),
+				deprecation: c.deprecation.clone(),
 			})
 			.filter(|c| fields.insert(c.field.clone()))
 			.collect();
@@ -510,9 +543,9 @@ impl HavingKind {
 			PgKind::Int2 | PgKind::Int4 => Some(Self::Int),
 			PgKind::Int8 => Some(Self::Bigint),
 			PgKind::Float4 | PgKind::Float8 => Some(Self::Float),
-			PgKind::Numeric => Some(Self::Bigfloat),
+			PgKind::Numeric | PgKind::Money => Some(Self::Bigfloat),
 			PgKind::Date | PgKind::Timestamp | PgKind::Timestamptz => Some(Self::Datetime),
-			PgKind::Oid | PgKind::Other => None,
+			PgKind::Oid | PgKind::Reg(_) | PgKind::Other => None,
 		}
 	}
 
@@ -698,6 +731,31 @@ mod tests {
 		for (id, kind, out) in table {
 			assert_eq!(spec(id).result(kind), out, "{id} of {kind:?}");
 		}
+	}
+
+	#[test]
+	fn money_and_object_identifiers_are_numbers_too() {
+		use Out::*;
+		let reg = PgKind::of(&column("c", "regclass"));
+		assert_eq!(reg, PgKind::Reg("RegClass"));
+		assert_eq!(PgKind::of(&column("c", "money")), PgKind::Money);
+		for (id, kind, out) in [
+			// `sum(money)` is money, a Float; any other `sum` of an object identifier is numeric.
+			("sum", PgKind::Money, Float),
+			("sum", reg, BigFloat),
+			// `min` / `max` keep the column's own type, whatever that scalar is.
+			("min", PgKind::Money, Float),
+			("max", reg, Scalar("RegClass")),
+			("average", PgKind::Money, BigFloat),
+			("stddevSample", reg, BigFloat),
+		] {
+			assert_eq!(spec(id).result(kind), out, "{id} of {kind:?}");
+			assert!(spec(id).applies_to(kind), "{id} of {kind:?}");
+		}
+		// A type PostGraphile has no scalar for is printed as text.
+		assert_eq!(PgKind::of(&column("c", "regcollation")), PgKind::Reg("String"));
+		assert!(matches!(HavingKind::of(PgKind::Money), Some(HavingKind::Bigfloat)));
+		assert!(HavingKind::of(reg).is_none());
 	}
 
 	#[test]
