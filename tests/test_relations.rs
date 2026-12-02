@@ -629,3 +629,163 @@ async fn test_node_id_without_history_columns() {
 
 	println!("nodeId round-trip without history columns ✓");
 }
+
+// ---------------------------------------------------------------------------
+// One-to-one detection from a bare `CREATE UNIQUE INDEX`.
+//
+// A unique index is not a constraint, so it is absent from
+// information_schema.table_constraints. `@subql/x-graphile-build-pg` reads
+// `pg_index` and marks the column unique anyway, so its backward relation is a
+// single record; omnihedron used to see only constraints and exposed a
+// connection. The fixture's `test_order_dispatches` carries that case, and
+// `test_order_legs` carries the partial unique index that must NOT count —
+// the fork drops partial indexes before deciding.
+//
+// The two services do not agree on the field's *name*: pg-simplify-inflector
+// honours `@foreignSingleFieldName` / `@foreignFieldName` and ignores
+// `@singleForeignFieldName`, which omnihedron does honour, so the TypeScript
+// service falls back to inflection (`testOrderDispatchByOrderId`). These tests
+// therefore locate the field by the type it returns on each service and alias
+// it to a common key before comparing the rows.
+// ---------------------------------------------------------------------------
+
+/// The one field on `type_name` whose (unwrapped) type is one of `candidates`,
+/// as `(field_name, type_name)`. Panics unless exactly one field matches.
+async fn relation_field_by_type(
+	client: &TestClient,
+	type_name: &str,
+	candidates: &[&str],
+) -> (String, String) {
+	let resp = client
+		.query(&format!(
+			r#"{{ __type(name: "{type_name}") {{
+                fields {{ name type {{ kind name ofType {{ kind name }} }} }}
+            }} }}"#
+		))
+		.await;
+	let fields = resp
+		.pointer("/data/__type/fields")
+		.and_then(|f| f.as_array())
+		.unwrap_or_else(|| panic!("no fields on {type_name}: {resp:#?}"))
+		.clone();
+
+	let matched: Vec<(String, String)> = fields
+		.iter()
+		.filter_map(|f| {
+			let name = f["name"].as_str()?.to_string();
+			// Unwrap NON_NULL: a connection field is non-null, a single record is not.
+			let returned = f["type"]["name"]
+				.as_str()
+				.or_else(|| f["type"]["ofType"]["name"].as_str())?
+				.to_string();
+			candidates.contains(&returned.as_str()).then_some((name, returned))
+		})
+		.collect();
+
+	assert_eq!(
+		matched.len(),
+		1,
+		"{type_name} should expose exactly one of {candidates:?}, found {matched:?}"
+	);
+	matched.into_iter().next().unwrap()
+}
+
+/// A FK column made unique by a bare `CREATE UNIQUE INDEX` is a one-to-one
+/// relation on both services: a single record, not a connection.
+#[tokio::test]
+async fn test_unique_index_makes_backward_relation_single() {
+	if !services_available() {
+		eprintln!("SKIP: Services not available.");
+		return;
+	}
+	let rust_client = TestClient::new(&rust_url());
+	let ts_client = TestClient::new(&ts_url());
+
+	// Either the single record or the connection, whichever the service built.
+	let candidates = ["TestOrderDispatch", "TestOrderDispatchesConnection"];
+
+	let (rust_field, rust_type) =
+		relation_field_by_type(&rust_client, "TestOrder", &candidates).await;
+	assert_eq!(
+		rust_type, "TestOrderDispatch",
+		"a unique index on the FK column must give a single record, not a connection \
+		 (field `{rust_field}`)"
+	);
+	// omnihedron honours `@singleForeignFieldName`, which only the single-record
+	// path consults — so the fix is what makes the tag take effect at all.
+	assert_eq!(rust_field, "dispatch");
+
+	let (ts_field, ts_type) = relation_field_by_type(&ts_client, "TestOrder", &candidates).await;
+	assert_eq!(
+		ts_type, rust_type,
+		"TestOrder exposes `{ts_field}: {ts_type}` on the TypeScript service but \
+		 `{rust_field}: {rust_type}` on omnihedron"
+	);
+
+	// The rows themselves must match, so alias each service's field to one key.
+	let query = |field: &str| {
+		format!(
+			r#"{{ testOrders(orderBy: ID_ASC) {{
+                nodes {{ id dispatch: {field} {{ id carrier order {{ id label }} }} }}
+            }} }}"#
+		)
+	};
+	let rust = rust_client.query(&query(&rust_field)).await;
+	let ts = ts_client.query(&query(&ts_field)).await;
+
+	assert!(rust.get("errors").is_none(), "unexpected errors: {rust:#?}");
+	let nodes = rust.pointer("/data/testOrders/nodes").expect("nodes missing");
+	assert_eq!(nodes[0]["dispatch"]["id"], "test-order-dispatch-1");
+	assert_eq!(nodes[0]["dispatch"]["carrier"], "Carrier One");
+	assert_eq!(nodes[0]["dispatch"]["order"]["id"], "test-order-1");
+	assert_eq!(nodes[1]["dispatch"]["id"], "test-order-dispatch-2");
+
+	compare_responses("unique-index one-to-one relation", &ts, &rust);
+	println!("unique index → single-record backward relation ✓");
+}
+
+/// A partial unique index promises uniqueness only inside its predicate, and the
+/// fork drops partial indexes before marking columns unique, so the relation
+/// stays a connection on both services.
+#[tokio::test]
+async fn test_partial_unique_index_stays_a_connection() {
+	if !services_available() {
+		eprintln!("SKIP: Services not available.");
+		return;
+	}
+	let rust_client = TestClient::new(&rust_url());
+	let ts_client = TestClient::new(&ts_url());
+
+	let candidates = ["TestOrderLeg", "TestOrderLegsConnection"];
+
+	let (rust_field, rust_type) =
+		relation_field_by_type(&rust_client, "TestOrder", &candidates).await;
+	assert_eq!(
+		rust_type, "TestOrderLegsConnection",
+		"a partial unique index must not collapse the relation to a single record \
+		 (field `{rust_field}`)"
+	);
+	let (ts_field, ts_type) = relation_field_by_type(&ts_client, "TestOrder", &candidates).await;
+	assert_eq!((&ts_field, &ts_type), (&rust_field, &rust_type));
+
+	let query = format!(
+		r#"{{ testOrders(orderBy: ID_ASC) {{
+            nodes {{
+                id
+                {rust_field}(orderBy: ID_ASC) {{ totalCount nodes {{ id hop retired }} }}
+            }}
+        }} }}"#
+	);
+	let rust = rust_client.query(&query).await;
+	let ts = ts_client.query(&query).await;
+
+	assert!(rust.get("errors").is_none(), "unexpected errors: {rust:#?}");
+	let nodes = rust.pointer("/data/testOrders/nodes").expect("nodes missing");
+	// Both legs of order 1 come back — the predicate excludes the retired one from
+	// the index, so it constrains nothing here.
+	assert_eq!(nodes[0][&rust_field]["totalCount"], 2);
+	assert_eq!(nodes[1][&rust_field]["totalCount"], 1);
+
+	compare_responses("partial unique index stays a connection", &ts, &rust);
+	println!("partial unique index → connection ✓");
+}

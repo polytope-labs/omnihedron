@@ -4853,3 +4853,45 @@ INSERT INTO app.test_order_events (id, status, order_id) VALUES
 INSERT INTO app.test_order_receipts (id, headline, order_id) VALUES
     ('test-order-receipt-1', 'Receipt for the first order', 'test-order-1'),
     ('test-order-receipt-2', 'Receipt for the second order', 'test-order-2');
+
+-- A second one-to-one child of test_orders, but its FK column is made unique by a
+-- bare `CREATE UNIQUE INDEX` rather than by a UNIQUE constraint. A unique index is
+-- not a constraint, so it is absent from information_schema.table_constraints;
+-- PostGraphile reads pg_index and still treats the relation as one-to-one, so both
+-- services must expose `TestOrder.dispatch` as a single record, not a connection.
+-- This is how omniplex's `app.relayer_activities` declares its uniqueness.
+CREATE TABLE app.test_order_dispatches (
+    id text NOT NULL,
+    carrier text NOT NULL,
+    order_id text NOT NULL
+);
+
+ALTER TABLE app.test_order_dispatches ADD CONSTRAINT test_order_dispatches_pkey PRIMARY KEY (id);
+CREATE UNIQUE INDEX test_order_dispatches_order_id_uindex
+    ON app.test_order_dispatches USING btree (order_id);
+COMMENT ON TABLE app.test_order_dispatches IS '@foreignKey (order_id) REFERENCES test_orders (id)|@singleForeignFieldName dispatch';
+
+-- A partial unique index must NOT make a relation one-to-one: PostGraphile drops
+-- partial indexes from introspection, and the uniqueness holds only inside the
+-- predicate's subset. `TestOrder.legsByOrderId` therefore stays a connection.
+CREATE TABLE app.test_order_legs (
+    id text NOT NULL,
+    hop integer NOT NULL,
+    order_id text NOT NULL,
+    retired boolean NOT NULL DEFAULT false
+);
+
+ALTER TABLE app.test_order_legs ADD CONSTRAINT test_order_legs_pkey PRIMARY KEY (id);
+CREATE UNIQUE INDEX test_order_legs_order_id_live_uindex
+    ON app.test_order_legs USING btree (order_id) WHERE NOT retired;
+COMMENT ON TABLE app.test_order_legs IS '@foreignKey (order_id) REFERENCES test_orders (id)';
+
+INSERT INTO app.test_order_dispatches (id, carrier, order_id) VALUES
+    ('test-order-dispatch-1', 'Carrier One', 'test-order-1'),
+    ('test-order-dispatch-2', 'Carrier Two', 'test-order-2');
+
+-- Two legs on order 1: one live, one retired, which the partial index allows.
+INSERT INTO app.test_order_legs (id, hop, order_id, retired) VALUES
+    ('test-order-leg-1', 1, 'test-order-1', false),
+    ('test-order-leg-2', 2, 'test-order-1', true),
+    ('test-order-leg-3', 1, 'test-order-2', false);

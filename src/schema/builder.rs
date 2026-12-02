@@ -675,7 +675,8 @@ fn register_table_types(
 				// and ordering a relation query by a missing `_id` fails outright.
 				let child_has_internal_id = other_table.columns.iter().any(|c| c.name == "_id");
 
-				// One-to-one: FK column has a unique constraint → single record field
+				// One-to-one: FK column has a unique constraint or unique index → single
+				// record field
 				let is_unique = other_table.is_column_unique(&fk.column);
 
 				if is_unique {

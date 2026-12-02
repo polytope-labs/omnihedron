@@ -56,8 +56,12 @@ impl TableInfo {
 		})
 	}
 
-	/// Returns `true` if the given column is covered by a single-column unique constraint,
+	/// Returns `true` if the given column is covered by a single-column unique key,
 	/// indicating a one-to-one relationship when used as a foreign key.
+	///
+	/// `unique_constraints` holds both `UNIQUE` constraints and bare
+	/// `CREATE UNIQUE INDEX` indexes — see `fetch_unique_constraints`, which
+	/// explains why a unique index counts here and which indexes do not.
 	pub fn is_column_unique(&self, col: &str) -> bool {
 		self.unique_constraints.iter().any(|uc| uc.len() == 1 && uc[0] == col)
 	}

@@ -91,7 +91,7 @@ Docker Hub: `polytopelabs/omnihedron`
 - `--indexer` metadata HTTP fallback (fetches /meta + /health)
 - `DB_HOST_READ` read replica support
 - `--query-explain` SQL EXPLAIN logging
-- Backward relation one-to-one detection (unique FK → single record)
+- Backward relation one-to-one detection (unique FK → single record). A FK column counts as unique when a `UNIQUE` constraint **or** a bare `CREATE UNIQUE INDEX` covers it alone — `fetch_unique_constraints` reads both `information_schema.table_constraints` and `pg_index`, mirroring `@subql/x-graphile-build-pg`'s `PgIntrospectionPlugin` (which sets a column's `isUnique` from any live, non-exclusion, non-partial, single-column unique index). Partial and expression unique indexes do **not** count, matching the fork, which drops them before marking columns unique.
 - Schemas without SubQuery's history columns — `_id` and `_block_range` are independent, and
   every query that names either one first checks that the table has it. `is_historical` tracks
   only `_block_range`, so it must not stand in for the presence of `_id`: relation queries pick
@@ -371,6 +371,7 @@ These are intentional or accepted differences from the TypeScript `@subql/query`
 |---|---|---|
 | `aggregates { count }` | `count` does **not** exist on `{Entity}Aggregates` — PostGraphile's pg-aggregates plugin omits it | `count: BigInt!` **is** present on `{Entity}Aggregates`. Use `aggregates { count }` to get a filtered row count alongside other aggregate fields. |
 | Counting entities | Use `connection { totalCount }` | Same — `{ assetTeleporteds { totalCount } }` works on both and hits the count-only fast-path (no rows fetched). |
+| `@singleForeignFieldName` | Ignored. pg-simplify-inflector's `singleRelationByKeysBackwards` reads `@foreignSingleFieldName` and `@foreignFieldName` only, so a one-to-one backward field falls back to inflection (`testOrderDispatchByOrderId`, `authoredTestAuthorProfile`). | Honoured — the tag names the single-record field (`dispatch`, `profile`). The *shape* of the field (single record vs connection) matches; only its name differs. Tests that compare the two services alias the field to a common key. |
 
 **Consequence for tests:** `test_aggregates` uses `distinctCount { id }` instead of `count` so the query is valid on both services. If you add a Rust-only aggregates test, `aggregates { count }` is safe to use.
 
