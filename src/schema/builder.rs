@@ -971,7 +971,6 @@ mod tests {
 			primary_keys: vec!["id".to_string()],
 			foreign_keys,
 			unique_constraints: vec![],
-			unique_columns: vec![],
 			is_historical: false,
 		}
 	}

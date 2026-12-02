@@ -26,13 +26,16 @@
 
 use std::sync::Arc;
 
-use async_graphql::{Error, Value as GqlValue, dynamic::*};
+use async_graphql::{Value as GqlValue, dynamic::*};
 use serde_json::Value;
 
 use crate::{
 	resolvers,
 	schema::inflector::{table_to_type_name, to_pascal_case},
-	sql::aggregates::{AggregateSpec, AggregateTable, HAVING_OPERATORS, HavingKind, Out},
+	sql::{
+		aggregates::{AggregateSpec, AggregateTable, HAVING_OPERATORS, HavingKind, Out},
+		values::{serialize_float, serialize_int},
+	},
 };
 
 /// `{Entity}Aggregates`.
@@ -76,20 +79,20 @@ fn to_gql(value: &Value) -> Option<GqlValue> {
 	}
 }
 
-/// A field that reads `key` from the parent object the resolver built.
-///
-/// A `Float` that PostgreSQL printed as `NaN` or `Infinity` is still text when it gets here
-/// (see [`AggregateSpec::decode`]); JSON cannot hold it, and TS fails such a field too.
+/// A field that reads `key` from the parent object the resolver built. An `Int` and a `Float`
+/// are serialized as `GraphQLInt` / `GraphQLFloat` do (the resolver keeps PostgreSQL's text),
+/// so `NaN` and `Infinity` fail the field, as they do in TS.
 fn value_field(name: &str, out: Option<Out>, ty: TypeRef) -> Field {
 	let key = name.to_string();
 	Field::new(name, ty, move |ctx| {
 		let key = key.clone();
 		FieldFuture::new(async move {
 			let parent = ctx.parent_value.try_downcast_ref::<Value>()?;
-			match parent.get(&key) {
-				Some(Value::String(text)) if out == Some(Out::Float) =>
-					Err(Error::new(format!("Float cannot represent non numeric value: \"{text}\""))),
-				value => Ok(value.and_then(to_gql)),
+			match (out, parent.get(&key)) {
+				(_, None | Some(Value::Null)) => Ok(None),
+				(Some(Out::Int), Some(value)) => serialize_int(value).map(Some),
+				(Some(Out::Float), Some(value)) => serialize_float(value).map(Some),
+				(_, Some(value)) => Ok(to_gql(value)),
 			}
 		})
 	})
@@ -253,14 +256,12 @@ mod tests {
 		sql::aggregates::Specs,
 	};
 
-	fn column(name: &str, udt: &str) -> ColumnInfo {
+	fn column(name: &str, udt: &str, unique: bool) -> ColumnInfo {
 		ColumnInfo {
 			name: name.to_string(),
-			pg_type: String::new(),
 			udt_name: udt.to_string(),
-			is_nullable: true,
-			ordinal_position: 0,
-			enum_display_name: None,
+			is_unique: unique,
+			..Default::default()
 		}
 	}
 
@@ -269,19 +270,17 @@ mod tests {
 		TableInfo {
 			name: "test_events".to_string(),
 			columns: vec![
-				column("id", "text"),
-				column("amount", "numeric"),
-				column("score", "int4"),
-				column("created_at", "timestamp"),
-				column("kind", "text"),
-				column("_id", "uuid"),
-				column("_block_range", "int8range"),
+				column("id", "text", false),
+				column("amount", "numeric", false),
+				column("score", "int4", false),
+				column("created_at", "timestamp", false),
+				column("kind", "text", false),
+				column("_id", "uuid", true),
+				column("_block_range", "int8range", false),
 			],
 			primary_keys: vec!["_id".to_string()],
-			foreign_keys: vec![],
-			unique_constraints: vec![],
-			unique_columns: vec!["_id".to_string()],
 			is_historical: true,
+			..Default::default()
 		}
 	}
 
@@ -447,8 +446,7 @@ mod tests {
 	#[test]
 	fn nothing_to_group_by_means_no_grouped_aggregates() {
 		let mut table = events();
-		table.columns = vec![column("id", "text"), column("_id", "uuid")];
-		table.unique_columns = vec!["id".to_string(), "_id".to_string()];
+		table.columns = vec![column("id", "text", true), column("_id", "uuid", true)];
 		let sdl = sdl(&table, true);
 		assert_eq!(names(&body(&sdl, "type EventsConnection")), ["aggregates"]);
 		assert!(!sdl.contains("GroupBy"), "{sdl}");

@@ -28,7 +28,7 @@
 use std::collections::HashSet;
 
 use async_graphql::Value as GqlValue;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
 	introspection::model::{ColumnInfo, TableInfo, is_internal_column},
@@ -161,22 +161,17 @@ impl AggregateSpec {
 		}
 	}
 
-	/// Turn the text PostgreSQL rendered for [`Self::select_text`] into the JSON value of the
-	/// GraphQL field, as the TS service serializes it.
+	/// The value of the GraphQL field for the text PostgreSQL rendered for
+	/// [`Self::select_text`]. An `Int` or `Float` stays text: the field serializes it with
+	/// `GraphQLInt` / `GraphQLFloat` ([`crate::sql::values::serialize_int`] and
+	/// [`crate::sql::values::serialize_float`]), as TS does, so `NaN` fails the field there.
 	pub fn decode(&self, kind: PgKind, text: Option<&str>) -> Value {
 		let Some(text) = text else { return Value::Null };
 		match self.result(kind) {
-			Out::BigInt => Value::String(text.to_string()),
 			// A `BigFloat` that was not cast to text came out of PostgreSQL as a JSON number,
 			// which JavaScript read as a double and printed again.
-			Out::BigFloat if self.text => Value::String(text.to_string()),
-			Out::BigFloat => Value::String(js_number_string(text)),
-			Out::Int => text.parse::<i64>().map(Value::from).unwrap_or_else(|_| text.into()),
-			// `NaN` and `Infinity` are not JSON numbers; they stay text, and the field fails.
-			Out::Float => match text.parse::<f64>() {
-				Ok(f) if f.is_finite() => json_number(f),
-				_ => text.into(),
-			},
+			Out::BigFloat if !self.text => Value::String(js_number_string(text)),
+			_ => Value::String(text.to_string()),
 		}
 	}
 }
@@ -370,9 +365,12 @@ impl AggregateTable {
 		let mut values = HashSet::new();
 		let mut group_by = Vec::new();
 		for column in &table.columns {
-			let unique = table.is_unique_column(&column.name);
 			let value = column_enum_name(&column.name);
-			if is_internal_column(&column.name) || unique || !values.insert(value.clone()) {
+			if is_internal_column(&column.name) ||
+				column.omitted ||
+				column.is_unique ||
+				!values.insert(value.clone())
+			{
 				continue;
 			}
 			group_by.push(GroupBy {
@@ -547,15 +545,6 @@ pub fn quote(identifier: &str) -> String {
 	format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
-/// A JSON number the way JavaScript prints a double: whole values without a fraction.
-pub fn json_number(f: f64) -> Value {
-	if f.is_finite() && f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 {
-		json!(f as i64)
-	} else {
-		serde_json::Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null)
-	}
-}
-
 /// `String(Number(text))` in JavaScript: how the TS service shows a PostgreSQL `numeric` it
 /// received as a JSON number. Text that is not a number is returned unchanged.
 pub fn js_number_string(text: &str) -> String {
@@ -599,29 +588,26 @@ pub fn js_number_string(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+	use serde_json::json;
+
 	use super::*;
 	use crate::introspection::model::ColumnInfo;
 
 	fn column(name: &str, udt: &str) -> ColumnInfo {
-		ColumnInfo {
-			name: name.to_string(),
-			pg_type: String::new(),
-			udt_name: udt.to_string(),
-			is_nullable: true,
-			ordinal_position: 0,
-			enum_display_name: None,
-		}
+		ColumnInfo { name: name.to_string(), udt_name: udt.to_string(), ..Default::default() }
 	}
 
+	/// `unique` names the columns a single-column unique index covers.
 	fn table(columns: Vec<ColumnInfo>, primary_keys: &[&str], unique: &[&str]) -> TableInfo {
+		let columns = columns
+			.into_iter()
+			.map(|c| ColumnInfo { is_unique: unique.contains(&c.name.as_str()), ..c })
+			.collect();
 		TableInfo {
 			name: "events".to_string(),
 			columns,
 			primary_keys: primary_keys.iter().map(|c| c.to_string()).collect(),
-			foreign_keys: vec![],
-			unique_constraints: vec![],
-			unique_columns: unique.iter().map(|c| c.to_string()).collect(),
-			is_historical: false,
+			..Default::default()
 		}
 	}
 
@@ -722,20 +708,17 @@ mod tests {
 	}
 
 	#[test]
-	fn decode_follows_the_graphql_type() {
+	fn decode_keeps_what_postgres_printed() {
 		// `sum` of an empty set is coalesced to 0 in SQL; NULL stays NULL for the others.
 		assert_eq!(spec("sum").decode(PgKind::Int4, Some("0")), json!("0"));
 		assert_eq!(spec("min").decode(PgKind::Int4, None), Value::Null);
-		assert_eq!(spec("min").decode(PgKind::Int2, Some("32767")), json!(32767));
+		// Int and Float are serialized by their field; the text is what that field reads.
+		assert_eq!(spec("min").decode(PgKind::Int2, Some("32767")), json!("32767"));
+		assert_eq!(spec("max").decode(PgKind::Float4, Some("3.14")), json!("3.14"));
+		assert_eq!(spec("sum").decode(PgKind::Float8, Some("NaN")), json!("NaN"));
 		assert_eq!(
 			spec("min").decode(PgKind::Int8, Some("9223372036854775807")),
 			json!("9223372036854775807")
-		);
-		assert_eq!(spec("max").decode(PgKind::Float4, Some("3.14")), json!(3.14));
-		assert_eq!(spec("sum").decode(PgKind::Float8, Some("0")), json!(0));
-		assert_eq!(
-			spec("average").decode(PgKind::Float4, Some("3.140000104904175")),
-			json!(3.140000104904175)
 		);
 		// `average` keeps every digit PostgreSQL printed; it is text in TS.
 		assert_eq!(
@@ -743,9 +726,6 @@ mod tests {
 			json!("2156418.750000000000")
 		);
 		assert_eq!(spec("distinctCount").decode(PgKind::Other, Some("20")), json!("20"));
-		// JSON cannot hold NaN or an infinity; the text is kept and the field fails, as in TS.
-		assert_eq!(spec("sum").decode(PgKind::Float8, Some("NaN")), json!("NaN"));
-		assert_eq!(spec("min").decode(PgKind::Float8, Some("-Infinity")), json!("-Infinity"));
 	}
 
 	#[test]
@@ -760,9 +740,8 @@ mod tests {
 			spec("varianceSample").decode(PgKind::Numeric, Some("890107021784087257125233955327")),
 			json!("8.901070217840873e+29")
 		);
-		// Floating point columns stay JSON numbers.
-		assert_eq!(var.decode(PgKind::Float8, Some("0")), json!(0));
-		assert_eq!(var.decode(PgKind::Float8, Some("1.5")), json!(1.5));
+		// A floating point column keeps its text: the Float field prints it.
+		assert_eq!(var.decode(PgKind::Float8, Some("1.5")), json!("1.5"));
 	}
 
 	#[test]
@@ -785,13 +764,6 @@ mod tests {
 		] {
 			assert_eq!(js_number_string(input), expected, "{input}");
 		}
-	}
-
-	#[test]
-	fn whole_floats_have_no_fraction() {
-		assert_eq!(json_number(5.0).to_string(), "5");
-		assert_eq!(json_number(-0.0).to_string(), "0");
-		assert_eq!(json_number(2.718281828459045).to_string(), "2.718281828459045");
 	}
 
 	#[test]
