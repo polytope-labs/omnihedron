@@ -123,8 +123,11 @@ pub fn check_fragments(doc: &ExecutableDocument) -> Result<(), Vec<ServerError>>
 		})
 		.collect();
 
-	let cycles = find_cycles(&names, &spreads);
+	let mut cycles = find_cycles(&names, &spreads);
 	if !cycles.is_empty() {
+		// A document with a cycle fails the other rules too, and a fragment that only a cycle
+		// refers to is one of the things they find.
+		cycles.extend(unused_fragments(doc, &names, &spreads));
 		return Err(cycles);
 	}
 
@@ -220,6 +223,40 @@ fn collect_spreads<'a>(set: &'a SelectionSet, out: &mut Vec<(&'a Name, Pos)>) {
 			Selection::FragmentSpread(s) => out.push((&s.node.fragment_name.node, item.pos)),
 		}
 	}
+}
+
+/// Port of graphql-js `NoUnusedFragmentsRule`: fragments no operation reaches, in the order they
+/// are defined.
+fn unused_fragments(
+	doc: &ExecutableDocument,
+	names: &[(&Name, &Positioned<FragmentDefinition>)],
+	spreads: &HashMap<&Name, Vec<(&Name, Pos)>>,
+) -> Vec<ServerError> {
+	let mut reached: HashSet<&Name> = HashSet::new();
+	let mut pending: Vec<&Name> = Vec::new();
+	for (_, op) in doc.operations.iter() {
+		let mut found = Vec::new();
+		collect_spreads(&op.node.selection_set.node, &mut found);
+		pending.extend(found.into_iter().map(|(name, _)| name));
+	}
+	while let Some(name) = pending.pop() {
+		if let Some((name, children)) = spreads.get_key_value(name) &&
+			reached.insert(name)
+		{
+			pending.extend(children.iter().map(|(child, _)| *child));
+		}
+	}
+	names
+		.iter()
+		.filter(|(name, _)| !reached.contains(*name))
+		.map(|(name, def)| {
+			coded(
+				format!("Fragment \"{name}\" is never used."),
+				Some(def.pos),
+				"GRAPHQL_VALIDATION_FAILED",
+			)
+		})
+		.collect()
 }
 
 /// Port of graphql-js `NoFragmentCyclesRule`, with an explicit stack.
@@ -328,6 +365,22 @@ mod tests {
 		let errors =
 			fragments("{ ...A } fragment A on T { ...B } fragment B on T { ...A }").unwrap_err();
 		assert_eq!(errors, ["Cannot spread fragment \"A\" within itself via \"B\"."]);
+	}
+
+	#[test]
+	fn a_cycle_reports_the_fragments_nothing_reaches_too() {
+		let q = "{ ...C } fragment A on T { ...B } fragment B on T { ...A } fragment C on T { id }";
+		assert_eq!(
+			fragments(q).unwrap_err(),
+			[
+				"Cannot spread fragment \"A\" within itself via \"B\".",
+				"Fragment \"A\" is never used.",
+				"Fragment \"B\" is never used."
+			]
+		);
+		// A cycle the operation reaches leaves nothing unused.
+		let q = "{ ...A } fragment A on T { ...B } fragment B on T { ...A }";
+		assert_eq!(fragments(q).unwrap_err().len(), 1);
 	}
 
 	#[test]
