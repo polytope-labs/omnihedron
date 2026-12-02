@@ -472,7 +472,7 @@ mod tests {
 			udt_name: udt_name.to_string(),
 			is_nullable: true,
 			ordinal_position: 1,
-			enum_display_name: None,
+			..Default::default()
 		}
 	}
 

@@ -1,0 +1,1427 @@
+child	column	parent	tags	forward	backward_single	backward_many
+authors	Id	data		datumById	authorById	authorsById
+authors	account_id	accounts		account	author	authors
+authors	account_id	categories		account	authorByAccountId	authorsByAccountId
+authors	account_id	owners		account	authorByAccountId	authorsByAccountId
+authors	account_id	people		account	authorByAccountId	authorsByAccountId
+authors	account_id	test_authors		account	authorByAccountId	authorsByAccountId
+authors	account_id	users		account	authorByAccountId	authorsByAccountId
+authors	author_id	accounts		author	authoredAuthor	authoredAuthors
+authors	author_id	categories		author	authoredAuthor	authoredAuthors
+authors	author_id	owners		author	authoredAuthor	authoredAuthors
+authors	author_id	people		author	authoredAuthor	authoredAuthors
+authors	author_id	test_authors		author	authoredAuthor	authoredAuthors
+authors	author_id	users		author	authoredAuthor	authoredAuthors
+authors	author_id_	accounts		accountByAuthorId_	authorByAuthorId_	authorsByAuthorId_
+authors	author_id_	data	{"fieldName":"mine"}	mine	mine	authorsByAuthorId_
+authors	author_id_	test_authors		testAuthorByAuthorId_	authorByAuthorId_	authorsByAuthorId_
+authors	author_uuid	metadata		author	authoredAuthor	authoredAuthors
+authors	category_id	metadata	{"foreignSingleFieldName":"kid"}	category	kid	authorsByCategoryId
+authors	child_id	accounts		child	parentAuthor	parentAuthors
+authors	child_id	categories		child	parentAuthor	parentAuthors
+authors	child_id	owners		child	parentAuthor	parentAuthors
+authors	child_id	owners	{"fieldName":"mine"}	mine	parentAuthor	parentAuthors
+authors	child_id	people		child	parentAuthor	parentAuthors
+authors	child_id	statuses	{"foreignFieldName":"kids"}	child	kids	kids
+authors	child_id	test_authors		child	parentAuthor	parentAuthors
+authors	child_id	users		child	parentAuthor	parentAuthors
+authors	creator	categories		categoryByCreator	authorByCreator	authorsByCreator
+authors	creator	data		datumByCreator	authorByCreator	authorsByCreator
+authors	creator	users		userByCreator	authorByCreator	authorsByCreator
+authors	data_id	categories		data	authorByDataId	authorsByDataId
+authors	data_id	children		data	authorByDataId	authorsByDataId
+authors	editor_id	accounts		editor	editedAuthor	editedAuthors
+authors	editor_id	categories		editor	editedAuthor	editedAuthors
+authors	editor_id	l_p_tokens	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	editor	kid	kids
+authors	editor_id	owners		editor	editedAuthor	editedAuthors
+authors	editor_id	people		editor	editedAuthor	editedAuthors
+authors	editor_id	status	{"fieldName":"mine"}	mine	editedAuthor	editedAuthors
+authors	editor_id	test_authors		editor	editedAuthor	editedAuthors
+authors	editor_id	users		editor	editedAuthor	editedAuthors
+authors	editor_id	x	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	editor	kid	kids
+authors	id	status		statusById	authorById	authorsById
+authors	item	data	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	datumByItem	kid	kids
+authors	item	l_p_tokens	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	lPTokenByItem	kid	kids
+authors	lp_token_id	metadata		lpToken	authorByLpTokenId	authorsByLpTokenId
+authors	lp_token_id	test_authors	{"fieldName":"mine"}	mine	mine	authorsByLpTokenId
+authors	lp_token_id	xs	{"fieldName":"mine"}	mine	mine	authorsByLpTokenId
+authors	metadata_id	accounts		metadata	authorByMetadataId	authorsByMetadataId
+authors	metadata_id	children	{"foreignFieldName":"kids"}	metadata	kids	kids
+authors	owner	accounts	{"foreignSingleFieldName":"kid"}	accountByOwner	kid	authorsByOwner
+authors	owner	x		xByOwner	authorByOwner	authorsByOwner
+authors	ownerFk	l_p_tokens		owner	authorByOwnerFk	authorsByOwnerFk
+authors	ownerID	people	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	personByOwnerId	kid	kids
+authors	ownerId	items		owner	authorByOwnerId	authorsByOwnerId
+authors	ownerPk	statuses		owner	authorByOwnerPk	authorsByOwnerPk
+authors	ownerRowId	children		owner	authorByOwnerRowId	authorsByOwnerRowId
+authors	ownerRowId	status		owner	authorByOwnerRowId	authorsByOwnerRowId
+authors	ownerUUID	items	{"foreignSingleFieldName":"kid"}	owner	kid	authorsByOwnerUuid
+authors	ownerUUID	metadata		owner	authorByOwnerUuid	authorsByOwnerUuid
+authors	owner_fk	people	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+authors	owner_id	accounts		owner	authorByOwnerId	authorsByOwnerId
+authors	owner_id	categories		owner	authorByOwnerId	authorsByOwnerId
+authors	owner_id	owners		owner	author	authors
+authors	owner_id	people		owner	authorByOwnerId	authorsByOwnerId
+authors	owner_id	test_authors		owner	authorByOwnerId	authorsByOwnerId
+authors	owner_id	users		owner	authorByOwnerId	authorsByOwnerId
+authors	owner_uuid	children	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+authors	parent_id	accounts		parent	childAuthor	childAuthors
+authors	parent_id	categories		parent	childAuthor	childAuthors
+authors	parent_id	owners		parent	childAuthor	childAuthors
+authors	parent_id	people		parent	childAuthor	childAuthors
+authors	parent_id	test_authors		parent	childAuthor	childAuthors
+authors	parent_id	test_authors	{"foreignSingleFieldName":"kid"}	parent	kid	childAuthors
+authors	parent_id	users		parent	childAuthor	childAuthors
+authors	parent_row_id	x	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	parent	kid	kids
+authors	person_id	items		person	authorByPersonId	authorsByPersonId
+authors	person_id	status		person	authorByPersonId	authorsByPersonId
+authors	reviewer_id	accounts		reviewer	reviewedAuthor	reviewedAuthors
+authors	reviewer_id	categories		reviewer	reviewedAuthor	reviewedAuthors
+authors	reviewer_id	owners		reviewer	reviewedAuthor	reviewedAuthors
+authors	reviewer_id	people		reviewer	reviewedAuthor	reviewedAuthors
+authors	reviewer_id	test_authors		reviewer	reviewedAuthor	reviewedAuthors
+authors	reviewer_id	users		reviewer	reviewedAuthor	reviewedAuthors
+authors	status_id	items	{"foreignSingleFieldName":"kid"}	status	kid	authorsByStatusId
+authors	user_id	accounts	{"foreignSingleFieldName":"kid"}	user	kid	authorsByUserId
+authors	user_id	test_authors	{"foreignFieldName":"kids"}	user	kids	kids
+authors	x_id	people		x	authorByXId	authorsByXId
+categories	ID	items	{"foreignSingleFieldName":"kid"}	itemById	kid	categoriesById
+categories	UUID	data		datumByUuid	categoryByUuid	categoriesByUuid
+categories	UUID	xs		xByUuid	categoryByUuid	categoriesByUuid
+categories	_id	accounts	{"fieldName":"mine"}	mine	mine	categoriesById
+categories	_id	statuses	{"fieldName":"mine"}	mine	mine	categoriesById
+categories	_id	x		xById	categoryById	categoriesById
+categories	a_id	owners	{"foreignSingleFieldName":"kid"}	a	kid	categoriesByAId
+categories	a_id	statuses		a	categoryByAId	categoriesByAId
+categories	a_id	users		a	categoryByAId	categoriesByAId
+categories	account_id	accounts		account	category	categories
+categories	account_id	categories		account	categoryByAccountId	categoriesByAccountId
+categories	account_id	owners		account	categoryByAccountId	categoriesByAccountId
+categories	account_id	people		account	categoryByAccountId	categoriesByAccountId
+categories	account_id	people	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	account	kid	kids
+categories	account_id	test_authors		account	categoryByAccountId	categoriesByAccountId
+categories	account_id	test_authors	{"foreignSingleFieldName":"kid"}	account	kid	categoriesByAccountId
+categories	account_id	users		account	categoryByAccountId	categoriesByAccountId
+categories	account_id	xs	{"foreignSingleFieldName":"kid"}	account	kid	categoriesByAccountId
+categories	author_id	accounts		author	authoredCategory	authoredCategories
+categories	author_id	categories		author	authoredCategory	authoredCategories
+categories	author_id	categories	{"foreignFieldName":"kids"}	author	kids	kids
+categories	author_id	metadata		author	authoredCategory	authoredCategories
+categories	author_id	owners		author	authoredCategory	authoredCategories
+categories	author_id	people		author	authoredCategory	authoredCategories
+categories	author_id	test_authors		author	authoredCategory	authoredCategories
+categories	author_id	users		author	authoredCategory	authoredCategories
+categories	author_uuid	metadata	{"foreignFieldName":"kids"}	author	kids	kids
+categories	child_id	accounts		child	parentCategory	parentCategories
+categories	child_id	categories		child	parentCategory	parentCategories
+categories	child_id	children		child	parentCategory	parentCategories
+categories	child_id	owners		child	parentCategory	parentCategories
+categories	child_id	people		child	parentCategory	parentCategories
+categories	child_id	test_authors		child	parentCategory	parentCategories
+categories	child_id	users		child	parentCategory	parentCategories
+categories	creator	people		personByCreator	categoryByCreator	categoriesByCreator
+categories	creator	test_authors		testAuthorByCreator	categoryByCreator	categoriesByCreator
+categories	data_id	x	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	data	kid	kids
+categories	data_id	xs		data	categoryByDataId	categoriesByDataId
+categories	editor_id	accounts		editor	editedCategory	editedCategories
+categories	editor_id	categories		editor	editedCategory	editedCategories
+categories	editor_id	data		editor	editedCategory	editedCategories
+categories	editor_id	owners		editor	editedCategory	editedCategories
+categories	editor_id	people		editor	editedCategory	editedCategories
+categories	editor_id	test_authors		editor	editedCategory	editedCategories
+categories	editor_id	users		editor	editedCategory	editedCategories
+categories	id	l_p_tokens	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	lPTokenById	kid	kids
+categories	item	categories	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	categoryByItem	kid	kids
+categories	item	owners	{"foreignSingleFieldName":"kid"}	ownerByItem	kid	categoriesByItem
+categories	lp_token_id	status		lpToken	categoryByLpTokenId	categoriesByLpTokenId
+categories	metadata_id	items		metadata	categoryByMetadataId	categoriesByMetadataId
+categories	metadata_id	test_authors	{"foreignFieldName":"kids"}	metadata	kids	kids
+categories	ownerPk	categories		owner	categoryByOwnerPk	categoriesByOwnerPk
+categories	ownerPk	l_p_tokens	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+categories	ownerRowId	users		owner	categoryByOwnerRowId	categoriesByOwnerRowId
+categories	ownerRowId	xs		owner	categoryByOwnerRowId	categoriesByOwnerRowId
+categories	ownerUUID	data		owner	categoryByOwnerUuid	categoriesByOwnerUuid
+categories	ownerUuid	metadata	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+categories	ownerUuid	owners		owner	category	categories
+categories	owner_id	accounts		owner	categoryByOwnerId	categoriesByOwnerId
+categories	owner_id	categories		owner	categoryByOwnerId	categoriesByOwnerId
+categories	owner_id	items	{"foreignSingleFieldName":"kid"}	owner	kid	categoriesByOwnerId
+categories	owner_id	l_p_tokens		owner	categoryByOwnerId	categoriesByOwnerId
+categories	owner_id	owners		owner	category	categories
+categories	owner_id	people		owner	categoryByOwnerId	categoriesByOwnerId
+categories	owner_id	test_authors		owner	categoryByOwnerId	categoriesByOwnerId
+categories	owner_id	users		owner	categoryByOwnerId	categoriesByOwnerId
+categories	owner_pk	status	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+categories	owner_row_id	metadata		owner	categoryByOwnerRowId	categoriesByOwnerRowId
+categories	owner_uuid	statuses	{"foreignFieldName":"kids"}	owner	kids	kids
+categories	parent_id	accounts		parent	childCategory	childCategories
+categories	parent_id	categories		parent	childCategory	childCategories
+categories	parent_id	owners		parent	childCategory	childCategories
+categories	parent_id	people		parent	childCategory	childCategories
+categories	parent_id	test_authors		parent	childCategory	childCategories
+categories	parent_id	users		parent	childCategory	childCategories
+categories	reviewer_id	accounts		reviewer	reviewedCategory	reviewedCategories
+categories	reviewer_id	categories		reviewer	reviewedCategory	reviewedCategories
+categories	reviewer_id	items		reviewer	reviewedCategory	reviewedCategories
+categories	reviewer_id	l_p_tokens		reviewer	reviewedCategory	reviewedCategories
+categories	reviewer_id	owners		reviewer	reviewedCategory	reviewedCategories
+categories	reviewer_id	people		reviewer	reviewedCategory	reviewedCategories
+categories	reviewer_id	test_authors		reviewer	reviewedCategory	reviewedCategories
+categories	reviewer_id	users		reviewer	reviewedCategory	reviewedCategories
+categories	status_id	owners	{"foreignFieldName":"kids"}	status	kids	kids
+categories	status_id	people		status	categoryByStatusId	categoriesByStatusId
+categories	user_id	x		user	categoryByUserId	categoriesByUserId
+children	ID	people		personById	childById	childrenById
+children	Id	items		itemById	childById	childrenById
+children	a_id	test_authors	{"foreignSingleFieldName":"kid"}	a	kid	childrenByAId
+children	account_id	accounts		account	child	children
+children	account_id	categories		account	childByAccountId	childrenByAccountId
+children	account_id	owners		account	childByAccountId	childrenByAccountId
+children	account_id	people		account	childByAccountId	childrenByAccountId
+children	account_id	test_authors		account	childByAccountId	childrenByAccountId
+children	account_id	users		account	childByAccountId	childrenByAccountId
+children	author_id	accounts		author	authoredChild	authoredChildren
+children	author_id	categories		author	authoredChild	authoredChildren
+children	author_id	owners		author	authoredChild	authoredChildren
+children	author_id	owners	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	author	kid	kids
+children	author_id	people		author	authoredChild	authoredChildren
+children	author_id	test_authors		author	authoredChild	authoredChildren
+children	author_id	users		author	authoredChild	authoredChildren
+children	author_id_	accounts		accountByAuthorId_	childByAuthorId_	childrenByAuthorId_
+children	author_uuid	categories		author	authoredChild	authoredChildren
+children	category_id	data	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	category	kid	kids
+children	category_id	owners		category	childByCategoryId	childrenByCategoryId
+children	child_id	accounts		child	parentChild	parentChildren
+children	child_id	categories		child	parentChild	parentChildren
+children	child_id	owners		child	parentChild	parentChildren
+children	child_id	people		child	parentChild	parentChildren
+children	child_id	test_authors		child	parentChild	parentChildren
+children	child_id	users		child	parentChild	parentChildren
+children	creator	x	{"fieldName":"mine"}	mine	mine	childrenByCreator
+children	data_id	data		data	childByDataId	childrenByDataId
+children	data_id	statuses		data	childByDataId	childrenByDataId
+children	data_id	statuses	{"foreignSingleFieldName":"kid"}	data	kid	childrenByDataId
+children	editor_id	accounts		editor	editedChild	editedChildren
+children	editor_id	categories		editor	editedChild	editedChildren
+children	editor_id	categories	{"foreignFieldName":"kids"}	editor	kids	kids
+children	editor_id	metadata		editor	editedChild	editedChildren
+children	editor_id	owners		editor	editedChild	editedChildren
+children	editor_id	people		editor	editedChild	editedChildren
+children	editor_id	test_authors		editor	editedChild	editedChildren
+children	editor_id	users		editor	editedChild	editedChildren
+children	id	items	{"foreignFieldName":"kids"}	itemById	kids	kids
+children	id	owners	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	ownerById	kid	kids
+children	id	people	{"fieldName":"mine"}	mine	mine	childrenById
+children	id	status	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	statusById	kid	kids
+children	item	users		userByItem	childByItem	childrenByItem
+children	item	users	{"foreignSingleFieldName":"kid"}	userByItem	kid	childrenByItem
+children	lp_token_id	status	{"fieldName":"mine"}	mine	mine	childrenByLpTokenId
+children	lp_token_id	test_authors	{"foreignFieldName":"kids"}	lpToken	kids	kids
+children	lp_token_id	users		lpToken	childByLpTokenId	childrenByLpTokenId
+children	owner	test_authors	{"foreignFieldName":"kids"}	testAuthorByOwner	kids	kids
+children	owner	users	{"foreignSingleFieldName":"kid"}	userByOwner	kid	childrenByOwner
+children	ownerFk	items		owner	childByOwnerFk	childrenByOwnerFk
+children	ownerFk	people	{"foreignFieldName":"kids"}	owner	kids	kids
+children	ownerID	children		childByOwnerId	childByOwnerId	childrenByOwnerId
+children	ownerID	children	{"foreignSingleFieldName":"kid"}	childByOwnerId	kid	childrenByOwnerId
+children	ownerRowId	status	{"foreignFieldName":"kids"}	owner	kids	kids
+children	ownerUuid	accounts	{"foreignFieldName":"kids"}	owner	kids	kids
+children	ownerUuid	l_p_tokens	{"foreignFieldName":"kids"}	owner	kids	kids
+children	ownerUuid	status	{"foreignSingleFieldName":"kid"}	owner	kid	childrenByOwnerUuid
+children	owner_fk	users	{"fieldName":"mine"}	mine	mine	childrenByOwnerFk
+children	owner_id	accounts		owner	childByOwnerId	childrenByOwnerId
+children	owner_id	categories		owner	childByOwnerId	childrenByOwnerId
+children	owner_id	owners		owner	child	children
+children	owner_id	people		owner	childByOwnerId	childrenByOwnerId
+children	owner_id	test_authors		owner	childByOwnerId	childrenByOwnerId
+children	owner_id	users		owner	childByOwnerId	childrenByOwnerId
+children	owner_id	xs	{"foreignFieldName":"kids"}	owner	kids	kids
+children	owner_pk	users		owner	childByOwnerPk	childrenByOwnerPk
+children	owner_pk	users	{"foreignSingleFieldName":"kid"}	owner	kid	childrenByOwnerPk
+children	owner_row_id	categories		owner	childByOwnerRowId	childrenByOwnerRowId
+children	owner_row_id	test_authors		owner	childByOwnerRowId	childrenByOwnerRowId
+children	parent_id	accounts		parent	childChild	childChildren
+children	parent_id	categories		parent	childChild	childChildren
+children	parent_id	owners		parent	childChild	childChildren
+children	parent_id	people		parent	childChild	childChildren
+children	parent_id	people	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	parent	kid	kids
+children	parent_id	test_authors		parent	childChild	childChildren
+children	parent_id	users		parent	childChild	childChildren
+children	parent_row_id	data		parent	childChild	childChildren
+children	person_id	owners		person	childByPersonId	childrenByPersonId
+children	reviewer_id	accounts		reviewer	reviewedChild	reviewedChildren
+children	reviewer_id	categories		reviewer	reviewedChild	reviewedChildren
+children	reviewer_id	owners		reviewer	reviewedChild	reviewedChildren
+children	reviewer_id	people		reviewer	reviewedChild	reviewedChildren
+children	reviewer_id	status	{"fieldName":"mine"}	mine	reviewedChild	reviewedChildren
+children	reviewer_id	test_authors		reviewer	reviewedChild	reviewedChildren
+children	reviewer_id	users		reviewer	reviewedChild	reviewedChildren
+children	test_author_id	categories		testAuthor	childByTestAuthorId	childrenByTestAuthorId
+children	user_id	categories	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	user	kid	kids
+children	x_id	test_authors		x	childByXId	childrenByXId
+data	ID	users	{"foreignFieldName":"kids"}	userById	kids	kids
+data	UUID	items	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	itemByUuid	kid	kids
+data	a_id	metadata	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	a	kid	kids
+data	a_id	owners	{"foreignFieldName":"kids"}	a	kids	kids
+data	account_id	accounts		account	datum	data
+data	account_id	categories		account	datumByAccountId	dataByAccountId
+data	account_id	categories	{"fieldName":"mine"}	mine	mine	dataByAccountId
+data	account_id	data	{"foreignSingleFieldName":"kid"}	account	kid	dataByAccountId
+data	account_id	owners		account	datumByAccountId	dataByAccountId
+data	account_id	people		account	datumByAccountId	dataByAccountId
+data	account_id	test_authors		account	datumByAccountId	dataByAccountId
+data	account_id	users		account	datumByAccountId	dataByAccountId
+data	author_id	accounts		author	authoredDatum	authoredData
+data	author_id	categories		author	authoredDatum	authoredData
+data	author_id	owners		author	authoredDatum	authoredData
+data	author_id	people		author	authoredDatum	authoredData
+data	author_id	test_authors		author	authoredDatum	authoredData
+data	author_id	users		author	authoredDatum	authoredData
+data	author_id	users	{"foreignFieldName":"kids"}	author	kids	kids
+data	author_id_	metadata	{"fieldName":"mine"}	mine	mine	dataByAuthorId_
+data	author_id_	xs		xByAuthorId_	datumByAuthorId_	dataByAuthorId_
+data	child_id	accounts		child	parentDatum	parentData
+data	child_id	categories		child	parentDatum	parentData
+data	child_id	owners		child	parentDatum	parentData
+data	child_id	people		child	parentDatum	parentData
+data	child_id	test_authors		child	parentDatum	parentData
+data	child_id	users		child	parentDatum	parentData
+data	editor_id	accounts		editor	editedDatum	editedData
+data	editor_id	categories		editor	editedDatum	editedData
+data	editor_id	owners		editor	editedDatum	editedData
+data	editor_id	people		editor	editedDatum	editedData
+data	editor_id	test_authors		editor	editedDatum	editedData
+data	editor_id	users		editor	editedDatum	editedData
+data	editor_id	x		editor	editedDatum	editedData
+data	id	data		datumById	datumById	dataById
+data	id	items	{"foreignFieldName":"kids"}	itemById	kids	kids
+data	id	metadata		metadatumById	datumById	dataById
+data	item	l_p_tokens		lPTokenByItem	datumByItem	dataByItem
+data	item	statuses		statusByItem	datumByItem	dataByItem
+data	item	test_authors		testAuthorByItem	datumByItem	dataByItem
+data	item	x		xByItem	datumByItem	dataByItem
+data	metadata_id	items	{"fieldName":"mine"}	mine	mine	dataByMetadataId
+data	ownerUUID	children		owner	datumByOwnerUuid	dataByOwnerUuid
+data	owner_fk	people	{"foreignFieldName":"kids"}	owner	kids	kids
+data	owner_id	accounts		owner	datumByOwnerId	dataByOwnerId
+data	owner_id	categories		owner	datumByOwnerId	dataByOwnerId
+data	owner_id	owners		owner	datum	data
+data	owner_id	people		owner	datumByOwnerId	dataByOwnerId
+data	owner_id	test_authors		owner	datumByOwnerId	dataByOwnerId
+data	owner_id	users		owner	datumByOwnerId	dataByOwnerId
+data	owner_row_id	metadata	{"foreignFieldName":"kids"}	owner	kids	kids
+data	owner_uuid	data		owner	datumByOwnerUuid	dataByOwnerUuid
+data	parent_id	accounts		parent	childDatum	childData
+data	parent_id	categories		parent	childDatum	childData
+data	parent_id	owners		parent	childDatum	childData
+data	parent_id	people		parent	childDatum	childData
+data	parent_id	test_authors		parent	childDatum	childData
+data	parent_id	users		parent	childDatum	childData
+data	person_id	children		person	datumByPersonId	dataByPersonId
+data	reviewer_id	accounts		reviewer	reviewedDatum	reviewedData
+data	reviewer_id	categories		reviewer	reviewedDatum	reviewedData
+data	reviewer_id	owners		reviewer	reviewedDatum	reviewedData
+data	reviewer_id	people		reviewer	reviewedDatum	reviewedData
+data	reviewer_id	test_authors		reviewer	reviewedDatum	reviewedData
+data	reviewer_id	users		reviewer	reviewedDatum	reviewedData
+data	status_id	owners	{"foreignSingleFieldName":"kid"}	status	kid	dataByStatusId
+data	status_id	people		status	datumByStatusId	dataByStatusId
+data	test_author_id	users		testAuthor	datumByTestAuthorId	dataByTestAuthorId
+items	Id	people	{"fieldName":"mine"}	mine	mine	itemsById
+items	UUID	data		datumByUuid	itemByUuid	itemsByUuid
+items	UUID	owners	{"fieldName":"mine"}	mine	mine	itemsByUuid
+items	_id	categories	{"foreignFieldName":"kids"}	categoryById	kids	kids
+items	a_id	l_p_tokens	{"foreignFieldName":"kids"}	a	kids	kids
+items	a_id	owners	{"foreignFieldName":"kids"}	a	kids	kids
+items	account_id	accounts		account	item	items
+items	account_id	categories		account	itemByAccountId	itemsByAccountId
+items	account_id	items	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	account	kid	kids
+items	account_id	l_p_tokens	{"foreignSingleFieldName":"kid"}	account	kid	itemsByAccountId
+items	account_id	owners		account	itemByAccountId	itemsByAccountId
+items	account_id	people		account	itemByAccountId	itemsByAccountId
+items	account_id	test_authors		account	itemByAccountId	itemsByAccountId
+items	account_id	users		account	itemByAccountId	itemsByAccountId
+items	account_id	xs		account	itemByAccountId	itemsByAccountId
+items	author_id	accounts		author	authoredItem	authoredItems
+items	author_id	categories		author	authoredItem	authoredItems
+items	author_id	owners		author	authoredItem	authoredItems
+items	author_id	people		author	authoredItem	authoredItems
+items	author_id	test_authors		author	authoredItem	authoredItems
+items	author_id	users		author	authoredItem	authoredItems
+items	author_id	xs	{"fieldName":"mine"}	mine	authoredItem	authoredItems
+items	author_id_	xs	{"foreignFieldName":"kids"}	xByAuthorId_	kids	kids
+items	author_uuid	test_authors		author	authoredItem	authoredItems
+items	category_id	l_p_tokens		category	itemByCategoryId	itemsByCategoryId
+items	category_id	people	{"foreignFieldName":"kids"}	category	kids	kids
+items	category_id	xs		category	itemByCategoryId	itemsByCategoryId
+items	child_id	accounts		child	parentItem	parentItems
+items	child_id	categories		child	parentItem	parentItems
+items	child_id	owners		child	parentItem	parentItems
+items	child_id	people		child	parentItem	parentItems
+items	child_id	people	{"foreignFieldName":"kids"}	child	kids	kids
+items	child_id	test_authors		child	parentItem	parentItems
+items	child_id	users		child	parentItem	parentItems
+items	creator	data		datumByCreator	itemByCreator	itemsByCreator
+items	data_id	test_authors	{"foreignFieldName":"kids"}	data	kids	kids
+items	editor_id	accounts		editor	editedItem	editedItems
+items	editor_id	categories		editor	editedItem	editedItems
+items	editor_id	data	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	editor	kid	kids
+items	editor_id	owners		editor	editedItem	editedItems
+items	editor_id	people		editor	editedItem	editedItems
+items	editor_id	statuses	{"foreignSingleFieldName":"kid"}	editor	kid	editedItems
+items	editor_id	test_authors		editor	editedItem	editedItems
+items	editor_id	users		editor	editedItem	editedItems
+items	id	users	{"fieldName":"mine"}	mine	mine	itemsById
+items	metadata_id	children		metadata	itemByMetadataId	itemsByMetadataId
+items	metadata_id	l_p_tokens		metadata	itemByMetadataId	itemsByMetadataId
+items	metadata_id	users		metadata	itemByMetadataId	itemsByMetadataId
+items	ownerFk	test_authors		owner	itemByOwnerFk	itemsByOwnerFk
+items	ownerFk	users	{"fieldName":"mine"}	mine	mine	itemsByOwnerFk
+items	ownerID	statuses		statusByOwnerId	itemByOwnerId	itemsByOwnerId
+items	ownerId	data	{"foreignFieldName":"kids"}	owner	kids	kids
+items	ownerRowId	users	{"fieldName":"mine"}	mine	mine	itemsByOwnerRowId
+items	ownerUUID	data	{"foreignFieldName":"kids"}	owner	kids	kids
+items	owner_fk	categories	{"foreignSingleFieldName":"kid"}	owner	kid	itemsByOwnerFk
+items	owner_fk	x	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+items	owner_id	accounts		owner	itemByOwnerId	itemsByOwnerId
+items	owner_id	categories		owner	itemByOwnerId	itemsByOwnerId
+items	owner_id	children		owner	itemByOwnerId	itemsByOwnerId
+items	owner_id	l_p_tokens		owner	itemByOwnerId	itemsByOwnerId
+items	owner_id	owners		owner	item	items
+items	owner_id	people		owner	itemByOwnerId	itemsByOwnerId
+items	owner_id	test_authors		owner	itemByOwnerId	itemsByOwnerId
+items	owner_id	users		owner	itemByOwnerId	itemsByOwnerId
+items	owner_uuid	statuses		owner	itemByOwnerUuid	itemsByOwnerUuid
+items	parent_id	accounts		parent	childItem	childItems
+items	parent_id	categories		parent	childItem	childItems
+items	parent_id	owners		parent	childItem	childItems
+items	parent_id	people		parent	childItem	childItems
+items	parent_id	test_authors		parent	childItem	childItems
+items	parent_id	users		parent	childItem	childItems
+items	person_id	data		person	itemByPersonId	itemsByPersonId
+items	person_id	metadata	{"foreignFieldName":"kids"}	person	kids	kids
+items	reviewer_id	accounts		reviewer	reviewedItem	reviewedItems
+items	reviewer_id	categories		reviewer	reviewedItem	reviewedItems
+items	reviewer_id	owners		reviewer	reviewedItem	reviewedItems
+items	reviewer_id	people		reviewer	reviewedItem	reviewedItems
+items	reviewer_id	test_authors		reviewer	reviewedItem	reviewedItems
+items	reviewer_id	users		reviewer	reviewedItem	reviewedItems
+items	status_id	children		status	itemByStatusId	itemsByStatusId
+items	user_id	children		user	itemByUserId	itemsByUserId
+items	user_id	metadata		user	itemByUserId	itemsByUserId
+items	user_id	statuses		user	itemByUserId	itemsByUserId
+items	x_id	categories	{"foreignFieldName":"kids"}	x	kids	kids
+items	x_id	children	{"foreignFieldName":"kids"}	x	kids	kids
+media	ID	metadata	{"foreignSingleFieldName":"kid"}	metadatumById	kid	mediaById
+media	Id	users		userById	mediaById	mediaById
+media	UUID	categories		categoryByUuid	mediaByUuid	mediaByUuid
+media	UUID	items	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	itemByUuid	kid	kids
+media	a_id	categories	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	a	kid	kids
+media	a_id	l_p_tokens	{"foreignSingleFieldName":"kid"}	a	kid	mediaByAId
+media	a_id	owners		a	mediaByAId	mediaByAId
+media	a_id	statuses		a	mediaByAId	mediaByAId
+media	account_id	accounts		account	media	medias
+media	account_id	categories		account	mediaByAccountId	mediaByAccountId
+media	account_id	owners		account	mediaByAccountId	mediaByAccountId
+media	account_id	people		account	mediaByAccountId	mediaByAccountId
+media	account_id	statuses	{"fieldName":"mine"}	mine	mine	mediaByAccountId
+media	account_id	test_authors		account	mediaByAccountId	mediaByAccountId
+media	account_id	users		account	mediaByAccountId	mediaByAccountId
+media	author_id	accounts		author	authoredMedia	authoredMedias
+media	author_id	accounts	{"foreignFieldName":"kids"}	author	kids	kids
+media	author_id	categories		author	authoredMedia	authoredMedias
+media	author_id	owners		author	authoredMedia	authoredMedias
+media	author_id	people		author	authoredMedia	authoredMedias
+media	author_id	test_authors		author	authoredMedia	authoredMedias
+media	author_id	users		author	authoredMedia	authoredMedias
+media	category_id	categories	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	category	kid	kids
+media	child_id	accounts		child	parentMedia	parentMedias
+media	child_id	categories		child	parentMedia	parentMedias
+media	child_id	l_p_tokens	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	child	kid	kids
+media	child_id	owners		child	parentMedia	parentMedias
+media	child_id	people		child	parentMedia	parentMedias
+media	child_id	test_authors		child	parentMedia	parentMedias
+media	child_id	users		child	parentMedia	parentMedias
+media	creator	items		itemByCreator	mediaByCreator	mediaByCreator
+media	editor_id	accounts		editor	editedMedia	editedMedias
+media	editor_id	categories		editor	editedMedia	editedMedias
+media	editor_id	items	{"fieldName":"mine"}	mine	editedMedia	editedMedias
+media	editor_id	owners		editor	editedMedia	editedMedias
+media	editor_id	people		editor	editedMedia	editedMedias
+media	editor_id	status	{"foreignSingleFieldName":"kid"}	editor	kid	editedMedias
+media	editor_id	test_authors		editor	editedMedia	editedMedias
+media	editor_id	users		editor	editedMedia	editedMedias
+media	item	status	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	statusByItem	kid	kids
+media	item	xs		xByItem	mediaByItem	mediaByItem
+media	lp_token_id	accounts		lpToken	mediaByLpTokenId	mediaByLpTokenId
+media	metadata_id	accounts		metadata	mediaByMetadataId	mediaByMetadataId
+media	metadata_id	items	{"foreignFieldName":"kids"}	metadata	kids	kids
+media	owner	l_p_tokens		lPTokenByOwner	mediaByOwner	mediaByOwner
+media	owner	users		userByOwner	mediaByOwner	mediaByOwner
+media	owner	xs		xByOwner	mediaByOwner	mediaByOwner
+media	ownerFk	accounts		owner	mediaByOwnerFk	mediaByOwnerFk
+media	ownerID	people		personByOwnerId	mediaByOwnerId	mediaByOwnerId
+media	ownerRowId	data	{"foreignSingleFieldName":"kid"}	owner	kid	mediaByOwnerRowId
+media	ownerRowId	status		owner	mediaByOwnerRowId	mediaByOwnerRowId
+media	ownerUuid	test_authors		owner	mediaByOwnerUuid	mediaByOwnerUuid
+media	owner_fk	l_p_tokens		owner	mediaByOwnerFk	mediaByOwnerFk
+media	owner_id	accounts		owner	mediaByOwnerId	mediaByOwnerId
+media	owner_id	categories		owner	mediaByOwnerId	mediaByOwnerId
+media	owner_id	owners		owner	media	medias
+media	owner_id	people		owner	mediaByOwnerId	mediaByOwnerId
+media	owner_id	test_authors		owner	mediaByOwnerId	mediaByOwnerId
+media	owner_id	users		owner	mediaByOwnerId	mediaByOwnerId
+media	owner_pk	owners	{"foreignFieldName":"kids"}	owner	kids	kids
+media	owner_row_id	xs	{"foreignFieldName":"kids"}	owner	kids	kids
+media	parent_id	accounts		parent	childMedia	childMedias
+media	parent_id	categories		parent	childMedia	childMedias
+media	parent_id	owners		parent	childMedia	childMedias
+media	parent_id	owners	{"fieldName":"mine"}	mine	childMedia	childMedias
+media	parent_id	people		parent	childMedia	childMedias
+media	parent_id	test_authors		parent	childMedia	childMedias
+media	parent_id	users		parent	childMedia	childMedias
+media	parent_row_id	data	{"foreignFieldName":"kids"}	parent	kids	kids
+media	parent_row_id	x		parent	childMedia	childMedias
+media	person_id	metadata	{"foreignFieldName":"kids"}	person	kids	kids
+media	reviewer_id	accounts		reviewer	reviewedMedia	reviewedMedias
+media	reviewer_id	accounts	{"foreignSingleFieldName":"kid"}	reviewer	kid	reviewedMedias
+media	reviewer_id	categories		reviewer	reviewedMedia	reviewedMedias
+media	reviewer_id	owners		reviewer	reviewedMedia	reviewedMedias
+media	reviewer_id	people		reviewer	reviewedMedia	reviewedMedias
+media	reviewer_id	statuses		reviewer	reviewedMedia	reviewedMedias
+media	reviewer_id	test_authors		reviewer	reviewedMedia	reviewedMedias
+media	reviewer_id	users		reviewer	reviewedMedia	reviewedMedias
+media	status_id	people		status	mediaByStatusId	mediaByStatusId
+media	test_author_id	owners	{"fieldName":"mine"}	mine	mine	mediaByTestAuthorId
+media	user_id	accounts		user	mediaByUserId	mediaByUserId
+media	user_id	users		user	media	medias
+media	x_id	test_authors		x	mediaByXId	mediaByXId
+order_v2s	UUID	people	{"fieldName":"mine"}	mine	mine	orderV2SByUuid
+order_v2s	UUID	statuses	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	statusByUuid	kid	kids
+order_v2s	account_id	accounts		account	orderV2	orderV2s
+order_v2s	account_id	categories		account	orderV2ByAccountId	orderV2SByAccountId
+order_v2s	account_id	owners		account	orderV2ByAccountId	orderV2SByAccountId
+order_v2s	account_id	people		account	orderV2ByAccountId	orderV2SByAccountId
+order_v2s	account_id	status	{"foreignFieldName":"kids"}	account	kids	kids
+order_v2s	account_id	test_authors		account	orderV2ByAccountId	orderV2SByAccountId
+order_v2s	account_id	users		account	orderV2ByAccountId	orderV2SByAccountId
+order_v2s	author_id	accounts		author	authoredOrderV2	authoredOrderV2s
+order_v2s	author_id	categories		author	authoredOrderV2	authoredOrderV2s
+order_v2s	author_id	children		author	authoredOrderV2	authoredOrderV2s
+order_v2s	author_id	owners		author	authoredOrderV2	authoredOrderV2s
+order_v2s	author_id	people		author	authoredOrderV2	authoredOrderV2s
+order_v2s	author_id	test_authors		author	authoredOrderV2	authoredOrderV2s
+order_v2s	author_id	users		author	authoredOrderV2	authoredOrderV2s
+order_v2s	author_id_	x	{"fieldName":"mine"}	mine	mine	orderV2SByAuthorId_
+order_v2s	category_id	l_p_tokens		category	orderV2ByCategoryId	orderV2SByCategoryId
+order_v2s	category_id	people		category	orderV2ByCategoryId	orderV2SByCategoryId
+order_v2s	child_id	accounts		child	parentOrderV2	parentOrderV2s
+order_v2s	child_id	categories		child	parentOrderV2	parentOrderV2s
+order_v2s	child_id	owners		child	parentOrderV2	parentOrderV2s
+order_v2s	child_id	people		child	parentOrderV2	parentOrderV2s
+order_v2s	child_id	test_authors		child	parentOrderV2	parentOrderV2s
+order_v2s	child_id	users		child	parentOrderV2	parentOrderV2s
+order_v2s	creator	categories	{"fieldName":"mine"}	mine	mine	orderV2SByCreator
+order_v2s	creator	metadata		metadatumByCreator	orderV2ByCreator	orderV2SByCreator
+order_v2s	creator	metadata	{"foreignFieldName":"kids"}	metadatumByCreator	kids	kids
+order_v2s	data_id	accounts	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	data	kid	kids
+order_v2s	editor_id	accounts		editor	editedOrderV2	editedOrderV2s
+order_v2s	editor_id	categories		editor	editedOrderV2	editedOrderV2s
+order_v2s	editor_id	owners		editor	editedOrderV2	editedOrderV2s
+order_v2s	editor_id	people		editor	editedOrderV2	editedOrderV2s
+order_v2s	editor_id	statuses	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	editor	kid	kids
+order_v2s	editor_id	test_authors		editor	editedOrderV2	editedOrderV2s
+order_v2s	editor_id	users		editor	editedOrderV2	editedOrderV2s
+order_v2s	lp_token_id	people	{"fieldName":"mine"}	mine	mine	orderV2SByLpTokenId
+order_v2s	lp_token_id	status		lpToken	orderV2ByLpTokenId	orderV2SByLpTokenId
+order_v2s	lp_token_id	users		lpToken	orderV2ByLpTokenId	orderV2SByLpTokenId
+order_v2s	metadata_id	children		metadata	orderV2ByMetadataId	orderV2SByMetadataId
+order_v2s	owner	x	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	xByOwner	kid	kids
+order_v2s	ownerID	status	{"fieldName":"mine"}	mine	mine	orderV2SByOwnerId
+order_v2s	ownerRowId	users		owner	orderV2ByOwnerRowId	orderV2SByOwnerRowId
+order_v2s	ownerUuid	metadata		owner	orderV2ByOwnerUuid	orderV2SByOwnerUuid
+order_v2s	ownerUuid	people	{"foreignSingleFieldName":"kid"}	owner	kid	orderV2SByOwnerUuid
+order_v2s	owner_fk	test_authors	{"fieldName":"mine"}	mine	mine	orderV2SByOwnerFk
+order_v2s	owner_id	accounts		owner	orderV2ByOwnerId	orderV2SByOwnerId
+order_v2s	owner_id	categories		owner	orderV2ByOwnerId	orderV2SByOwnerId
+order_v2s	owner_id	l_p_tokens		owner	orderV2ByOwnerId	orderV2SByOwnerId
+order_v2s	owner_id	owners		owner	orderV2	orderV2s
+order_v2s	owner_id	people		owner	orderV2ByOwnerId	orderV2SByOwnerId
+order_v2s	owner_id	test_authors		owner	orderV2ByOwnerId	orderV2SByOwnerId
+order_v2s	owner_id	users		owner	orderV2ByOwnerId	orderV2SByOwnerId
+order_v2s	owner_id	x	{"foreignFieldName":"kids"}	owner	kids	kids
+order_v2s	owner_id	xs	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+order_v2s	owner_pk	data	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+order_v2s	owner_pk	owners		owner	orderV2	orderV2s
+order_v2s	owner_row_id	accounts	{"foreignFieldName":"kids"}	owner	kids	kids
+order_v2s	owner_row_id	accounts	{"foreignSingleFieldName":"kid"}	owner	kid	orderV2SByOwnerRowId
+order_v2s	parent_id	accounts		parent	childOrderV2	childOrderV2s
+order_v2s	parent_id	categories		parent	childOrderV2	childOrderV2s
+order_v2s	parent_id	owners		parent	childOrderV2	childOrderV2s
+order_v2s	parent_id	people		parent	childOrderV2	childOrderV2s
+order_v2s	parent_id	test_authors		parent	childOrderV2	childOrderV2s
+order_v2s	parent_id	users		parent	childOrderV2	childOrderV2s
+order_v2s	reviewer_id	accounts		reviewer	reviewedOrderV2	reviewedOrderV2s
+order_v2s	reviewer_id	categories		reviewer	reviewedOrderV2	reviewedOrderV2s
+order_v2s	reviewer_id	children	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	reviewer	kid	kids
+order_v2s	reviewer_id	owners		reviewer	reviewedOrderV2	reviewedOrderV2s
+order_v2s	reviewer_id	people		reviewer	reviewedOrderV2	reviewedOrderV2s
+order_v2s	reviewer_id	statuses	{"fieldName":"mine"}	mine	reviewedOrderV2	reviewedOrderV2s
+order_v2s	reviewer_id	test_authors		reviewer	reviewedOrderV2	reviewedOrderV2s
+order_v2s	reviewer_id	users		reviewer	reviewedOrderV2	reviewedOrderV2s
+order_v2s	reviewer_id	x	{"foreignSingleFieldName":"kid"}	reviewer	kid	reviewedOrderV2s
+order_v2s	user_id	categories	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	user	kid	kids
+owner_profiles	UUID	items		itemByUuid	ownerProfileByUuid	ownerProfilesByUuid
+owner_profiles	UUID	people	{"foreignSingleFieldName":"kid"}	personByUuid	kid	ownerProfilesByUuid
+owner_profiles	_id	x	{"foreignSingleFieldName":"kid"}	xById	kid	ownerProfilesById
+owner_profiles	account_id	accounts		account	ownerProfile	ownerProfiles
+owner_profiles	account_id	categories		account	ownerProfileByAccountId	ownerProfilesByAccountId
+owner_profiles	account_id	owners		account	ownerProfileByAccountId	ownerProfilesByAccountId
+owner_profiles	account_id	people		account	ownerProfileByAccountId	ownerProfilesByAccountId
+owner_profiles	account_id	test_authors		account	ownerProfileByAccountId	ownerProfilesByAccountId
+owner_profiles	account_id	users		account	ownerProfileByAccountId	ownerProfilesByAccountId
+owner_profiles	author_id	accounts		author	authoredOwnerProfile	authoredOwnerProfiles
+owner_profiles	author_id	categories		author	authoredOwnerProfile	authoredOwnerProfiles
+owner_profiles	author_id	categories	{"foreignFieldName":"kids"}	author	kids	kids
+owner_profiles	author_id	owners		author	authoredOwnerProfile	authoredOwnerProfiles
+owner_profiles	author_id	people		author	authoredOwnerProfile	authoredOwnerProfiles
+owner_profiles	author_id	status	{"foreignSingleFieldName":"kid"}	author	kid	authoredOwnerProfiles
+owner_profiles	author_id	test_authors		author	authoredOwnerProfile	authoredOwnerProfiles
+owner_profiles	author_id	users		author	authoredOwnerProfile	authoredOwnerProfiles
+owner_profiles	author_id	x		author	authoredOwnerProfile	authoredOwnerProfiles
+owner_profiles	author_id_	data		datumByAuthorId_	ownerProfileByAuthorId_	ownerProfilesByAuthorId_
+owner_profiles	author_uuid	statuses		author	authoredOwnerProfile	authoredOwnerProfiles
+owner_profiles	category_id	data		category	ownerProfileByCategoryId	ownerProfilesByCategoryId
+owner_profiles	child_id	accounts		child	parentOwnerProfile	parentOwnerProfiles
+owner_profiles	child_id	categories		child	parentOwnerProfile	parentOwnerProfiles
+owner_profiles	child_id	owners		child	parentOwnerProfile	parentOwnerProfiles
+owner_profiles	child_id	people		child	parentOwnerProfile	parentOwnerProfiles
+owner_profiles	child_id	test_authors		child	parentOwnerProfile	parentOwnerProfiles
+owner_profiles	child_id	users		child	parentOwnerProfile	parentOwnerProfiles
+owner_profiles	data_id	data	{"foreignFieldName":"kids"}	data	kids	kids
+owner_profiles	editor_id	accounts		editor	editedOwnerProfile	editedOwnerProfiles
+owner_profiles	editor_id	categories		editor	editedOwnerProfile	editedOwnerProfiles
+owner_profiles	editor_id	owners		editor	editedOwnerProfile	editedOwnerProfiles
+owner_profiles	editor_id	people		editor	editedOwnerProfile	editedOwnerProfiles
+owner_profiles	editor_id	test_authors		editor	editedOwnerProfile	editedOwnerProfiles
+owner_profiles	editor_id	users		editor	editedOwnerProfile	editedOwnerProfiles
+owner_profiles	editor_id	xs		editor	editedOwnerProfile	editedOwnerProfiles
+owner_profiles	lp_token_id	accounts		lpToken	ownerProfileByLpTokenId	ownerProfilesByLpTokenId
+owner_profiles	lp_token_id	accounts	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	lpToken	kid	kids
+owner_profiles	metadata_id	users	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	metadata	kid	kids
+owner_profiles	owner	l_p_tokens		lPTokenByOwner	ownerProfileByOwner	ownerProfilesByOwner
+owner_profiles	owner	test_authors		testAuthorByOwner	ownerProfileByOwner	ownerProfilesByOwner
+owner_profiles	owner	users		userByOwner	ownerProfileByOwner	ownerProfilesByOwner
+owner_profiles	ownerID	owners	{"foreignFieldName":"kids"}	ownerByOwnerId	kids	kids
+owner_profiles	ownerID	xs	{"fieldName":"mine"}	mine	mine	ownerProfilesByOwnerId
+owner_profiles	ownerId	children	{"foreignFieldName":"kids"}	owner	kids	kids
+owner_profiles	ownerId	people		owner	ownerProfileByOwnerId	ownerProfilesByOwnerId
+owner_profiles	ownerPk	test_authors		owner	ownerProfileByOwnerPk	ownerProfilesByOwnerPk
+owner_profiles	ownerUUID	people	{"fieldName":"mine"}	mine	mine	ownerProfilesByOwnerUuid
+owner_profiles	ownerUUID	users	{"fieldName":"mine"}	mine	mine	ownerProfilesByOwnerUuid
+owner_profiles	ownerUuid	categories	{"foreignSingleFieldName":"kid"}	owner	kid	ownerProfilesByOwnerUuid
+owner_profiles	ownerUuid	data		owner	ownerProfileByOwnerUuid	ownerProfilesByOwnerUuid
+owner_profiles	ownerUuid	users		owner	ownerProfileByOwnerUuid	ownerProfilesByOwnerUuid
+owner_profiles	owner_fk	l_p_tokens	{"foreignFieldName":"kids"}	owner	kids	kids
+owner_profiles	owner_fk	metadata	{"fieldName":"mine"}	mine	mine	ownerProfilesByOwnerFk
+owner_profiles	owner_id	accounts		owner	ownerProfileByOwnerId	ownerProfilesByOwnerId
+owner_profiles	owner_id	categories		owner	ownerProfileByOwnerId	ownerProfilesByOwnerId
+owner_profiles	owner_id	owners		owner	ownerProfile	ownerProfiles
+owner_profiles	owner_id	people		owner	ownerProfileByOwnerId	ownerProfilesByOwnerId
+owner_profiles	owner_id	status		owner	ownerProfileByOwnerId	ownerProfilesByOwnerId
+owner_profiles	owner_id	test_authors		owner	ownerProfileByOwnerId	ownerProfilesByOwnerId
+owner_profiles	owner_id	test_authors	{"foreignFieldName":"kids"}	owner	kids	kids
+owner_profiles	owner_id	users		owner	ownerProfileByOwnerId	ownerProfilesByOwnerId
+owner_profiles	owner_pk	test_authors	{"fieldName":"mine"}	mine	mine	ownerProfilesByOwnerPk
+owner_profiles	owner_pk	users		owner	ownerProfileByOwnerPk	ownerProfilesByOwnerPk
+owner_profiles	owner_row_id	l_p_tokens		owner	ownerProfileByOwnerRowId	ownerProfilesByOwnerRowId
+owner_profiles	parent_id	accounts		parent	childOwnerProfile	childOwnerProfiles
+owner_profiles	parent_id	categories		parent	childOwnerProfile	childOwnerProfiles
+owner_profiles	parent_id	owners		parent	childOwnerProfile	childOwnerProfiles
+owner_profiles	parent_id	people		parent	childOwnerProfile	childOwnerProfiles
+owner_profiles	parent_id	test_authors		parent	childOwnerProfile	childOwnerProfiles
+owner_profiles	parent_id	users		parent	childOwnerProfile	childOwnerProfiles
+owner_profiles	parent_row_id	people		parent	childOwnerProfile	childOwnerProfiles
+owner_profiles	person_id	metadata	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	person	kid	kids
+owner_profiles	reviewer_id	accounts		reviewer	reviewedOwnerProfile	reviewedOwnerProfiles
+owner_profiles	reviewer_id	categories		reviewer	reviewedOwnerProfile	reviewedOwnerProfiles
+owner_profiles	reviewer_id	owners		reviewer	reviewedOwnerProfile	reviewedOwnerProfiles
+owner_profiles	reviewer_id	people		reviewer	reviewedOwnerProfile	reviewedOwnerProfiles
+owner_profiles	reviewer_id	test_authors		reviewer	reviewedOwnerProfile	reviewedOwnerProfiles
+owner_profiles	reviewer_id	users		reviewer	reviewedOwnerProfile	reviewedOwnerProfiles
+owner_profiles	status_id	statuses		status	ownerProfile	ownerProfiles
+owner_profiles	test_author_id	children	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	testAuthor	kid	kids
+owner_profiles	test_author_id	people	{"foreignFieldName":"kids"}	testAuthor	kids	kids
+owner_profiles	user_id	statuses		user	ownerProfileByUserId	ownerProfilesByUserId
+parents	ID	categories		categoryById	parentById	parentsById
+parents	ID	owners	{"fieldName":"mine"}	mine	mine	parentsById
+parents	ID	people		personById	parentById	parentsById
+parents	Id	children	{"foreignSingleFieldName":"kid"}	childById	kid	parentsById
+parents	UUID	x		xByUuid	parentByUuid	parentsByUuid
+parents	UUID	xs		xByUuid	parentByUuid	parentsByUuid
+parents	account_id	accounts		account	parent	parents
+parents	account_id	categories		account	parentByAccountId	parentsByAccountId
+parents	account_id	owners		account	parentByAccountId	parentsByAccountId
+parents	account_id	people		account	parentByAccountId	parentsByAccountId
+parents	account_id	test_authors		account	parentByAccountId	parentsByAccountId
+parents	account_id	users		account	parentByAccountId	parentsByAccountId
+parents	author_id	accounts		author	authoredParent	authoredParents
+parents	author_id	categories		author	authoredParent	authoredParents
+parents	author_id	owners		author	authoredParent	authoredParents
+parents	author_id	people		author	authoredParent	authoredParents
+parents	author_id	test_authors		author	authoredParent	authoredParents
+parents	author_id	users		author	authoredParent	authoredParents
+parents	category_id	metadata		category	parentByCategoryId	parentsByCategoryId
+parents	category_id	status		category	parentByCategoryId	parentsByCategoryId
+parents	child_id	accounts		child	parentParent	parentParents
+parents	child_id	categories		child	parentParent	parentParents
+parents	child_id	owners		child	parentParent	parentParents
+parents	child_id	people		child	parentParent	parentParents
+parents	child_id	test_authors		child	parentParent	parentParents
+parents	child_id	users		child	parentParent	parentParents
+parents	creator	people		personByCreator	parentByCreator	parentsByCreator
+parents	data_id	categories		data	parentByDataId	parentsByDataId
+parents	editor_id	accounts		editor	editedParent	editedParents
+parents	editor_id	categories		editor	editedParent	editedParents
+parents	editor_id	owners		editor	editedParent	editedParents
+parents	editor_id	people		editor	editedParent	editedParents
+parents	editor_id	test_authors		editor	editedParent	editedParents
+parents	editor_id	test_authors	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	editor	kid	kids
+parents	editor_id	users		editor	editedParent	editedParents
+parents	id	people		personById	parentById	parentsById
+parents	item	children		childByItem	parentByItem	parentsByItem
+parents	item	status	{"foreignFieldName":"kids"}	statusByItem	kids	kids
+parents	lp_token_id	children	{"foreignFieldName":"kids"}	lpToken	kids	kids
+parents	lp_token_id	status	{"foreignSingleFieldName":"kid"}	lpToken	kid	parentsByLpTokenId
+parents	metadata_id	children	{"foreignSingleFieldName":"kid"}	metadata	kid	parentsByMetadataId
+parents	owner	x	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	xByOwner	kid	kids
+parents	ownerFk	statuses	{"fieldName":"mine"}	mine	mine	parentsByOwnerFk
+parents	ownerID	status		statusByOwnerId	parentByOwnerId	parentsByOwnerId
+parents	ownerPk	status		owner	parentByOwnerPk	parentsByOwnerPk
+parents	ownerUuid	statuses	{"foreignFieldName":"kids"}	owner	kids	kids
+parents	ownerUuid	test_authors		owner	parentByOwnerUuid	parentsByOwnerUuid
+parents	owner_fk	xs		owner	parentByOwnerFk	parentsByOwnerFk
+parents	owner_id	accounts		owner	parentByOwnerId	parentsByOwnerId
+parents	owner_id	categories		owner	parentByOwnerId	parentsByOwnerId
+parents	owner_id	children	{"fieldName":"mine"}	mine	mine	parentsByOwnerId
+parents	owner_id	owners		owner	parent	parents
+parents	owner_id	people		owner	parentByOwnerId	parentsByOwnerId
+parents	owner_id	test_authors		owner	parentByOwnerId	parentsByOwnerId
+parents	owner_id	users		owner	parentByOwnerId	parentsByOwnerId
+parents	owner_pk	x	{"foreignFieldName":"kids"}	owner	kids	kids
+parents	parent_id	accounts		parent	childParent	childParents
+parents	parent_id	categories		parent	childParent	childParents
+parents	parent_id	owners		parent	childParent	childParents
+parents	parent_id	people		parent	childParent	childParents
+parents	parent_id	test_authors		parent	childParent	childParents
+parents	parent_id	users		parent	childParent	childParents
+parents	reviewer_id	accounts		reviewer	reviewedParent	reviewedParents
+parents	reviewer_id	categories		reviewer	reviewedParent	reviewedParents
+parents	reviewer_id	owners		reviewer	reviewedParent	reviewedParents
+parents	reviewer_id	people		reviewer	reviewedParent	reviewedParents
+parents	reviewer_id	test_authors		reviewer	reviewedParent	reviewedParents
+parents	reviewer_id	users		reviewer	reviewedParent	reviewedParents
+parents	reviewer_id	xs	{"foreignFieldName":"kids"}	reviewer	kids	kids
+parents	user_id	data		user	parentByUserId	parentsByUserId
+parents	user_id	people	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	user	kid	kids
+parents	x_id	metadata		x	parentByXId	parentsByXId
+parents	x_id	metadata	{"fieldName":"mine"}	mine	mine	parentsByXId
+parents	x_id	people	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	x	kid	kids
+parents	x_id	xs		x	parent	parents
+people	Id	categories		categoryById	personById	peopleById
+people	_id	metadata	{"foreignFieldName":"kids"}	metadatumById	kids	kids
+people	_id	test_authors	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	testAuthorById	kid	kids
+people	a_id	status	{"foreignFieldName":"kids"}	a	kids	kids
+people	account_id	accounts		account	person	people
+people	account_id	categories		account	personByAccountId	peopleByAccountId
+people	account_id	owners		account	personByAccountId	peopleByAccountId
+people	account_id	people		account	personByAccountId	peopleByAccountId
+people	account_id	test_authors		account	personByAccountId	peopleByAccountId
+people	account_id	users		account	personByAccountId	peopleByAccountId
+people	author_id	accounts		author	authoredPerson	authoredPeople
+people	author_id	categories		author	authoredPerson	authoredPeople
+people	author_id	owners		author	authoredPerson	authoredPeople
+people	author_id	people		author	authoredPerson	authoredPeople
+people	author_id	test_authors		author	authoredPerson	authoredPeople
+people	author_id	users		author	authoredPerson	authoredPeople
+people	author_id_	items		itemByAuthorId_	personByAuthorId_	peopleByAuthorId_
+people	author_id_	users		userByAuthorId_	personByAuthorId_	peopleByAuthorId_
+people	category_id	metadata		category	personByCategoryId	peopleByCategoryId
+people	child_id	accounts		child	parentPerson	parentPeople
+people	child_id	categories		child	parentPerson	parentPeople
+people	child_id	owners		child	parentPerson	parentPeople
+people	child_id	people		child	parentPerson	parentPeople
+people	child_id	test_authors		child	parentPerson	parentPeople
+people	child_id	users		child	parentPerson	parentPeople
+people	creator	items	{"foreignFieldName":"kids"}	itemByCreator	kids	kids
+people	creator	owners	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	ownerByCreator	kid	kids
+people	editor_id	accounts		editor	editedPerson	editedPeople
+people	editor_id	categories		editor	editedPerson	editedPeople
+people	editor_id	children	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	editor	kid	kids
+people	editor_id	metadata		editor	editedPerson	editedPeople
+people	editor_id	owners		editor	editedPerson	editedPeople
+people	editor_id	people		editor	editedPerson	editedPeople
+people	editor_id	test_authors		editor	editedPerson	editedPeople
+people	editor_id	users		editor	editedPerson	editedPeople
+people	id	test_authors	{"fieldName":"mine"}	mine	mine	peopleById
+people	id	users	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	userById	kid	kids
+people	lp_token_id	metadata	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	lpToken	kid	kids
+people	lp_token_id	users		lpToken	personByLpTokenId	peopleByLpTokenId
+people	metadata_id	people		metadata	personByMetadataId	peopleByMetadataId
+people	ownerFk	metadata		owner	personByOwnerFk	peopleByOwnerFk
+people	ownerID	data		datumByOwnerId	personByOwnerId	peopleByOwnerId
+people	ownerID	test_authors	{"foreignSingleFieldName":"kid"}	testAuthorByOwnerId	kid	peopleByOwnerId
+people	ownerId	data		owner	personByOwnerId	peopleByOwnerId
+people	ownerPk	people		owner	personByOwnerPk	peopleByOwnerPk
+people	ownerUUID	data		owner	personByOwnerUuid	peopleByOwnerUuid
+people	ownerUUID	status	{"fieldName":"mine"}	mine	mine	peopleByOwnerUuid
+people	ownerUuid	l_p_tokens	{"fieldName":"mine"}	mine	mine	peopleByOwnerUuid
+people	owner_id	accounts		owner	personByOwnerId	peopleByOwnerId
+people	owner_id	categories		owner	personByOwnerId	peopleByOwnerId
+people	owner_id	children		owner	personByOwnerId	peopleByOwnerId
+people	owner_id	owners		owner	person	people
+people	owner_id	people		owner	personByOwnerId	peopleByOwnerId
+people	owner_id	test_authors		owner	personByOwnerId	peopleByOwnerId
+people	owner_id	users		owner	personByOwnerId	peopleByOwnerId
+people	owner_row_id	accounts		owner	personByOwnerRowId	peopleByOwnerRowId
+people	parent_id	accounts		parent	childPerson	childPeople
+people	parent_id	categories		parent	childPerson	childPeople
+people	parent_id	owners		parent	childPerson	childPeople
+people	parent_id	people		parent	childPerson	childPeople
+people	parent_id	test_authors		parent	childPerson	childPeople
+people	parent_id	users		parent	childPerson	childPeople
+people	parent_row_id	categories	{"foreignFieldName":"kids"}	parent	kids	kids
+people	reviewer_id	accounts		reviewer	reviewedPerson	reviewedPeople
+people	reviewer_id	categories		reviewer	reviewedPerson	reviewedPeople
+people	reviewer_id	owners		reviewer	reviewedPerson	reviewedPeople
+people	reviewer_id	people		reviewer	reviewedPerson	reviewedPeople
+people	reviewer_id	test_authors		reviewer	reviewedPerson	reviewedPeople
+people	reviewer_id	users		reviewer	reviewedPerson	reviewedPeople
+people	status_id	children		status	personByStatusId	peopleByStatusId
+people	test_author_id	items		testAuthor	personByTestAuthorId	peopleByTestAuthorId
+people	test_author_id	metadata	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	testAuthor	kid	kids
+people	test_author_id	users	{"foreignSingleFieldName":"kid"}	testAuthor	kid	peopleByTestAuthorId
+people	x_id	accounts		x	personByXId	peopleByXId
+plain_children	ID	status		statusById	plainChildById	plainChildrenById
+plain_children	UUID	l_p_tokens	{"foreignSingleFieldName":"kid"}	lPTokenByUuid	kid	plainChildrenByUuid
+plain_children	_id	owners	{"foreignSingleFieldName":"kid"}	ownerById	kid	plainChildrenById
+plain_children	a_id	test_authors	{"foreignFieldName":"kids"}	a	kids	kids
+plain_children	account_id	accounts		account	plainChild	plainChildren
+plain_children	account_id	categories		account	plainChildByAccountId	plainChildrenByAccountId
+plain_children	account_id	data	{"foreignFieldName":"kids"}	account	kids	kids
+plain_children	account_id	owners		account	plainChildByAccountId	plainChildrenByAccountId
+plain_children	account_id	people		account	plainChildByAccountId	plainChildrenByAccountId
+plain_children	account_id	test_authors		account	plainChildByAccountId	plainChildrenByAccountId
+plain_children	account_id	users		account	plainChildByAccountId	plainChildrenByAccountId
+plain_children	author_id	accounts		author	authoredPlainChild	authoredPlainChildren
+plain_children	author_id	categories		author	authoredPlainChild	authoredPlainChildren
+plain_children	author_id	owners		author	authoredPlainChild	authoredPlainChildren
+plain_children	author_id	people		author	authoredPlainChild	authoredPlainChildren
+plain_children	author_id	test_authors		author	authoredPlainChild	authoredPlainChildren
+plain_children	author_id	users		author	authoredPlainChild	authoredPlainChildren
+plain_children	category_id	statuses		category	plainChildByCategoryId	plainChildrenByCategoryId
+plain_children	child_id	accounts		child	parentPlainChild	parentPlainChildren
+plain_children	child_id	categories		child	parentPlainChild	parentPlainChildren
+plain_children	child_id	items		child	parentPlainChild	parentPlainChildren
+plain_children	child_id	owners		child	parentPlainChild	parentPlainChildren
+plain_children	child_id	people		child	parentPlainChild	parentPlainChildren
+plain_children	child_id	test_authors		child	parentPlainChild	parentPlainChildren
+plain_children	child_id	users		child	parentPlainChild	parentPlainChildren
+plain_children	creator	test_authors		testAuthorByCreator	plainChildByCreator	plainChildrenByCreator
+plain_children	creator	xs		xByCreator	plainChildByCreator	plainChildrenByCreator
+plain_children	data_id	accounts	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	data	kid	kids
+plain_children	editor_id	accounts		editor	editedPlainChild	editedPlainChildren
+plain_children	editor_id	categories		editor	editedPlainChild	editedPlainChildren
+plain_children	editor_id	data		editor	editedPlainChild	editedPlainChildren
+plain_children	editor_id	owners		editor	editedPlainChild	editedPlainChildren
+plain_children	editor_id	people		editor	editedPlainChild	editedPlainChildren
+plain_children	editor_id	test_authors		editor	editedPlainChild	editedPlainChildren
+plain_children	editor_id	users		editor	editedPlainChild	editedPlainChildren
+plain_children	id	status	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	statusById	kid	kids
+plain_children	item	users	{"foreignSingleFieldName":"kid"}	userByItem	kid	plainChildrenByItem
+plain_children	lp_token_id	accounts		lpToken	plainChildByLpTokenId	plainChildrenByLpTokenId
+plain_children	owner	items		itemByOwner	plainChildByOwner	plainChildrenByOwner
+plain_children	owner	l_p_tokens	{"foreignSingleFieldName":"kid"}	lPTokenByOwner	kid	plainChildrenByOwner
+plain_children	ownerFk	metadata	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+plain_children	ownerFk	x	{"foreignSingleFieldName":"kid"}	owner	kid	plainChildrenByOwnerFk
+plain_children	ownerRowId	owners		owner	plainChild	plainChildren
+plain_children	ownerUUID	data	{"fieldName":"mine"}	mine	mine	plainChildrenByOwnerUuid
+plain_children	owner_fk	accounts	{"foreignSingleFieldName":"kid"}	owner	kid	plainChildrenByOwnerFk
+plain_children	owner_fk	x		owner	plainChildByOwnerFk	plainChildrenByOwnerFk
+plain_children	owner_id	accounts		owner	plainChildByOwnerId	plainChildrenByOwnerId
+plain_children	owner_id	categories		owner	plainChildByOwnerId	plainChildrenByOwnerId
+plain_children	owner_id	owners		owner	plainChild	plainChildren
+plain_children	owner_id	people		owner	plainChildByOwnerId	plainChildrenByOwnerId
+plain_children	owner_id	test_authors		owner	plainChildByOwnerId	plainChildrenByOwnerId
+plain_children	owner_id	test_authors	{"foreignFieldName":"kids"}	owner	kids	kids
+plain_children	owner_id	users		owner	plainChildByOwnerId	plainChildrenByOwnerId
+plain_children	owner_uuid	people	{"foreignSingleFieldName":"kid"}	owner	kid	plainChildrenByOwnerUuid
+plain_children	parent_id	accounts		parent	childPlainChild	childPlainChildren
+plain_children	parent_id	categories		parent	childPlainChild	childPlainChildren
+plain_children	parent_id	owners		parent	childPlainChild	childPlainChildren
+plain_children	parent_id	people		parent	childPlainChild	childPlainChildren
+plain_children	parent_id	statuses	{"foreignSingleFieldName":"kid"}	parent	kid	childPlainChildren
+plain_children	parent_id	test_authors		parent	childPlainChild	childPlainChildren
+plain_children	parent_id	users		parent	childPlainChild	childPlainChildren
+plain_children	parent_row_id	children	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	parent	kid	kids
+plain_children	reviewer_id	accounts		reviewer	reviewedPlainChild	reviewedPlainChildren
+plain_children	reviewer_id	categories		reviewer	reviewedPlainChild	reviewedPlainChildren
+plain_children	reviewer_id	owners		reviewer	reviewedPlainChild	reviewedPlainChildren
+plain_children	reviewer_id	people		reviewer	reviewedPlainChild	reviewedPlainChildren
+plain_children	reviewer_id	test_authors		reviewer	reviewedPlainChild	reviewedPlainChildren
+plain_children	reviewer_id	test_authors	{"fieldName":"mine"}	mine	reviewedPlainChild	reviewedPlainChildren
+plain_children	reviewer_id	users		reviewer	reviewedPlainChild	reviewedPlainChildren
+plain_children	test_author_id	categories		testAuthor	plainChildByTestAuthorId	plainChildrenByTestAuthorId
+plain_children	test_author_id	people	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	testAuthor	kid	kids
+plain_children	x_id	users		x	plainChildByXId	plainChildrenByXId
+reviews	ID	statuses		statusById	reviewById	reviewsById
+reviews	_id	people		personById	reviewById	reviewsById
+reviews	a_id	statuses	{"foreignSingleFieldName":"kid"}	a	kid	reviewsByAId
+reviews	a_id	xs		a	reviewByAId	reviewsByAId
+reviews	account_id	accounts		account	review	reviews
+reviews	account_id	categories		account	reviewByAccountId	reviewsByAccountId
+reviews	account_id	items		account	reviewByAccountId	reviewsByAccountId
+reviews	account_id	owners		account	reviewByAccountId	reviewsByAccountId
+reviews	account_id	people		account	reviewByAccountId	reviewsByAccountId
+reviews	account_id	test_authors		account	reviewByAccountId	reviewsByAccountId
+reviews	account_id	users		account	reviewByAccountId	reviewsByAccountId
+reviews	author_id	accounts		author	authoredReview	authoredReviews
+reviews	author_id	categories		author	authoredReview	authoredReviews
+reviews	author_id	categories	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	author	kid	kids
+reviews	author_id	owners		author	authoredReview	authoredReviews
+reviews	author_id	people		author	authoredReview	authoredReviews
+reviews	author_id	test_authors		author	authoredReview	authoredReviews
+reviews	author_id	users		author	authoredReview	authoredReviews
+reviews	author_id	xs		author	authoredReview	authoredReviews
+reviews	author_uuid	owners	{"foreignSingleFieldName":"kid"}	author	kid	authoredReviews
+reviews	category_id	owners		category	reviewByCategoryId	reviewsByCategoryId
+reviews	child_id	accounts		child	parentReview	parentReviews
+reviews	child_id	categories		child	parentReview	parentReviews
+reviews	child_id	owners		child	parentReview	parentReviews
+reviews	child_id	people		child	parentReview	parentReviews
+reviews	child_id	test_authors		child	parentReview	parentReviews
+reviews	child_id	users		child	parentReview	parentReviews
+reviews	creator	xs		xByCreator	reviewByCreator	reviewsByCreator
+reviews	data_id	categories		data	reviewByDataId	reviewsByDataId
+reviews	data_id	owners	{"foreignFieldName":"kids"}	data	kids	kids
+reviews	data_id	users	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	data	kid	kids
+reviews	editor_id	accounts		editor	editedReview	editedReviews
+reviews	editor_id	categories		editor	editedReview	editedReviews
+reviews	editor_id	owners		editor	editedReview	editedReviews
+reviews	editor_id	people		editor	editedReview	editedReviews
+reviews	editor_id	test_authors		editor	editedReview	editedReviews
+reviews	editor_id	users		editor	editedReview	editedReviews
+reviews	id	owners	{"fieldName":"mine"}	mine	mine	reviewsById
+reviews	item	l_p_tokens		lPTokenByItem	reviewByItem	reviewsByItem
+reviews	item	status		statusByItem	reviewByItem	reviewsByItem
+reviews	lp_token_id	statuses	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	lpToken	kid	kids
+reviews	ownerId	categories		owner	reviewByOwnerId	reviewsByOwnerId
+reviews	ownerId	metadata		owner	reviewByOwnerId	reviewsByOwnerId
+reviews	ownerId	statuses		owner	reviewByOwnerId	reviewsByOwnerId
+reviews	ownerPk	children	{"foreignFieldName":"kids"}	owner	kids	kids
+reviews	ownerPk	statuses		owner	reviewByOwnerPk	reviewsByOwnerPk
+reviews	ownerRowId	items		owner	reviewByOwnerRowId	reviewsByOwnerRowId
+reviews	ownerRowId	owners	{"fieldName":"mine"}	mine	review	reviews
+reviews	ownerUuid	data		owner	reviewByOwnerUuid	reviewsByOwnerUuid
+reviews	owner_fk	xs		owner	reviewByOwnerFk	reviewsByOwnerFk
+reviews	owner_id	accounts		owner	reviewByOwnerId	reviewsByOwnerId
+reviews	owner_id	categories		owner	reviewByOwnerId	reviewsByOwnerId
+reviews	owner_id	owners		owner	review	reviews
+reviews	owner_id	people		owner	reviewByOwnerId	reviewsByOwnerId
+reviews	owner_id	test_authors		owner	reviewByOwnerId	reviewsByOwnerId
+reviews	owner_id	test_authors	{"fieldName":"mine"}	mine	mine	reviewsByOwnerId
+reviews	owner_id	users		owner	reviewByOwnerId	reviewsByOwnerId
+reviews	owner_row_id	xs	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+reviews	parent_id	accounts		parent	childReview	childReviews
+reviews	parent_id	categories		parent	childReview	childReviews
+reviews	parent_id	owners		parent	childReview	childReviews
+reviews	parent_id	people		parent	childReview	childReviews
+reviews	parent_id	people	{"fieldName":"mine"}	mine	childReview	childReviews
+reviews	parent_id	test_authors		parent	childReview	childReviews
+reviews	parent_id	users		parent	childReview	childReviews
+reviews	parent_row_id	statuses		parent	childReview	childReviews
+reviews	reviewer_id	accounts		reviewer	reviewedReview	reviewedReviews
+reviews	reviewer_id	categories		reviewer	reviewedReview	reviewedReviews
+reviews	reviewer_id	owners		reviewer	reviewedReview	reviewedReviews
+reviews	reviewer_id	people		reviewer	reviewedReview	reviewedReviews
+reviews	reviewer_id	test_authors		reviewer	reviewedReview	reviewedReviews
+reviews	reviewer_id	users		reviewer	reviewedReview	reviewedReviews
+reviews	status_id	status	{"foreignSingleFieldName":"kid"}	status	kid	reviews
+reviews	test_author_id	x	{"foreignSingleFieldName":"kid"}	testAuthor	kid	reviewsByTestAuthorId
+reviews	user_id	accounts		user	reviewByUserId	reviewsByUserId
+reviews	user_id	test_authors		user	reviewByUserId	reviewsByUserId
+reviews	x_id	owners		x	reviewByXId	reviewsByXId
+statuses	ID	status	{"foreignFieldName":"kids"}	statusById	kids	kids
+statuses	Id	x		xById	statusById	statusesById
+statuses	account_id	accounts		account	status	statuses
+statuses	account_id	categories		account	statusByAccountId	statusesByAccountId
+statuses	account_id	owners		account	statusByAccountId	statusesByAccountId
+statuses	account_id	people		account	statusByAccountId	statusesByAccountId
+statuses	account_id	test_authors		account	statusByAccountId	statusesByAccountId
+statuses	account_id	users		account	statusByAccountId	statusesByAccountId
+statuses	author_id	accounts		author	authoredStatus	authoredStatuses
+statuses	author_id	categories		author	authoredStatus	authoredStatuses
+statuses	author_id	owners		author	authoredStatus	authoredStatuses
+statuses	author_id	people		author	authoredStatus	authoredStatuses
+statuses	author_id	test_authors		author	authoredStatus	authoredStatuses
+statuses	author_id	users		author	authoredStatus	authoredStatuses
+statuses	author_id_	data		datumByAuthorId_	statusByAuthorId_	statusesByAuthorId_
+statuses	author_uuid	people	{"foreignFieldName":"kids"}	author	kids	kids
+statuses	author_uuid	xs		author	authoredStatus	authoredStatuses
+statuses	category_id	categories	{"fieldName":"mine"}	mine	status	statuses
+statuses	category_id	metadata	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	category	kid	kids
+statuses	child_id	accounts		child	parentStatus	parentStatuses
+statuses	child_id	accounts	{"foreignSingleFieldName":"kid"}	child	kid	parentStatuses
+statuses	child_id	categories		child	parentStatus	parentStatuses
+statuses	child_id	data		child	parentStatus	parentStatuses
+statuses	child_id	owners		child	parentStatus	parentStatuses
+statuses	child_id	people		child	parentStatus	parentStatuses
+statuses	child_id	test_authors		child	parentStatus	parentStatuses
+statuses	child_id	users		child	parentStatus	parentStatuses
+statuses	creator	metadata		metadatumByCreator	statusByCreator	statusesByCreator
+statuses	editor_id	accounts		editor	editedStatus	editedStatuses
+statuses	editor_id	categories		editor	editedStatus	editedStatuses
+statuses	editor_id	children	{"foreignFieldName":"kids"}	editor	kids	kids
+statuses	editor_id	owners		editor	editedStatus	editedStatuses
+statuses	editor_id	people		editor	editedStatus	editedStatuses
+statuses	editor_id	test_authors		editor	editedStatus	editedStatuses
+statuses	editor_id	users		editor	editedStatus	editedStatuses
+statuses	id	data	{"foreignSingleFieldName":"kid"}	datumById	kid	statusesById
+statuses	id	xs	{"fieldName":"mine"}	mine	mine	statusesById
+statuses	item	accounts	{"foreignFieldName":"kids"}	accountByItem	kids	kids
+statuses	lp_token_id	owners		lpToken	statusByLpTokenId	statusesByLpTokenId
+statuses	owner	owners	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	ownerByOwner	kid	kids
+statuses	ownerFk	metadata		owner	statusByOwnerFk	statusesByOwnerFk
+statuses	ownerId	statuses		owner	statusByOwnerId	statusesByOwnerId
+statuses	ownerPk	l_p_tokens		owner	statusByOwnerPk	statusesByOwnerPk
+statuses	ownerPk	metadata		owner	statusByOwnerPk	statusesByOwnerPk
+statuses	ownerRowId	people	{"foreignFieldName":"kids"}	owner	kids	kids
+statuses	ownerRowId	status	{"fieldName":"mine"}	mine	mine	statusesByOwnerRowId
+statuses	ownerUUID	categories	{"fieldName":"mine"}	mine	mine	statusesByOwnerUuid
+statuses	ownerUUID	test_authors		owner	statusByOwnerUuid	statusesByOwnerUuid
+statuses	ownerUuid	data	{"foreignFieldName":"kids"}	owner	kids	kids
+statuses	ownerUuid	users		owner	statusByOwnerUuid	statusesByOwnerUuid
+statuses	owner_id	accounts		owner	statusByOwnerId	statusesByOwnerId
+statuses	owner_id	categories		owner	statusByOwnerId	statusesByOwnerId
+statuses	owner_id	owners		owner	status	statuses
+statuses	owner_id	people		owner	statusByOwnerId	statusesByOwnerId
+statuses	owner_id	test_authors		owner	statusByOwnerId	statusesByOwnerId
+statuses	owner_id	users		owner	statusByOwnerId	statusesByOwnerId
+statuses	owner_row_id	people	{"foreignSingleFieldName":"kid"}	owner	kid	statusesByOwnerRowId
+statuses	parent_id	accounts		parent	childStatus	childStatuses
+statuses	parent_id	categories		parent	childStatus	childStatuses
+statuses	parent_id	owners		parent	childStatus	childStatuses
+statuses	parent_id	people		parent	childStatus	childStatuses
+statuses	parent_id	test_authors		parent	childStatus	childStatuses
+statuses	parent_id	users		parent	childStatus	childStatuses
+statuses	person_id	users	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	person	kid	kids
+statuses	reviewer_id	accounts		reviewer	reviewedStatus	reviewedStatuses
+statuses	reviewer_id	categories		reviewer	reviewedStatus	reviewedStatuses
+statuses	reviewer_id	owners		reviewer	reviewedStatus	reviewedStatuses
+statuses	reviewer_id	people		reviewer	reviewedStatus	reviewedStatuses
+statuses	reviewer_id	test_authors		reviewer	reviewedStatus	reviewedStatuses
+statuses	reviewer_id	users		reviewer	reviewedStatus	reviewedStatuses
+statuses	status_id	owners	{"foreignFieldName":"kids"}	status	kids	kids
+statuses	test_author_id	children		testAuthor	statusByTestAuthorId	statusesByTestAuthorId
+statuses	test_author_id	items	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	testAuthor	kid	kids
+statuses	test_author_id	test_authors	{"foreignSingleFieldName":"kid"}	testAuthor	kid	statuses
+statuses	user_id	items		user	statusByUserId	statusesByUserId
+statuses	x_id	l_p_tokens	{"fieldName":"mine"}	mine	mine	statusesByXId
+test_author_profiles	ID	data		datumById	testAuthorProfileById	testAuthorProfilesById
+test_author_profiles	UUID	accounts	{"fieldName":"mine"}	mine	mine	testAuthorProfilesByUuid
+test_author_profiles	UUID	l_p_tokens		lPTokenByUuid	testAuthorProfileByUuid	testAuthorProfilesByUuid
+test_author_profiles	_id	xs	{"foreignSingleFieldName":"kid"}	xById	kid	testAuthorProfilesById
+test_author_profiles	a_id	accounts	{"fieldName":"mine"}	mine	mine	testAuthorProfilesByAId
+test_author_profiles	account_id	accounts		account	testAuthorProfile	testAuthorProfiles
+test_author_profiles	account_id	categories		account	testAuthorProfileByAccountId	testAuthorProfilesByAccountId
+test_author_profiles	account_id	items	{"foreignFieldName":"kids"}	account	kids	kids
+test_author_profiles	account_id	owners		account	testAuthorProfileByAccountId	testAuthorProfilesByAccountId
+test_author_profiles	account_id	people		account	testAuthorProfileByAccountId	testAuthorProfilesByAccountId
+test_author_profiles	account_id	statuses		account	testAuthorProfileByAccountId	testAuthorProfilesByAccountId
+test_author_profiles	account_id	test_authors		account	testAuthorProfileByAccountId	testAuthorProfilesByAccountId
+test_author_profiles	account_id	users		account	testAuthorProfileByAccountId	testAuthorProfilesByAccountId
+test_author_profiles	author_id	accounts		author	authoredTestAuthorProfile	authoredTestAuthorProfiles
+test_author_profiles	author_id	categories		author	authoredTestAuthorProfile	authoredTestAuthorProfiles
+test_author_profiles	author_id	owners		author	authoredTestAuthorProfile	authoredTestAuthorProfiles
+test_author_profiles	author_id	people		author	authoredTestAuthorProfile	authoredTestAuthorProfiles
+test_author_profiles	author_id	people	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	author	kid	kids
+test_author_profiles	author_id	test_authors		author	authoredTestAuthorProfile	authoredTestAuthorProfiles
+test_author_profiles	author_id	users		author	authoredTestAuthorProfile	authoredTestAuthorProfiles
+test_author_profiles	author_uuid	metadata	{"fieldName":"mine"}	mine	authoredTestAuthorProfile	authoredTestAuthorProfiles
+test_author_profiles	child_id	accounts		child	parentTestAuthorProfile	parentTestAuthorProfiles
+test_author_profiles	child_id	categories		child	parentTestAuthorProfile	parentTestAuthorProfiles
+test_author_profiles	child_id	owners		child	parentTestAuthorProfile	parentTestAuthorProfiles
+test_author_profiles	child_id	people		child	parentTestAuthorProfile	parentTestAuthorProfiles
+test_author_profiles	child_id	test_authors		child	parentTestAuthorProfile	parentTestAuthorProfiles
+test_author_profiles	child_id	users		child	parentTestAuthorProfile	parentTestAuthorProfiles
+test_author_profiles	creator	xs	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	xByCreator	kid	kids
+test_author_profiles	data_id	test_authors		data	testAuthorProfileByDataId	testAuthorProfilesByDataId
+test_author_profiles	editor_id	accounts		editor	editedTestAuthorProfile	editedTestAuthorProfiles
+test_author_profiles	editor_id	accounts	{"foreignSingleFieldName":"kid"}	editor	kid	editedTestAuthorProfiles
+test_author_profiles	editor_id	categories		editor	editedTestAuthorProfile	editedTestAuthorProfiles
+test_author_profiles	editor_id	owners		editor	editedTestAuthorProfile	editedTestAuthorProfiles
+test_author_profiles	editor_id	people		editor	editedTestAuthorProfile	editedTestAuthorProfiles
+test_author_profiles	editor_id	test_authors		editor	editedTestAuthorProfile	editedTestAuthorProfiles
+test_author_profiles	editor_id	users		editor	editedTestAuthorProfile	editedTestAuthorProfiles
+test_author_profiles	id	people	{"foreignSingleFieldName":"kid"}	personById	kid	testAuthorProfilesById
+test_author_profiles	item	metadata		metadatumByItem	testAuthorProfileByItem	testAuthorProfilesByItem
+test_author_profiles	metadata_id	owners		metadata	testAuthorProfileByMetadataId	testAuthorProfilesByMetadataId
+test_author_profiles	owner	x		xByOwner	testAuthorProfileByOwner	testAuthorProfilesByOwner
+test_author_profiles	ownerId	test_authors		owner	testAuthorProfileByOwnerId	testAuthorProfilesByOwnerId
+test_author_profiles	ownerPk	owners		owner	testAuthorProfile	testAuthorProfiles
+test_author_profiles	ownerUUID	xs		owner	testAuthorProfileByOwnerUuid	testAuthorProfilesByOwnerUuid
+test_author_profiles	ownerUuid	l_p_tokens	{"fieldName":"mine"}	mine	mine	testAuthorProfilesByOwnerUuid
+test_author_profiles	owner_id	accounts		owner	testAuthorProfileByOwnerId	testAuthorProfilesByOwnerId
+test_author_profiles	owner_id	categories		owner	testAuthorProfileByOwnerId	testAuthorProfilesByOwnerId
+test_author_profiles	owner_id	l_p_tokens		owner	testAuthorProfileByOwnerId	testAuthorProfilesByOwnerId
+test_author_profiles	owner_id	owners		owner	testAuthorProfile	testAuthorProfiles
+test_author_profiles	owner_id	people		owner	testAuthorProfileByOwnerId	testAuthorProfilesByOwnerId
+test_author_profiles	owner_id	status	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+test_author_profiles	owner_id	test_authors		owner	testAuthorProfileByOwnerId	testAuthorProfilesByOwnerId
+test_author_profiles	owner_id	users		owner	testAuthorProfileByOwnerId	testAuthorProfilesByOwnerId
+test_author_profiles	owner_pk	xs		owner	testAuthorProfileByOwnerPk	testAuthorProfilesByOwnerPk
+test_author_profiles	owner_row_id	owners	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+test_author_profiles	owner_uuid	data	{"foreignFieldName":"kids"}	owner	kids	kids
+test_author_profiles	owner_uuid	l_p_tokens	{"fieldName":"mine"}	mine	mine	testAuthorProfilesByOwnerUuid
+test_author_profiles	parent_id	accounts		parent	childTestAuthorProfile	childTestAuthorProfiles
+test_author_profiles	parent_id	categories		parent	childTestAuthorProfile	childTestAuthorProfiles
+test_author_profiles	parent_id	owners		parent	childTestAuthorProfile	childTestAuthorProfiles
+test_author_profiles	parent_id	people		parent	childTestAuthorProfile	childTestAuthorProfiles
+test_author_profiles	parent_id	test_authors		parent	childTestAuthorProfile	childTestAuthorProfiles
+test_author_profiles	parent_id	users		parent	childTestAuthorProfile	childTestAuthorProfiles
+test_author_profiles	parent_row_id	statuses	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	parent	kid	kids
+test_author_profiles	person_id	test_authors	{"foreignSingleFieldName":"kid"}	person	kid	testAuthorProfilesByPersonId
+test_author_profiles	reviewer_id	accounts		reviewer	reviewedTestAuthorProfile	reviewedTestAuthorProfiles
+test_author_profiles	reviewer_id	categories		reviewer	reviewedTestAuthorProfile	reviewedTestAuthorProfiles
+test_author_profiles	reviewer_id	owners		reviewer	reviewedTestAuthorProfile	reviewedTestAuthorProfiles
+test_author_profiles	reviewer_id	people		reviewer	reviewedTestAuthorProfile	reviewedTestAuthorProfiles
+test_author_profiles	reviewer_id	test_authors		reviewer	reviewedTestAuthorProfile	reviewedTestAuthorProfiles
+test_author_profiles	reviewer_id	users		reviewer	reviewedTestAuthorProfile	reviewedTestAuthorProfiles
+test_author_profiles	status_id	l_p_tokens	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	status	kid	kids
+test_author_profiles	test_author_id	owners	{"foreignFieldName":"kids"}	testAuthor	kids	kids
+test_author_profiles	test_author_id	statuses	{"foreignSingleFieldName":"kid"}	testAuthor	kid	testAuthorProfilesByTestAuthorId
+test_author_profiles	user_id	items		user	testAuthorProfileByUserId	testAuthorProfilesByUserId
+test_author_profiles	x_id	metadata	{"fieldName":"mine"}	mine	mine	testAuthorProfilesByXId
+test_books	account_id	accounts		account	testBook	testBooks
+test_books	account_id	categories		account	testBookByAccountId	testBooksByAccountId
+test_books	account_id	categories	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	account	kid	kids
+test_books	account_id	metadata	{"foreignSingleFieldName":"kid"}	account	kid	testBooksByAccountId
+test_books	account_id	owners		account	testBookByAccountId	testBooksByAccountId
+test_books	account_id	owners	{"foreignSingleFieldName":"kid"}	account	kid	testBooksByAccountId
+test_books	account_id	people		account	testBookByAccountId	testBooksByAccountId
+test_books	account_id	people	{"fieldName":"mine"}	mine	mine	testBooksByAccountId
+test_books	account_id	test_authors		account	testBookByAccountId	testBooksByAccountId
+test_books	account_id	users		account	testBookByAccountId	testBooksByAccountId
+test_books	author_id	accounts		author	authoredTestBook	authoredTestBooks
+test_books	author_id	categories		author	authoredTestBook	authoredTestBooks
+test_books	author_id	data		author	authoredTestBook	authoredTestBooks
+test_books	author_id	l_p_tokens		author	authoredTestBook	authoredTestBooks
+test_books	author_id	owners		author	authoredTestBook	authoredTestBooks
+test_books	author_id	people		author	authoredTestBook	authoredTestBooks
+test_books	author_id	test_authors		author	authoredTestBook	authoredTestBooks
+test_books	author_id	users		author	authoredTestBook	authoredTestBooks
+test_books	author_id	xs	{"fieldName":"mine"}	mine	authoredTestBook	authoredTestBooks
+test_books	author_id_	categories	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	categoryByAuthorId_	kid	kids
+test_books	author_uuid	l_p_tokens	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	author	kid	kids
+test_books	category_id	data	{"foreignFieldName":"kids"}	category	kids	kids
+test_books	child_id	accounts		child	parentTestBook	parentTestBooks
+test_books	child_id	categories		child	parentTestBook	parentTestBooks
+test_books	child_id	owners		child	parentTestBook	parentTestBooks
+test_books	child_id	people		child	parentTestBook	parentTestBooks
+test_books	child_id	test_authors		child	parentTestBook	parentTestBooks
+test_books	child_id	users		child	parentTestBook	parentTestBooks
+test_books	creator	users	{"foreignSingleFieldName":"kid"}	userByCreator	kid	testBooksByCreator
+test_books	data_id	accounts	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	data	kid	kids
+test_books	data_id	metadata	{"foreignFieldName":"kids"}	data	kids	kids
+test_books	editor_id	accounts		editor	editedTestBook	editedTestBooks
+test_books	editor_id	categories		editor	editedTestBook	editedTestBooks
+test_books	editor_id	owners		editor	editedTestBook	editedTestBooks
+test_books	editor_id	people		editor	editedTestBook	editedTestBooks
+test_books	editor_id	test_authors		editor	editedTestBook	editedTestBooks
+test_books	editor_id	users		editor	editedTestBook	editedTestBooks
+test_books	id	children	{"foreignSingleFieldName":"kid"}	childById	kid	testBooksById
+test_books	id	xs	{"foreignSingleFieldName":"kid"}	xById	kid	testBooksById
+test_books	lp_token_id	test_authors	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	lpToken	kid	kids
+test_books	owner	categories	{"foreignSingleFieldName":"kid"}	categoryByOwner	kid	testBooksByOwner
+test_books	ownerFk	l_p_tokens		owner	testBookByOwnerFk	testBooksByOwnerFk
+test_books	ownerFk	statuses		owner	testBookByOwnerFk	testBooksByOwnerFk
+test_books	ownerID	items		itemByOwnerId	testBookByOwnerId	testBooksByOwnerId
+test_books	ownerRowId	l_p_tokens		owner	testBookByOwnerRowId	testBooksByOwnerRowId
+test_books	ownerRowId	xs		owner	testBookByOwnerRowId	testBooksByOwnerRowId
+test_books	ownerUUID	children	{"fieldName":"mine"}	mine	mine	testBooksByOwnerUuid
+test_books	ownerUUID	l_p_tokens	{"foreignFieldName":"kids"}	owner	kids	kids
+test_books	ownerUUID	people	{"fieldName":"mine"}	mine	mine	testBooksByOwnerUuid
+test_books	ownerUUID	xs		owner	testBookByOwnerUuid	testBooksByOwnerUuid
+test_books	owner_fk	status		owner	testBookByOwnerFk	testBooksByOwnerFk
+test_books	owner_fk	statuses	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+test_books	owner_id	accounts		owner	testBookByOwnerId	testBooksByOwnerId
+test_books	owner_id	categories		owner	testBookByOwnerId	testBooksByOwnerId
+test_books	owner_id	owners		owner	testBook	testBooks
+test_books	owner_id	people		owner	testBookByOwnerId	testBooksByOwnerId
+test_books	owner_id	test_authors		owner	testBookByOwnerId	testBooksByOwnerId
+test_books	owner_id	users		owner	testBookByOwnerId	testBooksByOwnerId
+test_books	owner_pk	status		owner	testBookByOwnerPk	testBooksByOwnerPk
+test_books	owner_pk	x		owner	testBookByOwnerPk	testBooksByOwnerPk
+test_books	owner_row_id	status		owner	testBookByOwnerRowId	testBooksByOwnerRowId
+test_books	owner_row_id	x	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+test_books	owner_uuid	children		owner	testBookByOwnerUuid	testBooksByOwnerUuid
+test_books	parent_id	accounts		parent	childTestBook	childTestBooks
+test_books	parent_id	categories		parent	childTestBook	childTestBooks
+test_books	parent_id	l_p_tokens	{"fieldName":"mine"}	mine	childTestBook	childTestBooks
+test_books	parent_id	owners		parent	childTestBook	childTestBooks
+test_books	parent_id	people		parent	childTestBook	childTestBooks
+test_books	parent_id	status	{"foreignSingleFieldName":"kid"}	parent	kid	childTestBooks
+test_books	parent_id	test_authors		parent	childTestBook	childTestBooks
+test_books	parent_id	users		parent	childTestBook	childTestBooks
+test_books	person_id	people		person	testBook	testBooks
+test_books	reviewer_id	accounts		reviewer	reviewedTestBook	reviewedTestBooks
+test_books	reviewer_id	categories		reviewer	reviewedTestBook	reviewedTestBooks
+test_books	reviewer_id	owners		reviewer	reviewedTestBook	reviewedTestBooks
+test_books	reviewer_id	people		reviewer	reviewedTestBook	reviewedTestBooks
+test_books	reviewer_id	test_authors		reviewer	reviewedTestBook	reviewedTestBooks
+test_books	reviewer_id	users		reviewer	reviewedTestBook	reviewedTestBooks
+test_books	test_author_id	accounts		testAuthor	testBookByTestAuthorId	testBooksByTestAuthorId
+test_collection_books	ID	children		childById	testCollectionBookById	testCollectionBooksById
+test_collection_books	ID	data	{"fieldName":"mine"}	mine	mine	testCollectionBooksById
+test_collection_books	ID	users		userById	testCollectionBookById	testCollectionBooksById
+test_collection_books	ID	xs	{"foreignSingleFieldName":"kid"}	xById	kid	testCollectionBooksById
+test_collection_books	account_id	accounts		account	testCollectionBook	testCollectionBooks
+test_collection_books	account_id	categories		account	testCollectionBookByAccountId	testCollectionBooksByAccountId
+test_collection_books	account_id	categories	{"foreignSingleFieldName":"kid"}	account	kid	testCollectionBooksByAccountId
+test_collection_books	account_id	l_p_tokens		account	testCollectionBookByAccountId	testCollectionBooksByAccountId
+test_collection_books	account_id	metadata		account	testCollectionBookByAccountId	testCollectionBooksByAccountId
+test_collection_books	account_id	owners		account	testCollectionBookByAccountId	testCollectionBooksByAccountId
+test_collection_books	account_id	people		account	testCollectionBookByAccountId	testCollectionBooksByAccountId
+test_collection_books	account_id	test_authors		account	testCollectionBookByAccountId	testCollectionBooksByAccountId
+test_collection_books	account_id	users		account	testCollectionBookByAccountId	testCollectionBooksByAccountId
+test_collection_books	author_id	accounts		author	authoredTestCollectionBook	authoredTestCollectionBooks
+test_collection_books	author_id	categories		author	authoredTestCollectionBook	authoredTestCollectionBooks
+test_collection_books	author_id	owners		author	authoredTestCollectionBook	authoredTestCollectionBooks
+test_collection_books	author_id	people		author	authoredTestCollectionBook	authoredTestCollectionBooks
+test_collection_books	author_id	test_authors		author	authoredTestCollectionBook	authoredTestCollectionBooks
+test_collection_books	author_id	users		author	authoredTestCollectionBook	authoredTestCollectionBooks
+test_collection_books	author_id_	statuses		statusByAuthorId_	testCollectionBookByAuthorId_	testCollectionBooksByAuthorId_
+test_collection_books	author_uuid	users		author	authoredTestCollectionBook	authoredTestCollectionBooks
+test_collection_books	child_id	accounts		child	parentTestCollectionBook	parentTestCollectionBooks
+test_collection_books	child_id	categories		child	parentTestCollectionBook	parentTestCollectionBooks
+test_collection_books	child_id	data		child	parentTestCollectionBook	parentTestCollectionBooks
+test_collection_books	child_id	owners		child	parentTestCollectionBook	parentTestCollectionBooks
+test_collection_books	child_id	people		child	parentTestCollectionBook	parentTestCollectionBooks
+test_collection_books	child_id	test_authors		child	parentTestCollectionBook	parentTestCollectionBooks
+test_collection_books	child_id	users		child	parentTestCollectionBook	parentTestCollectionBooks
+test_collection_books	editor_id	accounts		editor	editedTestCollectionBook	editedTestCollectionBooks
+test_collection_books	editor_id	categories		editor	editedTestCollectionBook	editedTestCollectionBooks
+test_collection_books	editor_id	owners		editor	editedTestCollectionBook	editedTestCollectionBooks
+test_collection_books	editor_id	people		editor	editedTestCollectionBook	editedTestCollectionBooks
+test_collection_books	editor_id	status		editor	editedTestCollectionBook	editedTestCollectionBooks
+test_collection_books	editor_id	test_authors		editor	editedTestCollectionBook	editedTestCollectionBooks
+test_collection_books	editor_id	users		editor	editedTestCollectionBook	editedTestCollectionBooks
+test_collection_books	item	children	{"fieldName":"mine"}	mine	mine	testCollectionBooksByItem
+test_collection_books	item	owners	{"foreignFieldName":"kids"}	ownerByItem	kids	kids
+test_collection_books	item	xs	{"fieldName":"mine"}	mine	mine	testCollectionBooksByItem
+test_collection_books	lp_token_id	statuses	{"foreignFieldName":"kids"}	lpToken	kids	kids
+test_collection_books	lp_token_id	x		lpToken	testCollectionBookByLpTokenId	testCollectionBooksByLpTokenId
+test_collection_books	owner	metadata	{"foreignFieldName":"kids"}	metadatumByOwner	kids	kids
+test_collection_books	ownerId	x		owner	testCollectionBookByOwnerId	testCollectionBooksByOwnerId
+test_collection_books	ownerRowId	data		owner	testCollectionBookByOwnerRowId	testCollectionBooksByOwnerRowId
+test_collection_books	ownerUUID	owners	{"foreignSingleFieldName":"kid"}	owner	kid	testCollectionBooks
+test_collection_books	ownerUuid	xs	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+test_collection_books	owner_id	accounts		owner	testCollectionBookByOwnerId	testCollectionBooksByOwnerId
+test_collection_books	owner_id	categories		owner	testCollectionBookByOwnerId	testCollectionBooksByOwnerId
+test_collection_books	owner_id	owners		owner	testCollectionBook	testCollectionBooks
+test_collection_books	owner_id	people		owner	testCollectionBookByOwnerId	testCollectionBooksByOwnerId
+test_collection_books	owner_id	test_authors		owner	testCollectionBookByOwnerId	testCollectionBooksByOwnerId
+test_collection_books	owner_id	users		owner	testCollectionBookByOwnerId	testCollectionBooksByOwnerId
+test_collection_books	owner_id	xs		owner	testCollectionBookByOwnerId	testCollectionBooksByOwnerId
+test_collection_books	owner_pk	people	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+test_collection_books	owner_pk	status		owner	testCollectionBookByOwnerPk	testCollectionBooksByOwnerPk
+test_collection_books	owner_uuid	metadata	{"foreignSingleFieldName":"kid"}	owner	kid	testCollectionBooksByOwnerUuid
+test_collection_books	parent_id	accounts		parent	childTestCollectionBook	childTestCollectionBooks
+test_collection_books	parent_id	accounts	{"foreignSingleFieldName":"kid"}	parent	kid	childTestCollectionBooks
+test_collection_books	parent_id	categories		parent	childTestCollectionBook	childTestCollectionBooks
+test_collection_books	parent_id	owners		parent	childTestCollectionBook	childTestCollectionBooks
+test_collection_books	parent_id	people		parent	childTestCollectionBook	childTestCollectionBooks
+test_collection_books	parent_id	test_authors		parent	childTestCollectionBook	childTestCollectionBooks
+test_collection_books	parent_id	users		parent	childTestCollectionBook	childTestCollectionBooks
+test_collection_books	parent_id	xs	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	parent	kid	kids
+test_collection_books	parent_row_id	accounts	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	parent	kid	kids
+test_collection_books	parent_row_id	l_p_tokens		parent	childTestCollectionBook	childTestCollectionBooks
+test_collection_books	person_id	users		person	testCollectionBookByPersonId	testCollectionBooksByPersonId
+test_collection_books	reviewer_id	accounts		reviewer	reviewedTestCollectionBook	reviewedTestCollectionBooks
+test_collection_books	reviewer_id	categories		reviewer	reviewedTestCollectionBook	reviewedTestCollectionBooks
+test_collection_books	reviewer_id	owners		reviewer	reviewedTestCollectionBook	reviewedTestCollectionBooks
+test_collection_books	reviewer_id	people		reviewer	reviewedTestCollectionBook	reviewedTestCollectionBooks
+test_collection_books	reviewer_id	test_authors		reviewer	reviewedTestCollectionBook	reviewedTestCollectionBooks
+test_collection_books	reviewer_id	users		reviewer	reviewedTestCollectionBook	reviewedTestCollectionBooks
+test_collection_books	reviewer_id	x		reviewer	reviewedTestCollectionBook	reviewedTestCollectionBooks
+test_collection_books	status_id	status		status	testCollectionBook	testCollectionBooks
+test_collection_books	test_author_id	categories		testAuthor	testCollectionBookByTestAuthorId	testCollectionBooksByTestAuthorId
+test_collection_books	test_author_id	items	{"fieldName":"mine"}	mine	mine	testCollectionBooksByTestAuthorId
+test_collection_books	user_id	owners		user	testCollectionBookByUserId	testCollectionBooksByUserId
+test_collection_books	user_id	owners	{"foreignFieldName":"kids"}	user	kids	kids
+test_collection_books	x_id	x		x	testCollectionBook	testCollectionBooks
+transfers	ID	data	{"foreignSingleFieldName":"kid"}	datumById	kid	transfersById
+transfers	Id	test_authors		testAuthorById	transferById	transfersById
+transfers	UUID	l_p_tokens	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	lPTokenByUuid	kid	kids
+transfers	UUID	users	{"foreignSingleFieldName":"kid"}	userByUuid	kid	transfersByUuid
+transfers	a_id	xs		a	transferByAId	transfersByAId
+transfers	account_id	accounts		account	transfer	transfers
+transfers	account_id	categories		account	transferByAccountId	transfersByAccountId
+transfers	account_id	items	{"fieldName":"mine"}	mine	mine	transfersByAccountId
+transfers	account_id	owners		account	transferByAccountId	transfersByAccountId
+transfers	account_id	people		account	transferByAccountId	transfersByAccountId
+transfers	account_id	test_authors		account	transferByAccountId	transfersByAccountId
+transfers	account_id	users		account	transferByAccountId	transfersByAccountId
+transfers	author_id	accounts		author	authoredTransfer	authoredTransfers
+transfers	author_id	categories		author	authoredTransfer	authoredTransfers
+transfers	author_id	owners		author	authoredTransfer	authoredTransfers
+transfers	author_id	people		author	authoredTransfer	authoredTransfers
+transfers	author_id	test_authors		author	authoredTransfer	authoredTransfers
+transfers	author_id	users		author	authoredTransfer	authoredTransfers
+transfers	author_uuid	children		author	authoredTransfer	authoredTransfers
+transfers	author_uuid	owners		author	authoredTransfer	authoredTransfers
+transfers	author_uuid	status	{"foreignFieldName":"kids"}	author	kids	kids
+transfers	category_id	metadata	{"foreignSingleFieldName":"kid"}	category	kid	transfersByCategoryId
+transfers	category_id	users		category	transferByCategoryId	transfersByCategoryId
+transfers	child_id	accounts		child	parentTransfer	parentTransfers
+transfers	child_id	categories		child	parentTransfer	parentTransfers
+transfers	child_id	owners		child	parentTransfer	parentTransfers
+transfers	child_id	people		child	parentTransfer	parentTransfers
+transfers	child_id	test_authors		child	parentTransfer	parentTransfers
+transfers	child_id	users		child	parentTransfer	parentTransfers
+transfers	creator	data		datumByCreator	transferByCreator	transfersByCreator
+transfers	creator	x		xByCreator	transferByCreator	transfersByCreator
+transfers	data_id	categories		data	transferByDataId	transfersByDataId
+transfers	data_id	metadata	{"foreignFieldName":"kids"}	data	kids	kids
+transfers	data_id	status		data	transferByDataId	transfersByDataId
+transfers	editor_id	accounts		editor	editedTransfer	editedTransfers
+transfers	editor_id	categories		editor	editedTransfer	editedTransfers
+transfers	editor_id	children	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	editor	kid	kids
+transfers	editor_id	owners		editor	editedTransfer	editedTransfers
+transfers	editor_id	people		editor	editedTransfer	editedTransfers
+transfers	editor_id	test_authors		editor	editedTransfer	editedTransfers
+transfers	editor_id	users		editor	editedTransfer	editedTransfers
+transfers	id	children		childById	transferById	transfersById
+transfers	metadata_id	x		metadata	transferByMetadataId	transfersByMetadataId
+transfers	owner	metadata	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	metadatumByOwner	kid	kids
+transfers	owner	status		statusByOwner	transferByOwner	transfersByOwner
+transfers	ownerID	items	{"foreignFieldName":"kids"}	itemByOwnerId	kids	kids
+transfers	ownerId	items		owner	transferByOwnerId	transfersByOwnerId
+transfers	ownerPk	owners		owner	transfer	transfers
+transfers	ownerRowId	data		owner	transferByOwnerRowId	transfersByOwnerRowId
+transfers	ownerUUID	items	{"fieldName":"mine"}	mine	mine	transfersByOwnerUuid
+transfers	ownerUUID	l_p_tokens	{"fieldName":"mine"}	mine	mine	transfersByOwnerUuid
+transfers	ownerUUID	test_authors	{"fieldName":"mine"}	mine	mine	transfersByOwnerUuid
+transfers	ownerUuid	children		owner	transferByOwnerUuid	transfersByOwnerUuid
+transfers	owner_fk	children		owner	transferByOwnerFk	transfersByOwnerFk
+transfers	owner_fk	data	{"foreignFieldName":"kids"}	owner	kids	kids
+transfers	owner_id	accounts		owner	transferByOwnerId	transfersByOwnerId
+transfers	owner_id	categories		owner	transferByOwnerId	transfersByOwnerId
+transfers	owner_id	children	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+transfers	owner_id	owners		owner	transfer	transfers
+transfers	owner_id	people		owner	transferByOwnerId	transfersByOwnerId
+transfers	owner_id	test_authors		owner	transferByOwnerId	transfersByOwnerId
+transfers	owner_id	users		owner	transferByOwnerId	transfersByOwnerId
+transfers	owner_pk	accounts	{"foreignFieldName":"kids"}	owner	kids	kids
+transfers	owner_pk	items		owner	transferByOwnerPk	transfersByOwnerPk
+transfers	owner_row_id	categories	{"foreignFieldName":"kids"}	owner	kids	kids
+transfers	owner_uuid	l_p_tokens	{"foreignFieldName":"kids"}	owner	kids	kids
+transfers	owner_uuid	users		owner	transferByOwnerUuid	transfersByOwnerUuid
+transfers	parent_id	accounts		parent	childTransfer	childTransfers
+transfers	parent_id	categories		parent	childTransfer	childTransfers
+transfers	parent_id	owners		parent	childTransfer	childTransfers
+transfers	parent_id	people		parent	childTransfer	childTransfers
+transfers	parent_id	test_authors		parent	childTransfer	childTransfers
+transfers	parent_id	users		parent	childTransfer	childTransfers
+transfers	person_id	users		person	transferByPersonId	transfersByPersonId
+transfers	person_id	users	{"fieldName":"mine"}	mine	mine	transfersByPersonId
+transfers	reviewer_id	accounts		reviewer	reviewedTransfer	reviewedTransfers
+transfers	reviewer_id	categories		reviewer	reviewedTransfer	reviewedTransfers
+transfers	reviewer_id	owners		reviewer	reviewedTransfer	reviewedTransfers
+transfers	reviewer_id	people		reviewer	reviewedTransfer	reviewedTransfers
+transfers	reviewer_id	test_authors		reviewer	reviewedTransfer	reviewedTransfers
+transfers	reviewer_id	users		reviewer	reviewedTransfer	reviewedTransfers
+transfers	status_id	accounts	{"foreignSingleFieldName":"kid"}	status	kid	transfersByStatusId
+transfers	test_author_id	test_authors	{"foreignSingleFieldName":"kid"}	testAuthor	kid	transfers
+transfers	user_id	metadata		user	transferByUserId	transfersByUserId
+transfers	x_id	statuses		x	transferByXId	transfersByXId
+x_y_zs	ID	metadata		metadatumById	xYZById	xYZsById
+x_y_zs	Id	categories		categoryById	xYZById	xYZsById
+x_y_zs	Id	users		userById	xYZById	xYZsById
+x_y_zs	account_id	accounts		account	xYZ	xYZs
+x_y_zs	account_id	categories		account	xYZByAccountId	xYZsByAccountId
+x_y_zs	account_id	categories	{"foreignFieldName":"kids"}	account	kids	kids
+x_y_zs	account_id	items		account	xYZByAccountId	xYZsByAccountId
+x_y_zs	account_id	owners		account	xYZByAccountId	xYZsByAccountId
+x_y_zs	account_id	people		account	xYZByAccountId	xYZsByAccountId
+x_y_zs	account_id	test_authors		account	xYZByAccountId	xYZsByAccountId
+x_y_zs	account_id	users		account	xYZByAccountId	xYZsByAccountId
+x_y_zs	author_id	accounts		author	authoredXYZ	authoredXYZs
+x_y_zs	author_id	categories		author	authoredXYZ	authoredXYZs
+x_y_zs	author_id	owners		author	authoredXYZ	authoredXYZs
+x_y_zs	author_id	people		author	authoredXYZ	authoredXYZs
+x_y_zs	author_id	test_authors		author	authoredXYZ	authoredXYZs
+x_y_zs	author_id	users		author	authoredXYZ	authoredXYZs
+x_y_zs	author_id_	people	{"fieldName":"mine"}	mine	mine	xYZsByAuthorId_
+x_y_zs	author_id_	test_authors	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	testAuthorByAuthorId_	kid	kids
+x_y_zs	author_uuid	children		author	authoredXYZ	authoredXYZs
+x_y_zs	category_id	l_p_tokens		category	xYZByCategoryId	xYZsByCategoryId
+x_y_zs	category_id	people	{"fieldName":"mine"}	mine	mine	xYZsByCategoryId
+x_y_zs	category_id	users		category	xYZByCategoryId	xYZsByCategoryId
+x_y_zs	child_id	accounts		child	parentXYZ	parentXYZs
+x_y_zs	child_id	categories		child	parentXYZ	parentXYZs
+x_y_zs	child_id	metadata	{"foreignFieldName":"kids"}	child	kids	kids
+x_y_zs	child_id	owners		child	parentXYZ	parentXYZs
+x_y_zs	child_id	people		child	parentXYZ	parentXYZs
+x_y_zs	child_id	test_authors		child	parentXYZ	parentXYZs
+x_y_zs	child_id	users		child	parentXYZ	parentXYZs
+x_y_zs	child_id	xs	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	child	kid	kids
+x_y_zs	creator	children		childByCreator	xYZByCreator	xYZsByCreator
+x_y_zs	creator	children	{"foreignSingleFieldName":"kid"}	childByCreator	kid	xYZsByCreator
+x_y_zs	creator	l_p_tokens	{"foreignFieldName":"kids"}	lPTokenByCreator	kids	kids
+x_y_zs	creator	xs		xByCreator	xYZByCreator	xYZsByCreator
+x_y_zs	data_id	status	{"fieldName":"mine"}	mine	mine	xYZsByDataId
+x_y_zs	editor_id	accounts		editor	editedXYZ	editedXYZs
+x_y_zs	editor_id	categories		editor	editedXYZ	editedXYZs
+x_y_zs	editor_id	owners		editor	editedXYZ	editedXYZs
+x_y_zs	editor_id	people		editor	editedXYZ	editedXYZs
+x_y_zs	editor_id	statuses		editor	editedXYZ	editedXYZs
+x_y_zs	editor_id	test_authors		editor	editedXYZ	editedXYZs
+x_y_zs	editor_id	users		editor	editedXYZ	editedXYZs
+x_y_zs	editor_id	users	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	editor	kid	kids
+x_y_zs	lp_token_id	status	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	lpToken	kid	kids
+x_y_zs	metadata_id	categories	{"foreignFieldName":"kids"}	metadata	kids	kids
+x_y_zs	ownerFk	categories		owner	xYZByOwnerFk	xYZsByOwnerFk
+x_y_zs	ownerFk	items		owner	xYZByOwnerFk	xYZsByOwnerFk
+x_y_zs	ownerFk	status	{"foreignSingleFieldName":"kid"}	owner	kid	xYZsByOwnerFk
+x_y_zs	ownerFk	xs	{"foreignFieldName":"kids"}	owner	kids	kids
+x_y_zs	ownerID	children		childByOwnerId	xYZByOwnerId	xYZsByOwnerId
+x_y_zs	ownerID	l_p_tokens		lPTokenByOwnerId	xYZByOwnerId	xYZsByOwnerId
+x_y_zs	ownerId	accounts		owner	xYZByOwnerId	xYZsByOwnerId
+x_y_zs	ownerId	statuses		owner	xYZByOwnerId	xYZsByOwnerId
+x_y_zs	ownerPk	owners		owner	xYZ	xYZs
+x_y_zs	ownerUUID	owners	{"foreignFieldName":"kids","foreignSingleFieldName":"kid"}	owner	kid	kids
+x_y_zs	ownerUuid	people		owner	xYZByOwnerUuid	xYZsByOwnerUuid
+x_y_zs	owner_id	accounts		owner	xYZByOwnerId	xYZsByOwnerId
+x_y_zs	owner_id	categories		owner	xYZByOwnerId	xYZsByOwnerId
+x_y_zs	owner_id	owners		owner	xYZ	xYZs
+x_y_zs	owner_id	owners	{"fieldName":"mine"}	mine	xYZ	xYZs
+x_y_zs	owner_id	people		owner	xYZByOwnerId	xYZsByOwnerId
+x_y_zs	owner_id	test_authors		owner	xYZByOwnerId	xYZsByOwnerId
+x_y_zs	owner_id	users		owner	xYZByOwnerId	xYZsByOwnerId
+x_y_zs	owner_uuid	status		owner	xYZByOwnerUuid	xYZsByOwnerUuid
+x_y_zs	parent_id	accounts		parent	childXYZ	childXYZs
+x_y_zs	parent_id	categories		parent	childXYZ	childXYZs
+x_y_zs	parent_id	owners		parent	childXYZ	childXYZs
+x_y_zs	parent_id	people		parent	childXYZ	childXYZs
+x_y_zs	parent_id	test_authors		parent	childXYZ	childXYZs
+x_y_zs	parent_id	users		parent	childXYZ	childXYZs
+x_y_zs	person_id	metadata		person	xYZByPersonId	xYZsByPersonId
+x_y_zs	reviewer_id	accounts		reviewer	reviewedXYZ	reviewedXYZs
+x_y_zs	reviewer_id	categories		reviewer	reviewedXYZ	reviewedXYZs
+x_y_zs	reviewer_id	owners		reviewer	reviewedXYZ	reviewedXYZs
+x_y_zs	reviewer_id	people		reviewer	reviewedXYZ	reviewedXYZs
+x_y_zs	reviewer_id	test_authors		reviewer	reviewedXYZ	reviewedXYZs
+x_y_zs	reviewer_id	users		reviewer	reviewedXYZ	reviewedXYZs
+x_y_zs	test_author_id	accounts	{"foreignSingleFieldName":"kid"}	testAuthor	kid	xYZsByTestAuthorId
+x_y_zs	user_id	metadata	{"fieldName":"mine"}	mine	mine	xYZsByUserId
