@@ -25,6 +25,7 @@ mod schema;
 mod server;
 mod sql;
 mod validation;
+mod yargs;
 
 use std::sync::{
 	Arc,

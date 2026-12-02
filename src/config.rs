@@ -13,7 +13,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, builder::BoolishValueParser};
+
+use crate::yargs::{self, whole};
 
 /// Omnihedron — high-performance GraphQL query service for SubQuery indexers
 #[derive(Parser, Debug, Clone)]
@@ -30,63 +32,63 @@ pub struct Config {
 
 	// ── Server ─────────────────────────────────────────────────────────────────
 	/// Port to listen on
-	#[arg(short = 'p', long, env = "OMNIHEDRON_PORT")]
+	#[arg(short = 'p', long, env = "OMNIHEDRON_PORT", value_parser = whole::<u16>)]
 	pub port: Option<u16>,
 
 	/// Enable GraphiQL playground
-	#[arg(long, env = "OMNIHEDRON_PLAYGROUND", default_value_t = false)]
+	#[arg(long, env = "OMNIHEDRON_PLAYGROUND", default_value_t = false, num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
 	pub playground: bool,
 
 	/// Enable GraphQL subscriptions
-	#[arg(long, env = "OMNIHEDRON_SUBSCRIPTION", default_value_t = false)]
+	#[arg(long, env = "OMNIHEDRON_SUBSCRIPTION", default_value_t = false, num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
 	pub subscription: bool,
 
 	// ── Query limits ───────────────────────────────────────────────────────────
 	/// Max records returned per entity query (default: 100)
-	#[arg(long, env = "OMNIHEDRON_QUERY_LIMIT", default_value_t = 100)]
+	#[arg(long, env = "OMNIHEDRON_QUERY_LIMIT", default_value_t = 100, value_parser = whole::<usize>)]
 	pub query_limit: usize,
 
 	/// Max queries allowed in a single batch request
-	#[arg(long, env = "OMNIHEDRON_QUERY_BATCH_LIMIT")]
+	#[arg(long, env = "OMNIHEDRON_QUERY_BATCH_LIMIT", value_parser = whole::<usize>)]
 	pub query_batch_limit: Option<usize>,
 
 	/// Max query nesting depth
-	#[arg(long, env = "OMNIHEDRON_QUERY_DEPTH_LIMIT")]
+	#[arg(long, env = "OMNIHEDRON_QUERY_DEPTH_LIMIT", value_parser = whole::<usize>)]
 	pub query_depth_limit: Option<usize>,
 
 	/// Max field aliases per query
-	#[arg(long, env = "OMNIHEDRON_QUERY_ALIAS_LIMIT")]
+	#[arg(long, env = "OMNIHEDRON_QUERY_ALIAS_LIMIT", value_parser = whole::<usize>)]
 	pub query_alias_limit: Option<usize>,
 
 	/// Max query complexity score
-	#[arg(long, env = "OMNIHEDRON_QUERY_COMPLEXITY")]
+	#[arg(long, env = "OMNIHEDRON_QUERY_COMPLEXITY", value_parser = whole::<usize>)]
 	pub query_complexity: Option<usize>,
 
 	/// Query execution timeout in milliseconds (default: 10000)
-	#[arg(long, env = "OMNIHEDRON_QUERY_TIMEOUT", default_value_t = 10_000)]
+	#[arg(long, env = "OMNIHEDRON_QUERY_TIMEOUT", default_value_t = 10_000, value_parser = whole::<u64>)]
 	pub query_timeout: u64,
 
 	/// Disable all query limit protections
-	#[arg(long, env = "OMNIHEDRON_UNSAFE", default_value_t = false)]
+	#[arg(long = "unsafe", visible_alias = "unsafe-mode", env = "OMNIHEDRON_UNSAFE", default_value_t = false, num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
 	pub unsafe_mode: bool,
 
 	// ── Features ───────────────────────────────────────────────────────────────
 	/// Enable aggregation queries (default: true)
-	#[arg(long, env = "OMNIHEDRON_AGGREGATE", default_value_t = true)]
+	#[arg(long, env = "OMNIHEDRON_AGGREGATE", default_value_t = true, num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
 	pub aggregate: bool,
 
 	/// Enable dictionary optimisation for distinct queries
-	#[arg(long, env = "OMNIHEDRON_DICTIONARY_OPTIMISATION", default_value_t = false)]
+	#[arg(long, env = "OMNIHEDRON_DICTIONARY_OPTIMISATION", default_value_t = false, num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
 	pub dictionary_optimisation: bool,
 
 	/// Disable historical block-range filtering (_block_range @> N).
 	/// Use this when all tables are append-only and never updated, which
 	/// avoids a redundant per-row range check on every query.
-	#[arg(long, env = "OMNIHEDRON_NO_HISTORICAL", default_value_t = false)]
+	#[arg(long, env = "OMNIHEDRON_NO_HISTORICAL", default_value_t = false, num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
 	pub no_historical: bool,
 
 	/// Log SQL EXPLAIN output for each query
-	#[arg(long, env = "OMNIHEDRON_QUERY_EXPLAIN", default_value_t = false)]
+	#[arg(long, env = "OMNIHEDRON_QUERY_EXPLAIN", default_value_t = false, num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
 	pub query_explain: bool,
 
 	/// URL of the indexer service for metadata fallback
@@ -95,25 +97,25 @@ pub struct Config {
 
 	// ── Observability ─────────────────────────────────────────────────────────
 	/// Enable Prometheus metrics endpoint at /metrics
-	#[arg(long, env = "OMNIHEDRON_METRICS", default_value_t = true)]
+	#[arg(long, env = "OMNIHEDRON_METRICS", default_value_t = true, num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
 	pub metrics: bool,
 
 	/// Graceful shutdown timeout in seconds (default: 30)
-	#[arg(long, env = "OMNIHEDRON_SHUTDOWN_TIMEOUT", default_value_t = 30)]
+	#[arg(long, env = "OMNIHEDRON_SHUTDOWN_TIMEOUT", default_value_t = 30, value_parser = whole::<u64>)]
 	pub shutdown_timeout: u64,
 
 	// ── Schema reload ──────────────────────────────────────────────────────────
 	/// Disable hot schema reload via PostgreSQL LISTEN/NOTIFY
-	#[arg(long, env = "OMNIHEDRON_DISABLE_HOT_SCHEMA", default_value_t = false)]
+	#[arg(long, env = "OMNIHEDRON_DISABLE_HOT_SCHEMA", default_value_t = false, num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
 	pub disable_hot_schema: bool,
 
 	/// Schema listener keep-alive interval in milliseconds (default: 180000)
-	#[arg(long, env = "OMNIHEDRON_SL_KEEP_ALIVE_INTERVAL", default_value_t = 180_000)]
+	#[arg(long, env = "OMNIHEDRON_SL_KEEP_ALIVE_INTERVAL", default_value_t = 180_000, value_parser = whole::<u64>)]
 	pub sl_keep_alive_interval: u64,
 
 	// ── Database ───────────────────────────────────────────────────────────────
 	/// PostgreSQL max connection pool size (default: 10)
-	#[arg(long, env = "OMNIHEDRON_MAX_CONNECTION", default_value_t = 10)]
+	#[arg(long, env = "OMNIHEDRON_MAX_CONNECTION", default_value_t = 10, value_parser = whole::<usize>)]
 	pub max_connection: usize,
 
 	/// Path to PostgreSQL CA certificate
@@ -130,11 +132,11 @@ pub struct Config {
 
 	// ── Logging ────────────────────────────────────────────────────────────────
 	/// Log level: fatal|error|warn|info|debug|trace (default: info)
-	#[arg(long, env = "OMNIHEDRON_LOG_LEVEL", default_value = "info")]
+	#[arg(long, env = "OMNIHEDRON_LOG_LEVEL", default_value = "info", value_parser = ["fatal", "error", "warn", "info", "debug", "trace", "silent"])]
 	pub log_level: String,
 
 	/// Output format: json|colored (default: colored)
-	#[arg(long, env = "OMNIHEDRON_OUTPUT_FMT", default_value = "colored")]
+	#[arg(long, env = "OMNIHEDRON_OUTPUT_FMT", default_value = "colored", value_parser = ["json", "colored"])]
 	pub output_fmt: String,
 
 	/// Path to log file
@@ -142,8 +144,13 @@ pub struct Config {
 	pub log_path: Option<String>,
 
 	/// Enable log file rotation
-	#[arg(long, env = "OMNIHEDRON_LOG_ROTATE", default_value_t = false)]
+	#[arg(long, env = "OMNIHEDRON_LOG_ROTATE", default_value_t = false, num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
 	pub log_rotate: bool,
+
+	/// `NODE_ENV=production`, which the TypeScript service answers by turning introspection off.
+	/// Read from the environment after parsing, never from the command line.
+	#[arg(skip)]
+	pub production: bool,
 }
 
 /// Arguments for `omnihedron healthcheck`.
@@ -200,13 +207,20 @@ impl Cli {
 			.disable_help_subcommand(true)
 	}
 
-	pub fn try_parse_from<I, T>(itr: I) -> Result<Self, clap::Error>
+	/// Parse a command line the way the TypeScript service's yargs does, see [`crate::yargs`].
+	/// `env` supplies the `SUBQL_QUERY_*` variables.
+	pub fn try_parse_with_env<I, T>(
+		itr: I,
+		env: &dyn Fn(&str) -> Option<String>,
+	) -> Result<Self, clap::Error>
 	where
 		I: IntoIterator<Item = T>,
 		T: Into<std::ffi::OsString> + Clone,
 	{
 		let mut cmd = Self::command();
-		let mut matches = cmd.try_get_matches_from_mut(itr)?;
+		let args: Vec<String> =
+			itr.into_iter().map(|a| a.into().to_string_lossy().into_owned()).collect();
+		let mut matches = cmd.try_get_matches_from_mut(yargs::normalize(&cmd, &args, env))?;
 		let parsed = if matches.subcommand().is_some() {
 			Command::from_arg_matches_mut(&mut matches).map(Cli::Command)
 		} else {
@@ -215,8 +229,42 @@ impl Cli {
 		parsed.map_err(|e| e.format(&mut cmd))
 	}
 
+	/// [`Self::try_parse_with_env`] with no environment, for tests.
+	#[cfg(test)]
+	pub fn try_parse_from<I, T>(itr: I) -> Result<Self, clap::Error>
+	where
+		I: IntoIterator<Item = T>,
+		T: Into<std::ffi::OsString> + Clone,
+	{
+		Self::try_parse_with_env(itr, &|_| None)
+	}
+
 	pub fn parse() -> Self {
-		Self::try_parse_from(std::env::args_os()).unwrap_or_else(|e| e.exit())
+		let env = |name: &str| std::env::var(name).ok();
+		match Self::try_parse_with_env(std::env::args_os(), &env) {
+			Ok(Cli::Serve(mut cfg)) => {
+				cfg.apply_environment(&env);
+				Cli::Serve(cfg)
+			},
+			Ok(other) => other,
+			Err(e) => e.exit(),
+		}
+	}
+}
+
+impl Config {
+	/// The plain environment variables the TypeScript service reads through its `Config` class
+	/// (`process.env[KEY.toUpperCase()] ?? flag`): `NAME` replaces the project name, `PLAYGROUND`
+	/// turns the playground on whenever it is not empty (even `false`), and `NODE_ENV` set to
+	/// `production` turns introspection off.
+	pub fn apply_environment(&mut self, env: &dyn Fn(&str) -> Option<String>) {
+		if let Some(name) = env("NAME") {
+			self.name = name;
+		}
+		if let Some(playground) = env("PLAYGROUND") {
+			self.playground = !playground.is_empty();
+		}
+		self.production = env("NODE_ENV").as_deref() == Some("production");
 	}
 }
 
@@ -233,14 +281,24 @@ pub struct DbConfig {
 }
 
 impl DbConfig {
+	/// The connection settings, with the fallbacks node-postgres applies when the TypeScript
+	/// service passes `undefined`: `DB_*`, then libpq's `PG*`, then the defaults.
 	pub fn from_env() -> anyhow::Result<Self> {
+		Self::from_lookup(&|name| std::env::var(name).ok())
+	}
+
+	fn from_lookup(env: &dyn Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
+		let get = |db: &str, pg: &str| env(db).or_else(|| env(pg));
+		let user = get("DB_USER", "PGUSER")
+			.or_else(|| env("USER"))
+			.unwrap_or_else(|| "postgres".into());
 		Ok(Self {
-			host: std::env::var("DB_HOST").unwrap_or_else(|_| "localhost".into()),
-			host_read: std::env::var("DB_HOST_READ").ok(),
-			port: std::env::var("DB_PORT").unwrap_or_else(|_| "5432".into()).parse()?,
-			user: std::env::var("DB_USER").unwrap_or_else(|_| "postgres".into()),
-			password: std::env::var("DB_PASS").unwrap_or_default(),
-			database: std::env::var("DB_DATABASE").unwrap_or_else(|_| "postgres".into()),
+			host: get("DB_HOST", "PGHOST").unwrap_or_else(|| "localhost".into()),
+			host_read: env("DB_HOST_READ"),
+			port: get("DB_PORT", "PGPORT").unwrap_or_else(|| "5432".into()).parse()?,
+			password: get("DB_PASS", "PGPASSWORD").unwrap_or_default(),
+			database: get("DB_DATABASE", "PGDATABASE").unwrap_or_else(|| user.clone()),
+			user,
 		})
 	}
 }
@@ -344,5 +402,162 @@ mod tests {
 
 		let err = Cli::try_parse_from(["omnihedron"]).unwrap_err();
 		assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+	}
+
+	/// What the TypeScript service's yargs made of each command line, recorded by running the real
+	/// thing (`tests/fixtures/cli_ts_cases.json`, produced from the reference container).
+	#[test]
+	fn every_command_line_the_typescript_service_accepts_starts_the_same_way() {
+		use serde_json::{Map, Value, json};
+
+		// Command lines where yargs does something no one should copy: a name that comes out
+		// empty or as a list, a number that is NaN, a fraction or a negative, a repeated port.
+		let different = [
+			"name-short-glued",
+			"name-twice",
+			"name-dash-value",
+			"num/nan",
+			"num/float",
+			"num/negative",
+			"num/negative-eq",
+			"num/twice",
+			"num/port-big",
+			"env/query-limit-nan",
+			// `--unsafe-mode` is not a yargs option, but it is one of ours.
+			"unsafe-mode-rust-spelling",
+		];
+		let cases: Vec<Value> =
+			serde_json::from_str(include_str!("../tests/fixtures/cli_ts_cases.json")).unwrap();
+		assert!(cases.len() > 150);
+		for case in cases {
+			let id = case["id"].as_str().unwrap();
+			if different.contains(&id) {
+				continue;
+			}
+			let mut args = vec!["omnihedron".to_owned()];
+			args.extend(
+				case["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_owned()),
+			);
+			let env: std::collections::HashMap<String, String> = case["env"]
+				.as_object()
+				.unwrap()
+				.iter()
+				.map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
+				.collect();
+			let parsed = Cli::try_parse_with_env(args.clone(), &|k| env.get(k).cloned());
+			let ts = &case["ts"];
+			if !ts["ok"].as_bool().unwrap() {
+				assert!(
+					parsed.is_err(),
+					"{id}: yargs rejects {args:?} ({}) but we accept it",
+					ts["message"]
+				);
+				continue;
+			}
+			let Cli::Serve(cfg) =
+				parsed.unwrap_or_else(|e| panic!("{id}: yargs accepts {args:?}: {e}"))
+			else {
+				panic!("{id}: not a server command line");
+			};
+			let mut ours = Map::new();
+			let mut put = |key: &str, value: Value| {
+				ours.insert(key.to_owned(), value);
+			};
+			put("name", json!(cfg.name));
+			put("aggregate", json!(cfg.aggregate));
+			put("disable-hot-schema", json!(cfg.disable_hot_schema));
+			put("dictionary-optimisation", json!(cfg.dictionary_optimisation));
+			put("log-level", json!(cfg.log_level));
+			put("log-rotate", json!(cfg.log_rotate));
+			put("max-connection", json!(cfg.max_connection));
+			put("output-fmt", json!(cfg.output_fmt));
+			put("playground", json!(cfg.playground));
+			put("query-limit", json!(cfg.query_limit));
+			put("query-timeout", json!(cfg.query_timeout));
+			put("query-explain", json!(cfg.query_explain));
+			put("unsafe", json!(cfg.unsafe_mode));
+			put("subscription", json!(cfg.subscription));
+			put("sl-keep-alive-interval", json!(cfg.sl_keep_alive_interval));
+			for (key, value) in [
+				("indexer", cfg.indexer.as_ref().map(|v| json!(v))),
+				("log-path", cfg.log_path.as_ref().map(|v| json!(v))),
+				("pg-ca", cfg.pg_ca.as_ref().map(|v| json!(v))),
+				("pg-key", cfg.pg_key.as_ref().map(|v| json!(v))),
+				("pg-cert", cfg.pg_cert.as_ref().map(|v| json!(v))),
+				("port", cfg.port.map(|v| json!(v))),
+				("query-batch-limit", cfg.query_batch_limit.map(|v| json!(v))),
+				("query-depth-limit", cfg.query_depth_limit.map(|v| json!(v))),
+				("query-alias-limit", cfg.query_alias_limit.map(|v| json!(v))),
+				("query-complexity", cfg.query_complexity.map(|v| json!(v))),
+			] {
+				if let Some(value) = value {
+					put(key, value);
+				}
+			}
+			// yargs leaves the booleans nobody set undefined, and options we do not mirror are
+			// not compared.
+			for (key, expected) in ts["values"].as_object().unwrap() {
+				if key == "_" || key == "__unknown" {
+					continue;
+				}
+				assert_eq!(ours.get(key), Some(expected), "{id}: {args:?} {key}");
+			}
+			for (key, ours) in &ours {
+				if !ts["values"].as_object().unwrap().contains_key(key) {
+					assert!(
+						ours == &json!(false) || ours.is_null(),
+						"{id}: {args:?} we set {key} = {ours} but yargs left it unset"
+					);
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn the_other_environment_variables_work_like_the_typescript_service() {
+		let mut cfg = match Cli::try_parse_from(["omnihedron", "--name", "app"]).unwrap() {
+			Cli::Serve(cfg) => cfg,
+			other => panic!("{other:?}"),
+		};
+		let env = |pairs: &'static [(&'static str, &'static str)]| {
+			move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+		};
+		cfg.apply_environment(&env(&[]));
+		assert_eq!((cfg.name.as_str(), cfg.playground, cfg.production), ("app", false, false));
+		cfg.apply_environment(&env(&[
+			("NAME", "other"),
+			("PLAYGROUND", "false"),
+			("NODE_ENV", "production"),
+		]));
+		assert_eq!((cfg.name.as_str(), cfg.playground, cfg.production), ("other", true, true));
+		cfg.apply_environment(&env(&[("PLAYGROUND", ""), ("NODE_ENV", "development")]));
+		assert_eq!((cfg.playground, cfg.production), (false, false));
+	}
+
+	#[test]
+	fn database_settings_fall_back_like_node_postgres() {
+		let lookup = |pairs: &'static [(&'static str, &'static str)]| {
+			move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+		};
+		let db = DbConfig::from_lookup(&lookup(&[])).unwrap();
+		assert_eq!((db.host.as_str(), db.port, db.password.as_str()), ("localhost", 5432, ""));
+		let db = DbConfig::from_lookup(&lookup(&[
+			("PGHOST", "pg"),
+			("PGUSER", "u"),
+			("PGPORT", "6543"),
+		]))
+		.unwrap();
+		assert_eq!(
+			(db.host.as_str(), db.port, db.user.as_str(), db.database.as_str()),
+			("pg", 6543, "u", "u")
+		);
+		let db = DbConfig::from_lookup(&lookup(&[
+			("DB_HOST", "a"),
+			("PGHOST", "b"),
+			("DB_USER", "x"),
+			("DB_DATABASE", "d"),
+		]))
+		.unwrap();
+		assert_eq!((db.host.as_str(), db.user.as_str(), db.database.as_str()), ("a", "x", "d"));
 	}
 }
