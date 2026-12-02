@@ -296,17 +296,20 @@ mod tests {
 
 	#[test]
 	fn size_limit_is_100_kib_inclusive() {
-		let mut data = br#"{"query":"#.to_vec();
-		data.resize(BODY_LIMIT - 2, b' ');
-		data.extend_from_slice(b"\"\"}");
+		let padded = |len: usize| {
+			let mut data = br#"{"query":"{ a } #"#.to_vec();
+			data.resize(len - 2, b'x');
+			data.extend_from_slice(b"\"}");
+			data
+		};
+		let data = padded(BODY_LIMIT + 1);
 		assert_eq!(data.len(), BODY_LIMIT + 1);
 		let error = body(JSON, None, &data).unwrap_err();
 		assert_eq!(
 			(error.status, error.body()),
 			(413, r#"{"statusCode":413,"message":"request entity too large"}"#.into())
 		);
-		data.pop();
-		assert!(body(JSON, None, &data).is_ok());
+		assert!(body(JSON, None, &padded(BODY_LIMIT)).is_ok());
 	}
 
 	#[test]

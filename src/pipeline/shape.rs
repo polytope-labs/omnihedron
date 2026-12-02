@@ -110,17 +110,20 @@ pub fn order_root(data: &mut Value, keys: &[Name]) {
 /// object that holds them, or the whole `data` when it is a root field.
 ///
 /// The engine drops such a field's key and keeps going, so the holder is found by the path of the
-/// error. A holder that is itself non-null would propagate further; the schema has few of those
-/// and the only way to reach one is a failing database, so the null stops at the first holder.
+/// error. An error whose field is still there, with a `null`, belongs to a nullable field that was
+/// already handled. A holder that is itself non-null would propagate further; the schema has few of
+/// those and the only way to reach one is a failing database, so the null stops at the first
+/// holder.
 pub fn null_holders(data: &mut Value, errors: &[ServerError]) {
 	for error in errors {
-		match error.path.len() {
-			0 => {},
-			1 => *data = Value::Null,
-			n =>
-				if let Some(slot) = descend(data, &error.path[..n - 1]) {
-					*slot = Value::Null;
-				},
+		let n = error.path.len();
+		if n == 0 || descend(data, &error.path).is_some() {
+			continue;
+		}
+		if n == 1 {
+			*data = Value::Null;
+		} else if let Some(slot) = descend(data, &error.path[..n - 1]) {
+			*slot = Value::Null;
 		}
 	}
 }
@@ -203,12 +206,19 @@ mod tests {
 			PathSegment::Field("a".into()),
 			PathSegment::Field("nodes".into()),
 			PathSegment::Index(1),
-			PathSegment::Field("id".into()),
+			PathSegment::Field("name".into()),
 		];
 		null_holders(&mut data, &[error_at(path)]);
 		assert_eq!(data.to_string(), r#"{a: {nodes: [{id: 1}, null]}}"#);
 		let mut data = value!({ "a": 1 });
-		null_holders(&mut data, &[error_at(vec![PathSegment::Field("a".into())])]);
+		null_holders(&mut data, &[error_at(vec![PathSegment::Field("b".into())])]);
 		assert_eq!(data, Value::Null);
+	}
+
+	#[test]
+	fn a_nullable_failure_that_is_already_null_changes_nothing() {
+		let mut data = value!({ "a": null, "b": 1 });
+		null_holders(&mut data, &[error_at(vec![PathSegment::Field("a".into())])]);
+		assert_eq!(data.to_string(), "{a: null, b: 1}");
 	}
 }

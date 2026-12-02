@@ -672,3 +672,395 @@ fn classify_query(query: &str) -> &'static str {
 		"single"
 	}
 }
+
+#[cfg(test)]
+mod tests {
+	use async_graphql::dynamic::{
+		Field, FieldFuture, FieldValue, InputValue, Object, Schema, TypeRef,
+	};
+	use serde_json::json;
+
+	use super::*;
+	use crate::{
+		config::Cli, pipeline::ext::PipelineExtension, validation::guard::MAX_RECURSION_DEPTH,
+	};
+
+	fn value_field(name: &str, ty: TypeRef, result: Result<i32, &'static str>) -> Field {
+		Field::new(name, ty, move |_| {
+			FieldFuture::new(async move {
+				match result {
+					Ok(n) => Ok(Some(FieldValue::value(n))),
+					Err(message) => Err(async_graphql::Error::new(message)),
+				}
+			})
+		})
+	}
+
+	/// `Query { ok slow boom boomNn obj list(first: Int) eq(first: Int) }`, where `boom*` fail,
+	/// `slow` finishes after everything else and `obj { x bad badNn }` fails below the root.
+	fn schema() -> Schema {
+		let int = || TypeRef::named(TypeRef::INT);
+		let obj = Object::new("Obj")
+			.field(value_field("x", int(), Ok(1)))
+			.field(value_field("bad", int(), Err("bad field")))
+			.field(value_field("badNn", TypeRef::named_nn(TypeRef::INT), Err("bad non-null")));
+		let slow = Field::new("slow", int(), |_| {
+			FieldFuture::new(async {
+				tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+				Ok(Some(FieldValue::value(2)))
+			})
+		});
+		let eq = Field::new("eq", int(), |ctx| {
+			FieldFuture::new(async move {
+				let first = ctx.args.get("first").map(|v| v.i64()).transpose()?;
+				Ok(first.map(FieldValue::value))
+			})
+		})
+		.argument(InputValue::new("first", int()));
+		let query = Object::new("Query")
+			.field(value_field("ok", int(), Ok(1)))
+			.field(slow)
+			.field(value_field("boom", int(), Err("boom")))
+			.field(value_field("boomNn", TypeRef::named_nn(TypeRef::INT), Err("boom non-null")))
+			.field(Field::new("obj", TypeRef::named("Obj"), |_| {
+				FieldFuture::new(async { Ok(Some(FieldValue::NULL.with_type("Obj"))) })
+			}))
+			.field(eq);
+		Schema::build("Query", None, None)
+			.register(obj)
+			.register(query)
+			.extension(PipelineExtension)
+			.limit_recursive_depth(MAX_RECURSION_DEPTH)
+			.finish()
+			.expect("test schema")
+	}
+
+	fn config(flags: &[&str]) -> Config {
+		let args = ["omnihedron", "--name", "t"].into_iter().chain(flags.iter().copied());
+		match Cli::try_parse_from(args).expect("flags") {
+			Cli::Serve(cfg) => *cfg,
+			other => panic!("expected serve, got {other:?}"),
+		}
+	}
+
+	struct Run {
+		status: u16,
+		headers: Vec<(&'static str, String)>,
+		body: Json,
+		text: String,
+	}
+
+	impl Run {
+		fn header(&self, name: &str) -> Option<&str> {
+			self.headers.iter().rev().find(|(n, _)| *n == name).map(|(_, v)| v.as_str())
+		}
+	}
+
+	async fn run_with(flags: &[&str], method: Method, payload: Json) -> Run {
+		let cfg = config(flags);
+		let apq = ApqCache::default();
+		let ctx = Ctx { schema: schema(), cfg: &cfg, pool: None, apq: &apq };
+		let reply = run_http_query(&ctx, &method, payload).await;
+		Run {
+			status: reply.status,
+			headers: reply.headers,
+			body: serde_json::from_str(&reply.body).unwrap_or(Json::Null),
+			text: reply.body,
+		}
+	}
+
+	async fn run(query: &str) -> Run {
+		run_with(&[], Method::POST, json!({ "query": query })).await
+	}
+
+	fn code(run: &Run) -> &str {
+		run.body["errors"][0]["extensions"]["code"].as_str().unwrap_or_default()
+	}
+
+	#[tokio::test]
+	async fn root_fields_come_back_in_query_order() {
+		let r = run("{ slow ok }").await;
+		assert_eq!(r.text, "{\"data\":{\"slow\":2,\"ok\":1}}\n");
+		let r = run("{ a: ok ... { z: slow } b: ok } ").await;
+		assert_eq!(r.text, "{\"data\":{\"a\":1,\"z\":2,\"b\":1}}\n");
+	}
+
+	#[tokio::test]
+	async fn a_failing_nullable_field_is_null_with_a_path() {
+		let r = run("{ boom ok }").await;
+		assert_eq!(r.status, 200);
+		assert_eq!(r.body["data"], json!({ "boom": null, "ok": 1 }));
+		let error = &r.body["errors"][0];
+		assert_eq!(error["message"], "boom");
+		assert_eq!(error["path"], json!(["boom"]));
+		assert_eq!(error["locations"], json!([{ "line": 1, "column": 3 }]));
+		assert_eq!(error["extensions"]["code"], "INTERNAL_SERVER_ERROR");
+		// A response with errors is not cacheable.
+		assert_eq!(r.header("cache-control"), None);
+		// `errors` precedes `data`, as in Apollo's response.
+		assert!(r.text.starts_with("{\"errors\":"), "{}", r.text);
+	}
+
+	#[tokio::test]
+	async fn a_failing_non_null_field_nulls_its_holder() {
+		let r = run("{ boomNn ok }").await;
+		assert_eq!((r.status, &r.body["data"]), (200, &Json::Null));
+		assert_eq!(r.body["errors"][0]["path"], json!(["boomNn"]));
+		let r = run("{ obj { x badNn } ok }").await;
+		assert_eq!(r.body["data"], json!({ "obj": null, "ok": 1 }));
+		let r = run("{ obj { x bad } }").await;
+		assert_eq!(r.body["data"], json!({ "obj": { "x": 1, "bad": null } }));
+		assert_eq!(r.body["errors"][0]["path"], json!(["obj", "bad"]));
+	}
+
+	#[tokio::test]
+	async fn errors_follow_the_order_of_the_query() {
+		let r = run("{ b: boom ok a: boom }").await;
+		let paths: Vec<_> = r.body["errors"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|e| e["path"][0].clone())
+			.collect();
+		assert_eq!(paths, [json!("b"), json!("a")]);
+	}
+
+	#[tokio::test]
+	async fn request_errors_are_400_without_data() {
+		for (query, expected) in [
+			("{ ok ", "GRAPHQL_PARSE_FAILED"),
+			("{ nope }", "GRAPHQL_VALIDATION_FAILED"),
+			("{ ok(nope: 1) }", "GRAPHQL_VALIDATION_FAILED"),
+			("query A { ok } query B { ok }", INTERNAL_SERVER_ERROR),
+			("query($f: Int) { ok }", "GRAPHQL_VALIDATION_FAILED"),
+			("mutation { ok }", INTERNAL_SERVER_ERROR),
+			("{ ...A } fragment A on Query { ...A }", "GRAPHQL_VALIDATION_FAILED"),
+		] {
+			let r = run(query).await;
+			assert_eq!(r.status, 400, "{query}: {}", r.text);
+			assert!(r.body.get("data").is_none(), "{query}: {}", r.text);
+			assert_eq!(code(&r), expected, "{query}");
+			assert!(r.body["errors"][0].get("locations").is_none(), "{query}");
+		}
+	}
+
+	#[tokio::test]
+	async fn variables_are_coerced_before_the_engine_sees_them() {
+		let q = "query($f: Int) { eq(first: $f) }";
+		let r = run_with(&[], Method::POST, json!({ "query": q, "variables": { "f": 7 } })).await;
+		assert_eq!(r.body["data"], json!({ "eq": 7 }));
+		// `2.0` is a whole number, so it is an Int.
+		let body = br#"{"query":"query($f: Int) { eq(first: $f) }","variables":{"f":2.0}}"#;
+		let r = run_with(&[], Method::POST, serde_json::from_slice(body).unwrap()).await;
+		assert_eq!(r.body["data"], json!({ "eq": 2 }));
+		for bad in [json!(99999999999_i64), json!("1"), json!(1.5), json!(true)] {
+			let r =
+				run_with(&[], Method::POST, json!({ "query": q, "variables": { "f": bad } })).await;
+			assert_eq!((r.status, code(&r)), (400, "BAD_USER_INPUT"), "{bad}");
+			assert!(r.body.get("data").is_none());
+		}
+	}
+
+	#[tokio::test]
+	async fn skip_and_include_see_variable_defaults() {
+		let q = "query($w: Boolean = true) { ok @include(if: $w) slow @skip(if: $w) }";
+		assert_eq!(run(q).await.body["data"], json!({ "ok": 1 }));
+		let r =
+			run_with(&[], Method::POST, json!({ "query": q, "variables": { "w": false } })).await;
+		assert_eq!(r.body["data"], json!({ "slow": 2 }));
+		// Everything skipped selects nothing.
+		let r = run("{ ok @skip(if: true) }").await;
+		assert_eq!(r.text, "{\"data\":{}}\n");
+	}
+
+	#[tokio::test]
+	async fn an_unset_variable_is_not_filled_in() {
+		let q = "query($f: Int) { eq(first: $f) }";
+		let r = run(q).await;
+		assert_eq!(r.body["data"], json!({ "eq": null }));
+	}
+
+	#[tokio::test]
+	async fn variables_may_be_a_json_string() {
+		let q = "query($f: Int) { eq(first: $f) }";
+		let r = run_with(&[], Method::POST, json!({ "query": q, "variables": "{\"f\":3}" })).await;
+		assert_eq!(r.body["data"], json!({ "eq": 3 }));
+		let r = run_with(&[], Method::POST, json!({ "query": q, "variables": "{f" })).await;
+		assert_eq!((r.status, r.text.as_str()), (400, "Variables are invalid JSON."));
+	}
+
+	#[tokio::test]
+	async fn int_literals_are_32_bit() {
+		let r = run("{ eq(first: 99999999999) }").await;
+		assert_eq!((r.status, code(&r)), (400, "GRAPHQL_VALIDATION_FAILED"));
+		assert_eq!(
+			r.body["errors"][0]["message"],
+			"Int cannot represent non 32-bit signed integer value: 99999999999"
+		);
+		assert_eq!(run("{ eq(first: 2147483647) }").await.status, 200);
+	}
+
+	#[tokio::test]
+	async fn cache_control_only_on_successful_single_queries() {
+		assert_eq!(run("{ ok }").await.header("cache-control"), Some("max-age=5, public"));
+		assert_eq!(run("{ __typename }").await.header("cache-control"), None);
+		assert_eq!(run("{ nope }").await.header("cache-control"), None);
+		let batch = run_with(&[], Method::POST, json!([{ "query": "{ ok }" }])).await;
+		assert_eq!(batch.header("cache-control"), None);
+		let get = run_with(&[], Method::GET, json!({ "query": "{ ok }" })).await;
+		assert_eq!(get.header("cache-control"), Some("max-age=5, public"));
+	}
+
+	#[tokio::test]
+	async fn the_complexity_header_is_always_sent() {
+		assert_eq!(run("{ ok slow }").await.header("query-complexity"), Some("2"));
+		assert_eq!(run("{ __typename }").await.header("query-complexity"), Some("0"));
+		assert_eq!(run("{ nope }").await.header("query-complexity"), Some("undefined"));
+		let r =
+			run_with(&["--query-complexity", "5"], Method::POST, json!({"query": "{ ok }"})).await;
+		assert_eq!(r.header("max-query-complexity"), Some("5"));
+	}
+
+	#[tokio::test]
+	async fn limits_reject_with_400_and_apply_in_unsafe_mode() {
+		let post = |q: &str| json!({ "query": q });
+		for flags in
+			[&["--query-complexity", "1"][..], &["--query-complexity", "1", "--unsafe-mode"]]
+		{
+			let r = run_with(flags, Method::POST, post("{ ok slow }")).await;
+			assert_eq!((r.status, code(&r)), (400, INTERNAL_SERVER_ERROR), "{flags:?}");
+			assert_eq!(
+				r.body["errors"][0]["message"],
+				"Sorry, too complicated query! Current 2 is over 1 that is the max allowed complexity."
+			);
+			assert_eq!(r.header("query-complexity"), Some("2"));
+			assert_eq!(run_with(flags, Method::POST, post("{ ok }")).await.status, 200);
+		}
+		let r = run_with(&["--query-depth-limit", "0"], Method::POST, post("{ obj { x } }")).await;
+		assert_eq!(
+			(r.status, r.body["errors"][0]["message"].as_str()),
+			(400, Some("Query is too deep. Maximum depth allowed is 0."))
+		);
+		let r =
+			run_with(&["--query-alias-limit", "1"], Method::POST, post("{ a: ok b: ok }")).await;
+		assert_eq!(
+			(r.status, r.body["errors"][0]["message"].as_str()),
+			(400, Some("Alias limit exceeded"))
+		);
+	}
+
+	#[tokio::test]
+	async fn validation_errors_win_over_limits() {
+		let r = run_with(
+			&["--query-depth-limit", "0"],
+			Method::POST,
+			json!({"query": "{ obj { nope } }"}),
+		)
+		.await;
+		assert_eq!(code(&r), "GRAPHQL_VALIDATION_FAILED");
+	}
+
+	#[tokio::test]
+	async fn batches_run_every_item_and_always_answer_200() {
+		let batch =
+			json!([{ "query": "{ ok }" }, { "query": "{ nope }" }, { "query": "{ ok" }, {}]);
+		let r = run_with(&[], Method::POST, batch).await;
+		assert_eq!(r.status, 200);
+		let items = r.body.as_array().unwrap();
+		assert_eq!(items[0], json!({ "data": { "ok": 1 } }));
+		assert_eq!(items[1]["errors"][0]["extensions"]["code"], "GRAPHQL_VALIDATION_FAILED");
+		assert_eq!(items[2]["errors"][0]["extensions"]["code"], "GRAPHQL_PARSE_FAILED");
+		assert!(
+			items[3]["errors"][0]["message"]
+				.as_str()
+				.unwrap()
+				.starts_with("GraphQL operations must contain")
+		);
+		// A null item takes the whole request down.
+		let r = run_with(&[], Method::POST, json!([{ "query": "{ ok }" }, null])).await;
+		assert_eq!(r.status, 500);
+	}
+
+	#[tokio::test]
+	async fn http_level_errors_are_plain_text() {
+		let r = run_with(&[], Method::POST, json!({})).await;
+		assert_eq!(
+			(r.status, r.text.as_str()),
+			(400, "POST body missing, invalid Content-Type, or JSON object has no keys.")
+		);
+		let r = run_with(&[], Method::POST, json!([])).await;
+		assert_eq!(r.status, 400);
+		let r = run_with(&[], Method::GET, json!({})).await;
+		assert_eq!((r.status, r.text.as_str()), (400, "GET query missing."));
+		let r = run_with(&[], Method::PUT, json!({ "query": "{ ok }" })).await;
+		assert_eq!((r.status, r.header("allow")), (405, Some("GET, POST")));
+		let r = run_with(&[], Method::POST, json!({ "query": 5 })).await;
+		assert_eq!((r.status, r.text.as_str()), (400, "GraphQL queries must be strings."));
+		let r = run_with(&[], Method::POST, json!({ "query": "{ ok }", "extensions": "{x" })).await;
+		assert_eq!((r.status, r.text.as_str()), (400, "Extensions are invalid JSON."));
+	}
+
+	#[tokio::test]
+	async fn persisted_queries_register_on_first_use() {
+		use sha2::{Digest, Sha256};
+		let query = "{ ok } # persisted";
+		let hash = hex::encode(Sha256::digest(query.as_bytes()));
+		let ext = json!({ "persistedQuery": { "version": 1, "sha256Hash": hash } });
+		let cfg = config(&[]);
+		let apq = ApqCache::default();
+		let ctx = Ctx { schema: schema(), cfg: &cfg, pool: None, apq: &apq };
+		let send = |body: Json| {
+			let ctx = &ctx;
+			async move {
+				let r = run_http_query(ctx, &Method::POST, body).await;
+				(r.status, r.headers, serde_json::from_str::<Json>(&r.body).unwrap())
+			}
+		};
+		let (status, headers, body) = send(json!({ "extensions": ext })).await;
+		assert_eq!(status, 200);
+		assert_eq!(body["errors"][0]["message"], "PersistedQueryNotFound");
+		assert_eq!(body["errors"][0]["extensions"]["code"], "PERSISTED_QUERY_NOT_FOUND");
+		assert!(headers.contains(&("cache-control", "private, no-cache, must-revalidate".into())));
+		let (status, _, body) = send(json!({ "query": query, "extensions": ext })).await;
+		assert_eq!((status, &body["data"]), (200, &json!({ "ok": 1 })));
+		let (status, _, body) = send(json!({ "extensions": ext })).await;
+		assert_eq!((status, &body["data"]), (200, &json!({ "ok": 1 })));
+		let wrong = json!({ "persistedQuery": { "version": 1, "sha256Hash": "0".repeat(64) } });
+		let (status, _, body) = send(json!({ "query": query, "extensions": wrong })).await;
+		assert_eq!(
+			(status, body["errors"][0]["message"].as_str()),
+			(400, Some("provided sha does not match query"))
+		);
+		let (status, _, body) =
+			send(json!({ "extensions": { "persistedQuery": { "version": 2 } } })).await;
+		assert_eq!(
+			(status, body["errors"][0]["message"].as_str()),
+			(400, Some("Unsupported persisted query version"))
+		);
+	}
+
+	#[tokio::test]
+	async fn operation_selection_follows_graphql_js() {
+		let q = "query A { ok } query B { slow }";
+		let r = run_with(&[], Method::POST, json!({ "query": q, "operationName": "B" })).await;
+		assert_eq!(r.body["data"], json!({ "slow": 2 }));
+		let r = run_with(&[], Method::POST, json!({ "query": q, "operationName": "C" })).await;
+		assert_eq!(
+			(r.status, r.body["errors"][0]["message"].as_str()),
+			(400, Some("Unknown operation named \"C\"."))
+		);
+		let r = run_with(&[], Method::POST, json!({ "query": q })).await;
+		assert_eq!(
+			r.body["errors"][0]["message"],
+			"Must provide operation name if query contains multiple operations."
+		);
+		// Only the selected operation is measured by the complexity limit.
+		let r = run_with(
+			&["--query-complexity", "1"],
+			Method::POST,
+			json!({ "query": q, "operationName": "A" }),
+		)
+		.await;
+		assert_eq!(r.status, 200);
+	}
+}

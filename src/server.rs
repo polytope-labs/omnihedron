@@ -630,10 +630,11 @@ mod tests {
 		}
 
 		let app = Router::new()
-			.route("/", post(|| async { "ok" }))
-			.route("/ws", get(|| async { "ok" }))
+			.route("/", any(|| async { "ok" }))
+			.route("/ws", any(|| async { "ok" }))
+			.fallback(|| async { "ok" })
 			.layer(middleware::from_fn(expose_labels));
-		let infra = Router::new().route("/health", get(|| async { "ok" }));
+		let infra = Router::new().route("/health", any(|| async { "ok" }));
 		Router::new().merge(infra).merge(app).layer(CompressionLayer::new())
 	}
 
@@ -660,20 +661,57 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn method_not_allowed_keeps_route_template() {
+	async fn every_method_reaches_the_graphql_route() {
 		let (status, method, path) = labels("GET", "/").await;
-		assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
-		assert_eq!(method.as_deref(), Some("GET"));
-		assert_eq!(path.as_deref(), Some("/"));
+		assert_eq!(status, StatusCode::OK);
+		assert_eq!((method.as_deref(), path.as_deref()), (Some("GET"), Some("/")));
 	}
 
 	#[tokio::test]
-	async fn unknown_paths_collapse_into_one_label() {
-		for uri in ["/.env", "/.git/config", "/.aws/credentials%2esecret", "/a/b/c/d"] {
+	async fn other_paths_are_graphql_too_and_collapse_into_one_label() {
+		for uri in ["/.env", "/.git/config", "/.aws/credentials%2esecret", "/a/b/c/d", "/graphql"] {
 			let (status, _, path) = labels("GET", uri).await;
-			assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+			assert_eq!(status, StatusCode::OK, "{uri}");
 			assert_eq!(path.as_deref(), Some(UNMATCHED_PATH_LABEL), "{uri}");
 		}
+	}
+
+	fn accept(value: &str) -> HeaderMap {
+		let mut headers = HeaderMap::new();
+		headers.insert(header::ACCEPT, value.parse().unwrap());
+		headers
+	}
+
+	#[test]
+	fn the_playground_is_for_clients_that_list_html_first() {
+		assert!(prefers_html(&accept("text/html")));
+		assert!(prefers_html(&accept("text/html,application/xhtml+xml,*/*;q=0.8")));
+		assert!(prefers_html(&accept("application/json;q=0.5, text/html")));
+		assert!(!prefers_html(&accept("application/json")));
+		assert!(!prefers_html(&accept("*/*")));
+		assert!(!prefers_html(&accept("text/html;q=0.5, application/json")));
+		assert!(!prefers_html(&HeaderMap::new()));
+	}
+
+	#[test]
+	fn a_preflight_echoes_the_requested_headers() {
+		let mut request = HeaderMap::new();
+		request.insert(
+			header::ACCESS_CONTROL_REQUEST_HEADERS,
+			"content-type,authorization".parse().unwrap(),
+		);
+		let response = preflight(&request);
+		let h = response.headers();
+		assert_eq!(response.status(), StatusCode::NO_CONTENT);
+		assert_eq!(h[header::ACCESS_CONTROL_ALLOW_HEADERS], "content-type,authorization");
+		assert_eq!(h[header::ACCESS_CONTROL_ALLOW_METHODS], "GET,HEAD,PUT,PATCH,POST,DELETE");
+		assert_eq!(h[header::VARY], "Access-Control-Request-Headers");
+		assert!(
+			preflight(&HeaderMap::new())
+				.headers()
+				.get(header::ACCESS_CONTROL_ALLOW_HEADERS)
+				.is_none()
+		);
 	}
 
 	#[tokio::test]

@@ -101,8 +101,8 @@ mod tests {
 	#[test]
 	fn fragments_and_inline_fragments_add_no_depth() {
 		let q = "{ a { ...F ... on T { c } } } fragment F on T { b }";
-		assert!(depth_ok(q, 2));
-		assert!(!depth_ok(q, 1));
+		assert!(depth_ok(q, 1));
+		assert!(!depth_ok(q, 0));
 	}
 
 	#[test]

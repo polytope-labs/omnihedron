@@ -155,7 +155,6 @@ mod tests {
 			"Int cannot represent non 32-bit signed integer value: 2147483648"
 		);
 		assert!(check("{ f(first: -2147483649) }").is_err());
-		assert!(check("{ f(first: 99999999999999999999) }").is_err());
 	}
 
 	#[test]

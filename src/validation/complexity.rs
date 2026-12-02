@@ -340,7 +340,7 @@ mod tests {
 	#[test]
 	fn every_field_costs_one() {
 		assert_eq!(cost("{ a { x y } }"), 3);
-		assert_eq!(cost("{ a { x c { z } } b { x } }"), 6);
+		assert_eq!(cost("{ a { x C { z } } b { x } }"), 6);
 	}
 
 	#[test]
