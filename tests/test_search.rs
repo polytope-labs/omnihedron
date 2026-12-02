@@ -17,7 +17,8 @@
 //!
 //! The test fixture creates a `search_test_books(search text)` function
 //! with a `@name search_test_books` comment, replicating SubQuery's
-//! `@fullText(fields: ["title"])` pattern.
+//! `@fullText(fields: ["title"])` pattern. The root field is the camel-cased name,
+//! `searchTestBooks`, as in the reference service.
 
 #[allow(unused)]
 mod common;
@@ -36,7 +37,7 @@ async fn test_fulltext_search_basic() {
 	}
 
 	let query = r#"{
-        search_test_books(search: "Book") {
+        searchTestBooks(search: "Book") {
             nodes { id title }
             totalCount
         }
@@ -52,7 +53,7 @@ async fn test_fulltext_search_basic() {
 	);
 
 	let total = resp
-		.pointer("/data/search_test_books/totalCount")
+		.pointer("/data/searchTestBooks/totalCount")
 		.and_then(|v| v.as_i64())
 		.unwrap_or(0);
 	assert!(total > 0, "search for 'Book' should return results, got {total}");
@@ -71,7 +72,7 @@ async fn test_fulltext_search_no_match() {
 	}
 
 	let query = r#"{
-        search_test_books(search: "zzzznonexistent") {
+        searchTestBooks(search: "zzzznonexistent") {
             totalCount
         }
     }"#;
@@ -86,7 +87,7 @@ async fn test_fulltext_search_no_match() {
 	);
 
 	let total = resp
-		.pointer("/data/search_test_books/totalCount")
+		.pointer("/data/searchTestBooks/totalCount")
 		.and_then(|v| v.as_i64())
 		.unwrap_or(-1);
 	assert_eq!(total, 0, "search for non-existent term should return 0");
@@ -122,8 +123,8 @@ async fn test_fulltext_search_introspection() {
 		.unwrap_or_default();
 
 	assert!(
-		fields.contains(&"search_test_books".to_string()),
-		"search_test_books should be in root query fields: {fields:?}"
+		fields.contains(&"searchTestBooks".to_string()),
+		"searchTestBooks should be in root query fields: {fields:?}"
 	);
 
 	println!("fulltext search introspection: field present ✓");
