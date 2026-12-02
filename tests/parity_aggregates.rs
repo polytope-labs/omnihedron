@@ -573,41 +573,27 @@ async fn f20_what_ts_rejects() {
 	.await;
 }
 
-/// The `_GlobalGroupBy` value of the `rewindTimestamp` column, however a side spells it.
-async fn rewind_timestamp_value(client: &TestClient) -> String {
-	let resp = client
-		.query(r#"{ __type(name: "_GlobalGroupBy") { enumValues { name } } }"#)
-		.await;
-	data(&resp)["__type"]["enumValues"]
-		.as_array()
-		.unwrap()
-		.iter()
-		.map(|v| v["name"].as_str().unwrap().to_string())
-		.find(|n| n.replace('_', "") == "REWINDTIMESTAMP")
-		.expect("a value for rewindTimestamp")
-}
-
 /// F21: `groupBy` is resolved through the real column name, so camelCase columns work.
-///
-/// Both sides name `_global.rewindTimestamp` differently until the naming area lands
-/// (`REWIND_TIMESTAMP` in TS); the test finds each side's value instead of spelling it.
 #[tokio::test]
 async fn f21_camel_case_column_group_by() {
 	let Some(p) = Pair::app() else { return };
-	let (ts_value, rs_value) =
-		(rewind_timestamp_value(&p.ts).await, rewind_timestamp_value(&p.rs).await);
-	let q = |value: &str| {
-		format!("{{ _globals {{ groupedAggregates(groupBy: [{value}]) {{ keys }} }} }}")
-	};
-	let (ts, rs) = (p.ts.query(&q(&ts_value)).await, p.rs.query(&q(&rs_value)).await);
-	assert_same("camelCase groupBy", &ts, &rs);
-	assert!(!has_graphql_errors(&rs), "{rs}");
+	p.ok_all(&[
+		(
+			"camelCase column",
+			"{ _globals { groupedAggregates(groupBy: [REWIND_TIMESTAMP]) { keys } } }",
+		),
+		(
+			"truncated camelCase column",
+			"{ _globals { groupedAggregates(groupBy: [CREATED_AT_TRUNCATED_TO_DAY, UPDATED_AT]) { keys distinctCount { chainId } } } }",
+		),
+	])
+	.await;
 }
 
 // ── The schema ────────────────────────────────────────────────────────────────────────
 
 const INTROSPECTION: &str = r#"{ __schema { types { kind name
-	fields { name type { ...T } args { name type { ...T } } }
+	fields(includeDeprecated: true) { name deprecationReason type { ...T } args { name type { ...T } } }
 	inputFields { name type { ...T } } enumValues { name } } } }
 	fragment T on __Type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } }"#;
 
@@ -620,12 +606,11 @@ fn type_str(t: &Value) -> String {
 }
 
 fn is_aggregate_type(name: &str) -> bool {
-	(name.ends_with("Aggregates") ||
+	name.ends_with("Aggregates") ||
 		name.ends_with("GroupBy") ||
 		name.ends_with("HavingInput") ||
 		(name.contains("Having") && name.ends_with("Input")) ||
-		(name.starts_with("Having") && name.ends_with("Filter"))) &&
-		!name.starts_with("_Global")
+		(name.starts_with("Having") && name.ends_with("Filter"))
 }
 
 /// What a type looks like to a client, minus the Rust-only `aggregates { count }`.
@@ -642,7 +627,7 @@ fn describe(t: &Value) -> Value {
 							a.iter().map(|a| json!([a["name"], type_str(&a["type"])])).collect()
 						})
 						.unwrap_or_default();
-					json!([f["name"], type_str(&f["type"]), args])
+					json!([f["name"], type_str(&f["type"]), args, f["deprecationReason"]])
 				})
 				.collect::<Vec<_>>()
 		}))
@@ -707,5 +692,5 @@ async fn aggregate_types_match_ts_schema() {
 #[tokio::test]
 async fn edge_aggregate_types_match_ts_schema() {
 	let Some(p) = Pair::edge() else { return };
-	compare_schema(&p, &["Item", "Event", "Owner", "ReservedWord", "Having"]).await;
+	compare_schema(&p, &[]).await;
 }
