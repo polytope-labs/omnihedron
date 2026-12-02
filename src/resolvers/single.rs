@@ -13,140 +13,256 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Single-record resolver — lookup by primary key or nodeId.
+//! Single-record resolvers — lookup by a unique key or by `nodeId`.
 //!
-//! - [`resolve_single`] — handles `{entity}(id: ID!)` root query fields.
-//! - [`resolve_by_node_id`] — handles `{entity}ByNodeId(nodeId: ID!)` root query fields, decoding
-//!   the PostGraphile-compatible base64 nodeId before performing the lookup.
+//! - [`resolve_lookup`] — `{entity}(id: …)`, `{entity}By{Columns}(…)`: one argument per column of a
+//!   primary key or unique constraint.
+//! - [`resolve_by_node_id`] — `{entity}ByNodeId(nodeId: ID!)`.
+//! - [`resolve_node`] — `node(nodeId: ID!)`, for any table.
 //!
 //! Historical tables store one row per version of an entity, discriminated by the
-//! `_block_range` column. `resolve_single` therefore *must* constrain the lookup to a
+//! `_block_range` column. [`resolve_lookup`] therefore *must* constrain the lookup to a
 //! single version — without it, `WHERE id = $1 LIMIT 1` returns whichever version
 //! PostgreSQL happens to reach first in heap order, which is arbitrary and unstable.
-//! `resolve_by_node_id` needs no such predicate: a nodeId encodes the internal `_id`
-//! column, which is unique *per version row*, so it already identifies exactly one row.
+//! A `nodeId` needs no such predicate: it encodes the primary key, which is unique *per version
+//! row*, so it already identifies exactly one row.
 
-use async_graphql::dynamic::ResolverContext;
+use std::{collections::HashMap, sync::Arc};
+
+use async_graphql::{Value as GqlValue, dynamic::ResolverContext};
 use serde_json::Value;
 use tokio_postgres::types::ToSql;
 use tracing::trace;
 
 use crate::{
 	config::Config,
-	schema::cursor::decode_node_id,
-	sql::values::{row_to_json, select_list, table_info},
+	introspection::model::TableInfo,
+	schema::{
+		cursor::decode_node_id,
+		inflector::{column_field_name, node_id_alias, table_to_type_name},
+	},
+	sql::values::{row_to_json, select_list},
 };
 
-/// Resolve a single-record query by primary key (the `id` argument).
+/// The value of the historical argument when none is given: the open version.
+const LATEST: &str = "9223372036854775807";
+
+fn quote(identifier: &str) -> String {
+	format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+/// `"schema"."table" AS t`.
+fn from_table(cfg: &Config, table: &TableInfo) -> String {
+	format!("{}.{} AS t", quote(&cfg.name), quote(&table.name))
+}
+
+/// `t."column" = $n`, with the parameter (sent as text) cast to the type of the column, the way
+/// PostgreSQL would read a literal.
+fn key_condition(table: &TableInfo, column: &str, param: usize) -> async_graphql::Result<String> {
+	let column = table
+		.column(column)
+		.ok_or_else(|| async_graphql::Error::new(format!("Unknown column: {column}")))?;
+	Ok(format!("t.{} = ${param}::text::{}", quote(&column.name), column.sql_type))
+}
+
+/// A GraphQL argument as the text PostgreSQL parses into the column's type.
+fn argument_text(value: &GqlValue) -> Option<String> {
+	match value {
+		GqlValue::Null => None,
+		GqlValue::String(s) => Some(s.clone()),
+		GqlValue::Enum(name) => Some(name.to_string()),
+		other => other.clone().into_json().ok().map(|json| json.to_string()),
+	}
+}
+
+/// What the historical argument asks for.
+enum Height {
+	/// The open version: no argument was given.
+	Latest,
+	/// An explicit `null`, which matches no version.
+	Nothing,
+	/// A value for PostgreSQL to read as a bigint (`"abc"` is an error, as in the reference).
+	At(String),
+}
+
+/// `blockHeight ?? timestamp`: the first of the two arguments that is not null. `timestamp` is
+/// the name `@subql/query` gives the argument of a project that keeps history by timestamp, and
+/// has the open version as its default, so `blockHeight` (also accepted there) must come first.
+fn requested_height(ctx: &ResolverContext<'_>) -> Height {
+	let mut height = Height::Latest;
+	for name in ["blockHeight", "timestamp"] {
+		match ctx.args.get(name).map(|v| v.as_value().clone()) {
+			None => {},
+			Some(GqlValue::Null) => height = Height::Nothing,
+			Some(value) => return Height::At(argument_text(&value).unwrap_or_default()),
+		}
+	}
+	height
+}
+
+/// Resolve the row that a primary key or unique constraint identifies, from one argument per
+/// column of the key.
+///
 /// Returns a plain `serde_json::Value` so nested field resolvers can use
 /// `ctx.parent_value.try_downcast_ref::<serde_json::Value>()`.
-pub async fn resolve_single(
+pub async fn resolve_lookup(
 	ctx: &ResolverContext<'_>,
-	table: &str,
+	table: &TableInfo,
+	columns: &[String],
 	cfg: &Config,
 	is_historical: bool,
 ) -> async_graphql::Result<Option<Value>> {
-	let id: String = ctx
-		.args
-		.get("id")
-		.and_then(|v| v.string().ok())
-		.map(str::to_string)
-		.ok_or_else(|| async_graphql::Error::new("Missing required argument: id"))?;
-
-	// The historical argument is named `blockHeight` or `timestamp` depending on the
-	// project's `historicalStateEnabled` mode; accept either, as the connection resolver does.
-	let block_height: Option<String> = ctx
-		.args
-		.get("blockHeight")
-		.or_else(|| ctx.args.get("timestamp"))
-		.and_then(|v| v.string().ok())
-		.map(str::to_string);
-
-	let schema = &cfg.name;
-	let select = select_list(table_info(ctx, table)?, None, "t");
-	let mut params: Vec<Box<dyn ToSql + Sync + Send>> = vec![Box::new(id)];
+	let mut params: Vec<Box<dyn ToSql + Sync + Send>> = Vec::new();
+	let mut conditions = Vec::new();
+	for column in columns {
+		let argument = column_field_name(column);
+		let value =
+			ctx.args
+				.get(&argument)
+				.and_then(|v| argument_text(v.as_value()))
+				.ok_or_else(|| {
+					async_graphql::Error::new(format!("Missing required argument: {argument}"))
+				})?;
+		params.push(Box::new(value));
+		conditions.push(key_condition(table, column, params.len())?);
+	}
 
 	// Historical tables keep every version of an entity. Select the single version whose
-	// `_block_range` contains the requested point, defaulting to MAX_INT64 so that only
-	// the currently-open version matches — the same rule the connection resolver applies.
-	let sql = if is_historical {
-		let bh = block_height.as_ref().and_then(|s| s.parse::<i64>().ok()).unwrap_or(i64::MAX);
-		params.push(Box::new(bh));
-		format!(
-			r#"SELECT {select} FROM "{schema}"."{table}" AS t WHERE t.id = $1 AND t._block_range @> $2::bigint ORDER BY lower(t._block_range) DESC LIMIT 1"#
-		)
-	} else {
-		format!(r#"SELECT {select} FROM "{schema}"."{table}" AS t WHERE t.id = $1 LIMIT 1"#)
-	};
-
-	trace!(sql = %sql, "Executing single query");
-
-	let req_client = ctx
-		.data::<std::sync::Arc<crate::db::RequestClient>>()
-		.map_err(|_| async_graphql::Error::new("Missing RequestClient in context"))?;
-	let pg_refs: Vec<&(dyn ToSql + Sync)> =
-		params.iter().map(|p| p.as_ref() as &(dyn ToSql + Sync)).collect();
-
-	let rows = req_client.query(&sql, &pg_refs).await.map_err(super::pg_to_gql_error)?;
-	if rows.is_empty() {
-		return Ok(None);
+	// `_block_range` contains the requested point — the same rule the connection resolver applies.
+	let mut block_height = None;
+	if is_historical {
+		let height = match requested_height(ctx) {
+			Height::Latest => LATEST.to_string(),
+			Height::Nothing => return Ok(None),
+			Height::At(height) => height,
+		};
+		params.push(Box::new(height.clone()));
+		conditions.push(format!("t._block_range @> ${}::text::bigint", params.len()));
+		block_height = Some(height);
 	}
 
-	let mut node = row_to_json(&rows[0]);
+	let order = if block_height.is_some() { " ORDER BY lower(t._block_range) DESC" } else { "" };
+	let sql = format!(
+		"SELECT {} FROM {} WHERE {}{order} LIMIT 1",
+		select_list(table, None, "t"),
+		from_table(cfg, table),
+		conditions.join(" AND "),
+	);
+	trace!(sql = %sql, "Executing lookup query");
+
+	let mut node = fetch(ctx, &sql, params).await?;
 	// Propagate the requested blockHeight so nested relation resolvers filter consistently
 	// (they read `_block_height` off the parent entity JSON).
-	if let (Value::Object(map), Some(bh)) = (&mut node, block_height) {
-		map.insert("_block_height".to_string(), Value::String(bh));
+	if let (Some(Value::Object(map)), Some(height)) = (&mut node, block_height) {
+		map.insert("_block_height".to_string(), Value::String(height));
 	}
-
-	Ok(Some(node))
+	Ok(node)
 }
 
-/// Resolve a `{entity}ByNodeId(nodeId: ID!)` query.
-///
-/// Decodes the PostGraphile-compatible nodeId (base64 `[table_name, _id_uuid]`)
-/// and performs a lookup by the internal `_id` UUID column.
-pub async fn resolve_by_node_id(
+async fn fetch(
 	ctx: &ResolverContext<'_>,
-	table: &str,
-	cfg: &Config,
+	sql: &str,
+	params: Vec<Box<dyn ToSql + Sync + Send>>,
 ) -> async_graphql::Result<Option<Value>> {
-	let node_id: String = ctx
-		.args
-		.get("nodeId")
-		.and_then(|v| v.string().ok())
-		.map(str::to_string)
-		.ok_or_else(|| async_graphql::Error::new("Missing required argument: nodeId"))?;
-
-	let (_table_name, pk_value) = decode_node_id(&node_id)
-		.map_err(|e| async_graphql::Error::new(format!("Invalid nodeId: {e}")))?;
-
-	let pk_str = match &pk_value {
-		Value::String(s) => s.clone(),
-		Value::Number(n) => n.to_string(),
-		other => other.to_string(),
-	};
-
-	let schema = &cfg.name;
-	let select = select_list(table_info(ctx, table)?, None, "t");
-	// Look up by the internal _id UUID column (PostGraphile-compatible nodeId encoding).
-	let sql = format!(
-		r#"SELECT {select} FROM "{schema}"."{table}" AS t WHERE t."_id"::text = $1 LIMIT 1"#
-	);
-
-	trace!(sql = %sql, "Executing byNodeId query");
-
 	let req_client = ctx
-		.data::<std::sync::Arc<crate::db::RequestClient>>()
+		.data::<Arc<crate::db::RequestClient>>()
 		.map_err(|_| async_graphql::Error::new("Missing RequestClient in context"))?;
-	let params: Vec<Box<dyn ToSql + Sync + Send>> = vec![Box::new(pk_str)];
 	let pg_refs: Vec<&(dyn ToSql + Sync)> =
 		params.iter().map(|p| p.as_ref() as &(dyn ToSql + Sync)).collect();
+	let rows = req_client.query(sql, &pg_refs).await.map_err(super::pg_to_gql_error)?;
+	Ok(rows.first().map(row_to_json))
+}
 
-	let rows = req_client.query(&sql, &pg_refs).await.map_err(super::pg_to_gql_error)?;
-	if rows.is_empty() {
-		return Ok(None);
+/// The tables that have a `nodeId` (a primary key), by what their `nodeId`s start with.
+pub struct NodeTables {
+	by_alias: HashMap<String, Arc<TableInfo>>,
+	by_type: HashMap<String, Arc<TableInfo>>,
+}
+
+impl NodeTables {
+	pub fn new<'a>(tables: impl IntoIterator<Item = &'a Arc<TableInfo>>) -> Self {
+		let (mut by_alias, mut by_type) = (HashMap::new(), HashMap::new());
+		for table in tables.into_iter().filter(|t| !t.primary_keys.is_empty()) {
+			by_alias.insert(node_id_alias(&table.name), table.clone());
+			by_type.insert(table_to_type_name(&table.name), table.clone());
+		}
+		NodeTables { by_alias, by_type }
 	}
 
-	Ok(Some(row_to_json(&rows[0])))
+	/// The table of a `nodeId` that starts with `alias`: its alias, or else the name of its type.
+	pub fn find(&self, alias: &str) -> Option<&Arc<TableInfo>> {
+		self.by_alias.get(alias).or_else(|| self.by_type.get(alias))
+	}
+}
+
+/// Read the row of `table` that has the primary key `identifiers`.
+///
+/// Any failure is "no such row": the reference service catches every error of a `nodeId` lookup
+/// and answers `null`.
+async fn fetch_node(
+	ctx: &ResolverContext<'_>,
+	cfg: &Config,
+	table: &TableInfo,
+	identifiers: &[Value],
+) -> Option<Value> {
+	if identifiers.len() != table.primary_keys.len() {
+		return None;
+	}
+	let mut params: Vec<Box<dyn ToSql + Sync + Send>> = Vec::new();
+	let mut conditions = Vec::new();
+	for (column, identifier) in table.primary_keys.iter().zip(identifiers) {
+		let text = match identifier {
+			Value::Null => return None,
+			Value::String(s) => s.clone(),
+			other => other.to_string(),
+		};
+		params.push(Box::new(text));
+		conditions.push(key_condition(table, column, params.len()).ok()?);
+	}
+	let sql = format!(
+		"SELECT {} FROM {} WHERE {} LIMIT 1",
+		select_list(table, None, "t"),
+		from_table(cfg, table),
+		conditions.join(" AND "),
+	);
+	trace!(sql = %sql, "Executing nodeId query");
+	fetch(ctx, &sql, params).await.ok().flatten()
+}
+
+fn node_id_argument(ctx: &ResolverContext<'_>) -> Option<String> {
+	ctx.args.get("nodeId").and_then(|v| argument_text(v.as_value()))
+}
+
+/// Resolve a `{entity}ByNodeId(nodeId: ID!)` query. A `nodeId` that is malformed, or belongs to
+/// another table, finds nothing.
+pub async fn resolve_by_node_id(
+	ctx: &ResolverContext<'_>,
+	nodes: &NodeTables,
+	table: &TableInfo,
+	cfg: &Config,
+) -> async_graphql::Result<Option<Value>> {
+	let Some((alias, identifiers)) = node_id_argument(ctx).as_deref().and_then(decode_node_id)
+	else {
+		return Ok(None);
+	};
+	match nodes.find(&alias) {
+		Some(found) if found.name == table.name => {},
+		_ => return Ok(None),
+	}
+	Ok(fetch_node(ctx, cfg, table, &identifiers).await)
+}
+
+/// Resolve `node(nodeId: ID!)`: the row, and the table it is from. A `nodeId` that is malformed
+/// or unknown finds nothing.
+pub async fn resolve_node(
+	ctx: &ResolverContext<'_>,
+	nodes: &NodeTables,
+	cfg: &Config,
+) -> async_graphql::Result<Option<(Value, Arc<TableInfo>)>> {
+	let Some((alias, identifiers)) = node_id_argument(ctx).as_deref().and_then(decode_node_id)
+	else {
+		return Ok(None);
+	};
+	let Some(table) = nodes.find(&alias) else { return Ok(None) };
+	Ok(fetch_node(ctx, cfg, table, &identifiers).await.map(|row| (row, table.clone())))
 }

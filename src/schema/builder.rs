@@ -24,15 +24,15 @@ use crate::{
 	resolvers,
 	schema::{
 		aggregates::{register_aggregate_types, register_grouped_aggregate_types},
-		cursor::encode_node_id,
+		cursor::{encode_node_id, node_id_identifier},
 		filters::{
 			filter_type_for as scalar_filter_for, list_filter_type_for, register_scalar_filters,
 		},
 		inflector::{
 			backward_relation_filter_name, backward_relation_name, column_enum_name,
-			column_field_name, forward_relation_name, singularize, table_to_connection_field,
-			table_to_plural_type_name, table_to_single_field, table_to_type_name,
-			to_screaming_snake,
+			column_field_name, forward_relation_name, node_id_alias, singularize,
+			table_to_connection_field, table_to_node_id_field, table_to_plural_type_name,
+			table_to_type_name, to_screaming_snake,
 		},
 		metadata::register_metadata_types,
 		subscriptions::register_subscriptions,
@@ -40,7 +40,7 @@ use crate::{
 	},
 	sql::{
 		filter::{ArrayColumn, BackwardRelInfo, FilterContext, ForwardRelInfo, TableFilterInfo},
-		values::{null_on_error, output_value, select_list, table_info},
+		values::{null_on_error, output_value},
 	},
 };
 use async_graphql::{Value as GqlValue, dynamic::*};
@@ -133,17 +133,10 @@ pub fn build_schema(
 	}
 
 	// ── Root Query type ───────────────────────────────────────────────────────
-	// Build a table_name → type_name map for the node() resolver.
-	// nodeId encodes [table_name, _id_uuid], so we decode table_name and map to the
-	// GraphQL type name for FieldValue::with_type().
-	let table_to_type: std::collections::HashMap<String, String> = tables
-		.iter()
-		.filter(|t| t.columns.iter().any(|c| c.name == "_id"))
-		.map(|t| (t.name.clone(), table_to_type_name(&t.name)))
-		.collect();
-	let table_to_type = Arc::new(table_to_type);
+	// `node()` finds the table a nodeId belongs to by what the nodeId starts with.
+	let node_tables = Arc::new(resolvers::single::NodeTables::new(filter_ctx.infos.values()));
 
-	let mut query = Object::new("Query");
+	let mut query = Object::new("Query").implement("Node");
 	let mut query_fields = FieldNames::new("Query");
 	// Reserve the built-in root fields first: they are part of the PostGraphile contract,
 	// so a table whose inflected name collides with one loses rather than aborting startup.
@@ -154,7 +147,6 @@ pub fn build_schema(
 		let type_name = table_to_type_name(&table.name);
 		let plural_type_name = table_to_plural_type_name(&table.name);
 		let connection_field = table_to_connection_field(&table.name);
-		let single_field = table_to_single_field(&table.name);
 		let connection_type = format!("{plural_type_name}Connection");
 		let filter_type = format!("{type_name}Filter");
 		let orderby_enum = format!("{plural_type_name}OrderBy");
@@ -222,54 +214,79 @@ pub fn build_schema(
 			query = query.field(conn_field);
 		}
 
-		// Single-record query
-		let table_name2 = table.name.clone();
-		let cfg_clone2 = cfg.clone();
-		if query_fields.claim(&single_field) {
+		let info = filter_ctx.infos[&table.name].clone();
+
+		// Single-record queries: one per primary key and unique constraint, with one argument
+		// per column of the key.
+		for lookup in table.row_lookups() {
+			if !query_fields.claim(&lookup.field) {
+				continue;
+			}
+			let (info, columns, cfg) = (info.clone(), lookup.columns.clone(), cfg.clone());
 			let mut single_fld =
-				Field::new(&single_field, TypeRef::named(&type_name), move |ctx| {
-					let table_name = table_name2.clone();
-					let cfg = cfg_clone2.clone();
+				Field::new(&lookup.field, TypeRef::named(&type_name), move |ctx| {
+					let (info, columns, cfg) = (info.clone(), columns.clone(), cfg.clone());
 					FieldFuture::new(async move {
-						let maybe = resolvers::single::resolve_single(
+						// The field is nullable: a failure (an unreadable height) is `null` plus
+						// an error with the field's path.
+						let maybe = resolvers::single::resolve_lookup(
 							&ctx,
-							&table_name,
+							&info,
+							&columns,
 							&cfg,
 							is_historical,
 						)
-						.await?;
-						Ok(maybe.map(FieldValue::owned_any))
+						.await;
+						Ok(null_on_error(&ctx, true, maybe)?.map(FieldValue::owned_any))
 					})
-				})
-				.argument(InputValue::new("id", TypeRef::named_nn(TypeRef::ID)));
+				});
+			for column in &lookup.columns {
+				if let Some(col) = table.column(column) {
+					single_fld = single_fld.argument(InputValue::new(
+						column_field_name(column),
+						TypeRef::named_nn(column_gql_type(col)),
+					));
+				}
+			}
 
 			// Historical tables expose the same blockHeight/timestamp argument as the
-			// connection field so a specific version can be requested by id.
+			// connection field so a specific version can be requested by key.
 			if is_historical {
-				for arg in historical_args(historical_arg_name) {
-					single_fld = single_fld.argument(arg);
+				// The name `@subql/query` takes has the open version as its default: only an
+				// explicit `null` reads no version.
+				for (i, arg) in historical_args(historical_arg_name).enumerate() {
+					single_fld = single_fld.argument(if i == 0 {
+						arg.default_value(GqlValue::String("9223372036854775807".to_string()))
+					} else {
+						arg
+					});
 				}
 			}
 
 			query = query.field(single_fld);
 		}
 
-		// {entity}ByNodeId query
-		let by_node_id_field = format!("{single_field}ByNodeId");
-		let table_name3 = table.name.clone();
-		let cfg_clone3 = cfg.clone();
-		if query_fields.claim(&by_node_id_field) {
+		// {entity}ByNodeId query: only a table with a primary key has a nodeId.
+		let by_node_id_field = table_to_node_id_field(&table.name);
+		if !table.primary_keys.is_empty() && query_fields.claim(&by_node_id_field) {
+			let (info, nodes, cfg) = (info.clone(), node_tables.clone(), cfg.clone());
 			query = query.field(
 				Field::new(&by_node_id_field, TypeRef::named(&type_name), move |ctx| {
-					let table_name = table_name3.clone();
-					let cfg = cfg_clone3.clone();
+					let (info, nodes, cfg) = (info.clone(), nodes.clone(), cfg.clone());
 					FieldFuture::new(async move {
 						let maybe =
-							resolvers::single::resolve_by_node_id(&ctx, &table_name, &cfg).await?;
+							resolvers::single::resolve_by_node_id(&ctx, &nodes, &info, &cfg)
+								.await?;
 						Ok(maybe.map(FieldValue::owned_any))
 					})
 				})
-				.argument(InputValue::new("nodeId", TypeRef::named_nn(TypeRef::ID))),
+				.argument(InputValue::new("nodeId", TypeRef::named_nn(TypeRef::ID)))
+				// Accepted for symmetry with the connections; one row has nothing to be distinct
+				// in.
+				.argument(
+					InputValue::new("distinct", TypeRef::named_list(&distinct_enum))
+						.default_value(GqlValue::Null),
+				),
 			);
 		}
 	}
@@ -281,9 +298,9 @@ pub fn build_schema(
 		FieldFuture::new(async move { Ok(Some(FieldValue::owned_any(serde_json::Value::Null))) })
 	}));
 
-	// `nodeId: ID` — PostGraphile exposes a root nodeId field (returns null at root).
-	query = query.field(Field::new("nodeId", TypeRef::named(TypeRef::ID), |_ctx| {
-		FieldFuture::new(async move { Ok(None::<FieldValue>) })
+	// `nodeId: ID!` — the root Query is a `Node` too, and its id is `query`.
+	query = query.field(Field::new("nodeId", TypeRef::named_nn(TypeRef::ID), |_ctx| {
+		FieldFuture::new(async move { Ok(Some(GqlValue::String("query".to_string()))) })
 	}));
 
 	// ── Anchor scalar filter types that have no column references ─────────────
@@ -298,56 +315,29 @@ pub fn build_schema(
 	);
 
 	// ── node(nodeId: ID!): Node root query ───────────────────────────────────
-	// Decodes the PostGraphile-compatible nodeId [table_name, _id_uuid], maps
-	// table_name → GraphQL TypeName, fetches by _id, and returns with the
-	// concrete type so inline fragments (`... on AssetTeleported { id }`) work.
+	// Decodes the PostGraphile-compatible nodeId [table alias, ...primary key], fetches the row
+	// by its primary key and returns it with the concrete type, so inline fragments
+	// (`... on AssetTeleported { id }`) work. `query` is the root Query itself; a nodeId that
+	// is malformed or finds nothing is `null`, not an error.
 	{
 		let cfg_node = cfg.clone();
-		let table_to_type_node = table_to_type.clone();
+		let node_tables = node_tables.clone();
 		query = query.field(
 			Field::new("node", TypeRef::named("Node"), move |ctx| {
 				let cfg = cfg_node.clone();
-				let table_to_type = table_to_type_node.clone();
+				let node_tables = node_tables.clone();
 				FieldFuture::new(async move {
-					use crate::schema::cursor::decode_node_id;
-					let node_id_str = ctx
-						.args
-						.get("nodeId")
-						.and_then(|v| v.string().ok())
-						.map(str::to_string)
-						.ok_or_else(|| {
-							async_graphql::Error::new("Missing required argument: nodeId")
-						})?;
-					let (table_name, pk_val) = decode_node_id(&node_id_str)
-						.map_err(|e| async_graphql::Error::new(format!("Invalid nodeId: {e}")))?;
-					let type_name = table_to_type.get(&table_name).cloned().ok_or_else(|| {
-						async_graphql::Error::new(format!("Unknown table: {table_name}"))
-					})?;
-					let pk_str = match &pk_val {
-						serde_json::Value::String(s) => s.clone(),
-						serde_json::Value::Number(n) => n.to_string(),
-						other => other.to_string(),
-					};
-					let schema = &cfg.name;
-					let select = select_list(table_info(&ctx, &table_name)?, None, "t");
-					let sql = format!(
-						r#"SELECT {select} FROM "{schema}"."{table_name}" AS t WHERE t."_id"::text = $1 LIMIT 1"#
-					);
-					let req_client =
-						ctx.data::<std::sync::Arc<crate::db::RequestClient>>().map_err(|_| {
-							async_graphql::Error::new("Missing RequestClient in context")
-						})?;
-					use tokio_postgres::types::ToSql;
-					let params: Vec<Box<dyn ToSql + Sync + Send>> = vec![Box::new(pk_str)];
-					let pg_refs: Vec<&(dyn ToSql + Sync)> =
-						params.iter().map(|p| p.as_ref() as &(dyn ToSql + Sync)).collect();
-					let rows = req_client.query(&sql, &pg_refs).await?;
-					if rows.is_empty() {
-						return Ok(None);
+					if ctx.args.get("nodeId").and_then(|v| v.string().ok()) == Some("query") {
+						let root = FieldValue::owned_any(serde_json::Value::Null);
+						return Ok(Some(FieldValue::with_type(root, "Query")));
 					}
-					use crate::resolvers::connection::row_to_json;
-					let row_val = row_to_json(&rows[0]);
-					Ok(Some(FieldValue::with_type(FieldValue::owned_any(row_val), type_name)))
+					let found = resolvers::single::resolve_node(&ctx, &node_tables, &cfg).await?;
+					Ok(found.map(|(row, table)| {
+						FieldValue::with_type(
+							FieldValue::owned_any(row),
+							table_to_type_name(&table.name),
+						)
+					}))
 				})
 			})
 			.argument(InputValue::new("nodeId", TypeRef::named_nn(TypeRef::ID))),
@@ -543,10 +533,9 @@ fn register_table_types(
 	let edge_type_name = format!("{plural_type_name}Edge");
 
 	// ── Entity type ────────────────────────────────────────────────────────
-	// Only implement the Node interface for entities that have an `id` column —
-	// the interface requires `id: ID!` which tables like `_global` (no id column) lack.
-	let has_id_col = table.public_columns().any(|c| c.name == "id");
-	let mut entity_obj = if has_id_col {
+	// A table with a primary key has a `nodeId` and is a `Node`; one without has neither.
+	let has_node_id = !table.primary_keys.is_empty();
+	let mut entity_obj = if has_node_id {
 		Object::new(&type_name).implement("Node")
 	} else {
 		Object::new(&type_name)
@@ -554,31 +543,30 @@ fn register_table_types(
 	let mut entity_fields = FieldNames::new(&type_name);
 
 	// nodeId: PostGraphile-compatible computed field.
-	// Format: base64(["table_name", _id_uuid]) — matches PostGraphile exactly.
-	// `_id` is always fetched in the SELECT (see filter_columns_by_request rule 2).
-	// Falls back to base64(["table_name", id_string]) for tables without `_id`.
-	{
-		let has_internal_id = table.columns.iter().any(|c| c.name == "_id");
-		let table_name_for_node = table.name.clone();
-		let fallback_pk = if has_id_col {
-			"id".to_string()
-		} else {
-			table.primary_keys.first().cloned().unwrap_or_else(|| "id".to_string())
-		};
+	// Format: base64(["<table name, pluralised>", ...primary key values]) — matches PostGraphile.
+	// The primary key columns are always fetched (see `filter_columns_by_request`).
+	if has_node_id {
+		let alias = node_id_alias(&table.name);
+		let keys: Vec<(String, bool)> = table
+			.primary_keys
+			.iter()
+			.map(|key| (key.clone(), table.column(key).is_some_and(|c| c.udt_name == "int8")))
+			.collect();
 		entity_fields.claim("nodeId");
 		entity_obj =
 			entity_obj.field(Field::new("nodeId", TypeRef::named_nn(TypeRef::ID), move |ctx| {
-				let table_name = table_name_for_node.clone();
-				let fallback = fallback_pk.clone();
+				let alias = alias.clone();
+				let keys = keys.clone();
 				FieldFuture::new(async move {
 					let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
-					let pk_val = if has_internal_id {
-						parent.get("_id").cloned().unwrap_or(serde_json::Value::Null)
-					} else {
-						parent.get(&fallback).cloned().unwrap_or(serde_json::Value::Null)
-					};
-					let node_id = encode_node_id(&table_name, &pk_val);
-					Ok(Some(GqlValue::String(node_id)))
+					let identifiers: Vec<serde_json::Value> = keys
+						.iter()
+						.map(|(key, is_bigint)| {
+							let value = parent.get(key).unwrap_or(&serde_json::Value::Null);
+							node_id_identifier(value, *is_bigint)
+						})
+						.collect();
+					Ok(Some(GqlValue::String(encode_node_id(&alias, &identifiers))))
 				})
 			}));
 	}
@@ -609,7 +597,7 @@ fn register_table_types(
 		if !entity_fields.claim(&field_name) {
 			continue;
 		}
-		entity_obj = entity_obj.field(Field::new(field_name, type_ref, move |ctx| {
+		let mut field = Field::new(field_name, type_ref, move |ctx| {
 			let col = col_name.clone();
 			let gql_type = gql_type.clone();
 			FieldFuture::new(async move {
@@ -620,7 +608,11 @@ fn register_table_types(
 				};
 				null_on_error(&ctx, nullable, value)
 			})
-		}));
+		});
+		if let Some(reason) = &col.deprecation {
+			field = field.deprecation(Some(reason.as_str()));
+		}
+		entity_obj = entity_obj.field(field);
 	}
 
 	// ── Forward relation fields (FK → single related record) ───────────────
@@ -1070,8 +1062,9 @@ fn register_table_types(
 	// ── Distinct enum ──────────────────────────────────────────────────────
 	let mut distinct = Enum::new(&distinct_enum_name);
 	for col in table.public_columns() {
-		let upper = column_enum_name(&col.name);
-		distinct = distinct.item(EnumItem::new(upper));
+		// The reference only upper-cases the column name here; unlike `orderBy` it does not
+		// separate the words (`chainId` is `CHAINID`).
+		distinct = distinct.item(EnumItem::new(to_screaming_snake(&col.name)));
 	}
 	builder = builder.register(distinct);
 
@@ -1169,6 +1162,15 @@ fn table_filter_info(
 	ctx
 }
 
+// ── Value helpers ─────────────────────────────────────────────────────────────
+
+/// GraphQL type of a column: its enum, or else the scalar its database type maps to.
+fn column_gql_type(col: &ColumnInfo) -> &str {
+	col.enum_display_name
+		.as_deref()
+		.unwrap_or_else(|| pg_type_to_graphql(&col.pg_type, &col.udt_name).0)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -1182,7 +1184,7 @@ mod tests {
 			udt_name: "text".to_string(),
 			is_nullable: false,
 			ordinal_position: 1,
-			enum_display_name: None,
+			..Default::default()
 		}
 	}
 
@@ -1205,7 +1207,7 @@ mod tests {
 			foreign_column: "id".to_string(),
 			smart_tags: SmartTags {
 				foreign_field_name: foreign_field_name.map(str::to_string),
-				single_foreign_field_name: None,
+				..Default::default()
 			},
 		}
 	}

@@ -166,8 +166,10 @@ pub async fn resolve_backward_single(
 
 	let where_clause = format!("WHERE {}", where_parts.join(" AND "));
 	let select = select_list(table_info(ctx, child_table)?, None, "t");
+	// Only historical tables have the `_id` column to order versions by.
+	let order = if child_is_historical { " ORDER BY t._id ASC" } else { "" };
 	let sql = format!(
-		r#"SELECT {select} FROM "{schema}"."{child_table}" AS t {where_clause} ORDER BY t._id ASC LIMIT 1"#
+		r#"SELECT {select} FROM "{schema}"."{child_table}" AS t {where_clause}{order} LIMIT 1"#
 	);
 
 	let req_client = ctx

@@ -113,8 +113,10 @@ impl Loader<RelationKey> for RelationLoader {
 				}
 
 				let where_clause = format!("WHERE {}", where_parts.join(" AND "));
+				// Only historical tables have the `_id` column to order versions by.
+				let order = if *is_historical { " ORDER BY t._id ASC" } else { "" };
 				let sql = format!(
-					r#"SELECT {select_cols} FROM "{schema}"."{table}" AS t {where_clause} ORDER BY t._id ASC"#
+					r#"SELECT {select_cols} FROM "{schema}"."{table}" AS t {where_clause}{order}"#
 				);
 
 				trace!(sql = %sql, count = ids.len(), "Executing batched relation query");
