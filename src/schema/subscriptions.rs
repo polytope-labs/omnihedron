@@ -34,7 +34,7 @@ use tracing::error;
 
 use crate::{
 	config::Config,
-	hot_reload::listener::hash_name,
+	db::hash::hash_name,
 	introspection::TableInfo,
 	schema::inflector::{table_to_connection_field, table_to_type_name},
 	sql::values::{row_to_json, select_list},

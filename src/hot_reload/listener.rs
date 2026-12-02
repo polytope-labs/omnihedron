@@ -28,7 +28,6 @@
 use std::{sync::Arc, time::Duration};
 
 use async_graphql::dynamic::Schema;
-use blake2::{Blake2b, Digest, digest::consts::U64};
 use deadpool_postgres::Pool;
 use tokio::sync::RwLock;
 use tokio_postgres::AsyncMessage;
@@ -36,7 +35,7 @@ use tracing::{error, info, warn};
 
 use crate::{
 	config::Config,
-	db::pool::build_tls_connector,
+	db::{hash::hash_name, pool::build_tls_connector},
 	introspection::{introspect_enums, introspect_schema, introspect_search_functions},
 	schema::build_schema,
 	server::SchemaState,
@@ -198,18 +197,4 @@ async fn rebuild_schema(
 		}
 	}
 	error!("Giving up schema rebuild after {MAX_RETRIES} attempts");
-}
-
-/// Compute the PostgreSQL LISTEN channel name.
-///
-/// Matches SubQuery's `hashName(schema, type, tableName)` TypeScript function exactly:
-///   blake2AsHex(`${schema}_${tableName}_${type}`, 64).substring(0, 63)
-/// where the hash is BLAKE2b-512 (64 bytes = 512 bits), output is lowercase hex.
-pub fn hash_name(schema: &str, channel_type: &str, table: &str) -> String {
-	let input = format!("{schema}_{table}_{channel_type}");
-	let mut hasher = Blake2b::<U64>::new();
-	hasher.update(input.as_bytes());
-	let result = hasher.finalize();
-	let hex = hex::encode(result);
-	hex[..63.min(hex.len())].to_string()
 }

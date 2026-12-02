@@ -20,6 +20,7 @@
 //! - [`schema_discovery::discover_schema`] — resolves the target PostgreSQL schema name from the
 //!   project name supplied via `--name`.
 
+pub mod hash;
 pub mod pool;
 pub mod schema_discovery;
 pub mod stmt_cache;

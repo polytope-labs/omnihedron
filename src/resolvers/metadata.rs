@@ -23,16 +23,15 @@
 use std::sync::{Arc, LazyLock};
 
 use async_graphql::dynamic::ResolverContext;
-use blake2::{
-	Blake2bVar,
-	digest::{Update, VariableOutput},
-};
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
 use tracing::debug;
 
 use super::pg_to_gql_error;
-use crate::{config::Config, db::RequestClient};
+use crate::{
+	config::Config,
+	db::{RequestClient, hash::blake2_as_hex_64},
+};
 
 /// What `typeof` a stored value must be for the schema to expose it (`METADATA_TYPES`).
 #[derive(Clone, Copy)]
@@ -93,23 +92,10 @@ fn is_metadata_table(name: &str) -> bool {
 		})
 }
 
-/// The bytes `blake2AsHex` hashes for a string: a `0x`-prefixed string of whole hex bytes is
-/// those bytes (a Substrate genesis hash), anything else is its UTF-8 text (an EVM chain id).
-fn hash_input(text: &str) -> Vec<u8> {
-	text.strip_prefix("0x")
-		.filter(|digits| digits.len() % 2 == 0 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
-		.and_then(|digits| hex::decode(digits).ok())
-		.unwrap_or_else(|| text.as_bytes().to_vec())
-}
-
 /// `getMetadataTableName`: the metadata table of a chain, named after the 64-bit BLAKE2b hash of
 /// its chain id (the genesis hash on Substrate chains, the chain id on EVM chains).
 fn metadata_table_name(chain_id: &str) -> String {
-	let mut hasher = Blake2bVar::new(8).expect("8 is a valid BLAKE2b output size");
-	hasher.update(&hash_input(chain_id));
-	let mut hash = [0u8; 8];
-	hasher.finalize_variable(&mut hash).expect("the output has the size asked for");
-	format!("_metadata_0x{}", hex::encode(hash))
+	format!("_metadata_{}", blake2_as_hex_64(chain_id))
 }
 
 fn quote(identifier: &str) -> String {
@@ -344,16 +330,6 @@ mod tests {
 			),
 			"_metadata_0x7cbd61a3ca48fd4c"
 		);
-	}
-
-	#[test]
-	fn only_whole_hex_bytes_are_bytes() {
-		assert_eq!(hash_input("0x0102"), vec![1, 2]);
-		assert_eq!(hash_input("0x"), Vec::<u8>::new());
-		// Odd length, or not hex: the text.
-		assert_eq!(hash_input("0x012"), b"0x012".to_vec());
-		assert_eq!(hash_input("0xzz"), b"0xzz".to_vec());
-		assert_eq!(hash_input("97"), b"97".to_vec());
 	}
 
 	#[test]
