@@ -13,32 +13,50 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! GraphQL subscription field registration and resolution.
+//! GraphQL subscriptions, as `PgSubscriptionPlugin` defines them.
 //!
-//! [`register_subscriptions`] adds one subscription field per entity table.
-//! Each field listens on a per-table PostgreSQL `NOTIFY` channel (whose name
-//! is derived from the SubQuery `hashName` function) and streams
-//! `{Entity}SubscriptionPayload` events to connected clients.
+//! [`register_subscriptions`] adds one subscription field per entity table, named like the
+//! table's connection field. Each listens on the channel SubQuery's indexer notifies for that
+//! table ([`hash_name`]) and streams `{Entity}Payload { id mutation_type _entity }` events.
 //!
-//! Clients may filter by `id` and/or `mutation_type` (`INSERT`, `UPDATE`,
-//! `DELETE`).
+//! - `id: [ID!]` and `mutation: [MutationType!]` filter the events. Giving a list, even an empty
+//!   one, filters: an empty list matches nothing.
+//! - `_entity` is read again from the table when the event is resolved, by `_id` at the event's
+//!   `_block_height` on a historical table and by `id` otherwise, so its values are formatted like
+//!   those of any query and reflect the row as it is now (a deleted row is `null`).
+//! - Tables whose name contains `_metadata` have no subscription.
 
 use std::sync::Arc;
 
-use async_graphql::{Value as GqlValue, dynamic::*};
+use async_graphql::{Data, Value as GqlValue, dataloader::DataLoader, dynamic::*};
 use deadpool_postgres::Pool;
-use futures_util::StreamExt;
-use serde_json::{Value, json};
-use tokio_postgres::AsyncMessage;
-use tracing::error;
+use futures_util::{StreamExt, future};
+use serde_json::Value;
+use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
+use tracing::{error, warn};
 
 use crate::{
 	config::Config,
-	db::hash::hash_name,
+	db::{RequestClient, hash::hash_name, notifier::Notifier},
 	introspection::TableInfo,
+	resolvers::dataloader::RelationLoader,
 	schema::inflector::{table_to_connection_field, table_to_type_name},
-	sql::values::{row_to_json, select_list},
+	sql::values::{row_to_json, select_list, table_info},
 };
+
+/// The `data` a subscription's resolvers need, which an HTTP request gets one by one from the
+/// pipeline: the schema name, the dataloader for forward relations, and a client. A WebSocket
+/// connection serves many events over a long time, so the client takes a pooled connection for
+/// one statement at a time and the loader keeps nothing between events.
+pub fn session_data(cfg: &Config, pool: &Pool) -> Data {
+	let loader = DataLoader::new(RelationLoader::new(pool.clone()), tokio::spawn);
+	loader.enable_all_cache(false);
+	let mut data = Data::default();
+	data.insert(cfg.name.clone());
+	data.insert(loader);
+	data.insert(Arc::new(RequestClient::pooled(pool.clone())));
+	data
+}
 
 /// Register subscription fields for every table.
 /// Returns the updated builder with a "Subscription" root type added.
@@ -48,124 +66,86 @@ pub fn register_subscriptions(
 	cfg: Arc<Config>,
 	mut builder: SchemaBuilder,
 ) -> SchemaBuilder {
+	let notifier = Notifier::global(&cfg);
 	let mut subscription_obj = Subscription::new("Subscription");
 	// `Subscription::field` panics on a duplicate name, so skip tables that inflect to a
 	// field name already taken (see `FieldNames` in `builder.rs`).
 	let mut seen_fields = std::collections::HashSet::new();
 
 	for table in tables {
+		if table.name.contains("_metadata") {
+			continue;
+		}
 		let type_name = table_to_type_name(&table.name);
 		let field_name = table_to_connection_field(&table.name); // e.g. "transfers"
 		if !seen_fields.insert(field_name.clone()) {
 			tracing::warn!(field = %field_name, "Duplicate subscription field name — skipping");
 			continue;
 		}
-		let payload_type = format!("{type_name}SubscriptionPayload");
+		let payload_type = format!("{type_name}Payload");
 
-		// Register the payload type: { id, mutation_type, _entity }
-		let entity_type = type_name.clone();
+		let (entity_pool, entity_schema, entity_table) =
+			(pool.clone(), cfg.name.clone(), table.name.clone());
 		let payload_obj = Object::new(&payload_type)
 			.field(Field::new("id", TypeRef::named_nn(TypeRef::ID), |ctx| {
 				FieldFuture::new(async move {
-					let p = ctx.parent_value.try_downcast_ref::<Value>()?;
-					Ok(p.get("id")
-						.and_then(|v| v.as_str())
-						.map(|s| GqlValue::String(s.to_string())))
+					let event = ctx.parent_value.try_downcast_ref::<Value>()?;
+					Ok(Some(GqlValue::String(event_id(event))))
 				})
 			}))
 			.field(Field::new("mutation_type", TypeRef::named_nn("MutationType"), |ctx| {
 				FieldFuture::new(async move {
-					let p = ctx.parent_value.try_downcast_ref::<Value>()?;
-					Ok(p.get("mutation_type")
-						.and_then(|v| v.as_str())
-						.map(|s| GqlValue::Enum(async_graphql::Name::new(s))))
+					let event = ctx.parent_value.try_downcast_ref::<Value>()?;
+					let kind =
+						event.get("mutation_type").and_then(Value::as_str).unwrap_or_default();
+					Ok(Some(GqlValue::Enum(async_graphql::Name::new(kind))))
 				})
 			}))
-			.field(Field::new("_entity", TypeRef::named(&entity_type), |ctx| {
+			.field(Field::new("_entity", TypeRef::named(&type_name), move |ctx| {
+				let (pool, schema, name) =
+					(entity_pool.clone(), entity_schema.clone(), entity_table.clone());
 				FieldFuture::new(async move {
-					let p = ctx.parent_value.try_downcast_ref::<Value>()?;
-					Ok(p.get("_entity").cloned().map(FieldValue::owned_any))
+					let event = ctx.parent_value.try_downcast_ref::<Value>()?;
+					let table = table_info(&ctx, &name)?;
+					let row = fetch_entity(&pool, &schema, table, event).await.map_err(|e| {
+						error!(error = %e, "Failed to read the entity of a subscription event");
+						async_graphql::Error::new(e.to_string())
+					})?;
+					Ok(row.map(FieldValue::owned_any))
 				})
 			}));
 		builder = builder.register(payload_obj);
 
-		// Register the subscription field
-		let pool_clone = pool.clone();
-		let cfg_clone = cfg.clone();
-		let table_name = table.name.clone();
-		let table_info = Arc::new(table.clone());
-		let schema_name = cfg.name.clone();
-
+		let channel = hash_name(&cfg.name, "notify_channel", &table.name);
+		let notifier = notifier.clone();
 		let sub_field =
 			SubscriptionField::new(&field_name, TypeRef::named(&payload_type), move |ctx| {
-				let pool = pool_clone.clone();
-				let cfg = cfg_clone.clone();
-				let table = table_name.clone();
-				let table_info = table_info.clone();
-				let schema = schema_name.clone();
-
-				// Move ctx into the async block so the future's lifetime is bound to 'a,
-				// satisfying SubscriptionFieldFuture<'a> invariance.
+				let (notifier, channel) = (notifier.clone(), channel.clone());
 				SubscriptionFieldFuture::new(async move {
-					// Extract filter args inside async block (ctx moved here)
-					let filter_ids: Vec<String> = ctx
-						.args
-						.get("id")
-						.and_then(|v| {
-							if let GqlValue::List(list) = v.as_value() {
-								Some(
-									list.iter()
-										.filter_map(|v| match v {
-											GqlValue::String(s) => Some(s.clone()),
-											_ => None,
-										})
-										.collect(),
-								)
-							} else {
-								None
-							}
-						})
-						.unwrap_or_default();
-
-					let filter_mutations: Vec<String> = ctx
-						.args
-						.get("mutation")
-						.and_then(|v| {
-							if let GqlValue::List(list) = v.as_value() {
-								Some(
-									list.iter()
-										.filter_map(|v| match v {
-											GqlValue::Enum(name) => Some(name.as_str().to_string()),
-											GqlValue::String(s) => Some(s.clone()),
-											_ => None,
-										})
-										.collect(),
-								)
-							} else {
-								None
-							}
-						})
-						.unwrap_or_default();
-
-					let channel = hash_name(&schema, "notify_channel", &table);
-
-					let raw_stream = create_subscription_stream(
-						pool,
-						cfg,
-						schema,
-						table_info,
-						channel,
-						filter_ids,
-						filter_mutations,
-					)
-					.await?;
-
-					// Map serde_json::Value → FieldValue inside the 'a-scoped async block
-					// so the FieldValue lifetime matches 'a (not 'static), satisfying
-					// SubscriptionFieldFuture<'a>'s invariance requirement.
-					let stream = raw_stream.map(|item| item.map(FieldValue::owned_any));
-
-					Ok(stream)
+					let ids = list_argument(&ctx, "id", |v| match v {
+						GqlValue::String(s) => Some(s.clone()),
+						GqlValue::Number(n) => Some(n.to_string()),
+						_ => None,
+					})?;
+					let mutations = list_argument(&ctx, "mutation", |v| match v {
+						GqlValue::Enum(name) => Some(name.to_string()),
+						GqlValue::String(s) => Some(s.clone()),
+						_ => None,
+					})?;
+					let events = BroadcastStream::new(notifier.subscribe(&channel)).filter_map(
+						move |message| {
+							future::ready(match message {
+								Ok(payload) =>
+									accept(&payload, ids.as_deref(), mutations.as_deref())
+										.map(|event| Ok(FieldValue::owned_any(event))),
+								Err(BroadcastStreamRecvError::Lagged(missed)) => {
+									warn!(missed, "A subscriber fell behind and missed events");
+									None
+								},
+							})
+						},
+					);
+					Ok(events)
 				})
 			})
 			.argument(InputValue::new("id", TypeRef::named_nn_list(TypeRef::ID)))
@@ -177,143 +157,134 @@ pub fn register_subscriptions(
 	builder.register(subscription_obj)
 }
 
-/// Create a stream of serde_json::Value payloads from a PostgreSQL LISTEN channel.
-/// The caller wraps each item in FieldValue::owned_any inside the 'a-scoped async block.
-async fn create_subscription_stream(
-	pool: Arc<Pool>,
-	cfg: Arc<Config>,
-	schema: String,
-	table: Arc<TableInfo>,
-	channel: String,
-	filter_ids: Vec<String>,
-	filter_mutations: Vec<String>,
-) -> anyhow::Result<impl futures_util::Stream<Item = async_graphql::Result<Value>> + Send + 'static>
-{
-	use crate::{config::DbConfig, db::pool::build_tls_connector};
-
-	let db = DbConfig::from_env()?;
-	let tls = build_tls_connector(&cfg)?;
-
-	let mut pg_cfg = tokio_postgres::Config::new();
-	pg_cfg
-		.host(&db.host)
-		.port(db.port)
-		.user(&db.user)
-		.password(db.password.as_str())
-		.dbname(&db.database);
-
-	let (client, mut connection) = pg_cfg.connect(tls).await?;
-
-	// Channel for PG notifications
-	let (tx, rx) = tokio::sync::mpsc::channel::<tokio_postgres::Notification>(64);
-
-	tokio::spawn(async move {
-		loop {
-			let msg = futures_util::future::poll_fn(|cx| connection.poll_message(cx)).await;
-			match msg {
-				Some(Ok(AsyncMessage::Notification(n))) =>
-					if tx.send(n).await.is_err() {
-						break;
-					},
-				Some(Ok(_)) => {},
-				Some(Err(e)) => {
-					error!(error = %e, "Subscription PG connection error");
-					break;
-				},
-				None => break,
-			}
-		}
-	});
-
-	client.execute(&format!(r#"LISTEN "{}""#, channel), &[]).await?;
-
-	// Convert the mpsc receiver into a stream
-	let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
-
-	let schema_clone = schema.clone();
-	let table_clone = table.clone();
-
-	let mapped = stream.filter_map(move |notif| {
-		let pool = pool.clone();
-		let schema = schema_clone.clone();
-		let table = table_clone.clone();
-		let filter_ids = filter_ids.clone();
-		let filter_mutations = filter_mutations.clone();
-
-		async move {
-			handle_notification(notif, pool, schema, table, filter_ids, filter_mutations).await
-		}
-	});
-
-	Ok(mapped)
+/// The values of a list argument, or `None` when the client gave no list. An empty list is
+/// `Some(vec![])`, which matches no event.
+fn list_argument(
+	ctx: &ResolverContext<'_>,
+	name: &str,
+	value: impl Fn(&GqlValue) -> Option<String>,
+) -> async_graphql::Result<Option<Vec<String>>> {
+	let Some(arg) = ctx.args.get(name).filter(|a| !a.is_null()) else { return Ok(None) };
+	Ok(Some(match arg.as_value() {
+		GqlValue::List(items) => items.iter().filter_map(&value).collect(),
+		single => value(single).into_iter().collect(),
+	}))
 }
 
-async fn handle_notification(
-	notif: tokio_postgres::Notification,
-	pool: Arc<Pool>,
-	schema: String,
-	table: Arc<TableInfo>,
-	filter_ids: Vec<String>,
-	filter_mutations: Vec<String>,
-) -> Option<async_graphql::Result<Value>> {
-	let payload: Value = match serde_json::from_str(notif.payload()) {
-		Ok(v) => v,
+/// The event if the subscriber asked for it: `PgSubscriptionPlugin`'s `filter`.
+fn accept(payload: &str, ids: Option<&[String]>, mutations: Option<&[String]>) -> Option<Value> {
+	let event: Value = match serde_json::from_str(payload) {
+		Ok(event) => event,
 		Err(e) => {
 			error!(error = %e, "Failed to parse subscription notification payload");
 			return None;
 		},
 	};
-
-	let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-	let mutation_type =
-		payload.get("mutation_type").and_then(|v| v.as_str()).unwrap_or("").to_string();
-
-	// Apply filters
-	if !filter_ids.is_empty() && !filter_ids.contains(&id) {
+	let kind = event.get("mutation_type").and_then(Value::as_str).unwrap_or_default();
+	if mutations.is_some_and(|wanted| !wanted.iter().any(|m| m == kind)) {
 		return None;
 	}
-	if !filter_mutations.is_empty() && !filter_mutations.contains(&mutation_type) {
+	if ids.is_some_and(|wanted| !wanted.contains(&event_id(&event))) {
 		return None;
 	}
-
-	// Fetch current entity state (or use _entity from payload if present)
-	let entity = if let Some(entity_val) = payload.get("_entity").filter(|v| !v.is_null()) {
-		entity_val.clone()
-	} else if mutation_type != "DELETE" {
-		// Fetch from DB
-		match fetch_entity(&pool, &schema, &table, &id).await {
-			Ok(Some(row)) => row,
-			Ok(None) => Value::Null,
-			Err(e) => {
-				error!(error = %e, "Failed to fetch entity for subscription");
-				Value::Null
-			},
-		}
-	} else {
-		Value::Null
-	};
-
-	let result = json!({
-		"id": id,
-		"mutation_type": mutation_type,
-		"_entity": entity,
-	});
-
-	Some(Ok(result))
+	Some(event)
 }
 
+/// An event's `id` as text; ids are strings in SubQuery's schema, numbers only by accident.
+fn event_id(event: &Value) -> String {
+	match event.get("id") {
+		Some(Value::String(s)) => s.clone(),
+		Some(Value::Null) | None => String::new(),
+		Some(other) => other.to_string(),
+	}
+}
+
+/// Read the entity of an event the way a query reads it. On a historical table the event says
+/// which version it is about (`_block_height`) and the row is found by its `_id` at that height;
+/// otherwise the row is found by `id`. A payload too large for NOTIFY arrives without the entity,
+/// and the `id` stands in for `_id`.
 async fn fetch_entity(
 	pool: &Pool,
 	schema: &str,
 	table: &TableInfo,
-	id: &str,
+	event: &Value,
 ) -> anyhow::Result<Option<Value>> {
-	let client = crate::db::checkout(pool).await?;
+	let entity = event.get("_entity").filter(|e| !e.is_null());
+	let text = |value: Option<&Value>| {
+		value.map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+	};
 	let select = select_list(table, None, "t");
-	let sql =
-		format!(r#"SELECT {select} FROM "{schema}"."{}" AS t WHERE t.id = $1 LIMIT 1"#, table.name);
+	let (condition, params): (&str, Vec<String>) = match (event.get("_block_height"), entity) {
+		(Some(height), Some(entity)) if text(entity.get("_id")).is_some() => (
+			"t._id = $1::text::uuid AND t._block_range @> $2::text::bigint",
+			vec![
+				text(entity.get("_id")).unwrap_or_default(),
+				text(Some(height)).unwrap_or_default(),
+			],
+		),
+		(Some(height), _) => (
+			"t.id = $1 AND t._block_range @> $2::text::bigint",
+			vec![event_id(event), text(Some(height)).unwrap_or_default()],
+		),
+		(None, Some(entity)) =>
+			("t.id = $1", vec![text(entity.get("id")).unwrap_or_else(|| event_id(event))]),
+		(None, None) => ("t.id = $1", vec![event_id(event)]),
+	};
+	let sql = format!(
+		r#"SELECT {select} FROM "{schema}"."{}" AS t WHERE {condition} LIMIT 1"#,
+		table.name
+	);
+	let client = crate::db::checkout(pool).await?;
+	let params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+		params.iter().map(|p| p as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
 	let start = std::time::Instant::now();
-	let rows = client.query(&sql, &[&id]).await?;
+	let rows = client.query(&sql, &params).await?;
 	crate::metrics::record_sql_query("select", start.elapsed().as_secs_f64());
 	Ok(rows.first().map(row_to_json))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn texts(items: &[&str]) -> Vec<String> {
+		items.iter().map(|s| s.to_string()).collect()
+	}
+
+	const INSERT: &str = r#"{"id":"a","mutation_type":"INSERT","_entity":{"id":"a"}}"#;
+
+	#[test]
+	fn no_filter_accepts_every_event() {
+		assert!(accept(INSERT, None, None).is_some());
+	}
+
+	#[test]
+	fn a_given_list_filters_and_an_empty_one_matches_nothing() {
+		let wanted = texts(&["a", "b"]);
+		assert!(accept(INSERT, Some(&wanted), None).is_some());
+		assert!(accept(INSERT, Some(&texts(&["b"])), None).is_none());
+		assert!(accept(INSERT, Some(&[]), None).is_none());
+		assert!(accept(INSERT, None, Some(&[])).is_none());
+		assert!(accept(INSERT, None, Some(&texts(&["INSERT", "DELETE"]))).is_some());
+		assert!(accept(INSERT, None, Some(&texts(&["UPDATE"]))).is_none());
+	}
+
+	#[test]
+	fn both_filters_must_pass() {
+		let ids = texts(&["a"]);
+		assert!(accept(INSERT, Some(&ids), Some(&texts(&["INSERT"]))).is_some());
+		assert!(accept(INSERT, Some(&ids), Some(&texts(&["UPDATE"]))).is_none());
+	}
+
+	#[test]
+	fn a_payload_that_is_not_json_is_dropped() {
+		assert!(accept("not json", None, None).is_none());
+	}
+
+	#[test]
+	fn numeric_ids_compare_as_text() {
+		let event = r#"{"id":7,"mutation_type":"UPDATE"}"#;
+		assert!(accept(event, Some(&texts(&["7"])), None).is_some());
+		assert_eq!(event_id(&serde_json::from_str(event).unwrap()), "7");
+	}
 }

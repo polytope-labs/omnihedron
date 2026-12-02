@@ -112,7 +112,10 @@ pub fn build_schema(
 	builder = register_value_types(builder);
 	builder = register_metadata_types(builder);
 	builder = register_page_info(builder);
-	builder = register_mutation_type_enum(builder);
+	if cfg.subscription {
+		// Only the subscription fields use it, and the TypeScript schema has it only with them.
+		builder = register_mutation_type_enum(builder);
+	}
 	builder = register_null_order(builder);
 	builder = register_node_interface(builder);
 

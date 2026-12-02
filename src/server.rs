@@ -430,10 +430,11 @@ impl IntoResponse for Reply {
 
 async fn graphql_ws(state: AppState, ws: WebSocketUpgrade, protocol: GraphQLProtocol) -> Response {
 	let schema: Schema = state.schema.read().await.clone();
+	let data = crate::schema::subscriptions::session_data(&state.cfg, &state.pool);
 	ws.protocols(["graphql-transport-ws", "graphql-ws"])
 		.on_upgrade(move |stream| async move {
 			metrics::gauge!(crate::metrics::WEBSOCKET_CONNECTIONS_ACTIVE).increment(1.0);
-			GraphQLWebSocket::new(stream, schema, protocol).serve().await;
+			GraphQLWebSocket::new(stream, schema, protocol).with_data(data).serve().await;
 			metrics::gauge!(crate::metrics::WEBSOCKET_CONNECTIONS_ACTIVE).decrement(1.0);
 		})
 }

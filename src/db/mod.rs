@@ -21,6 +21,7 @@
 //!   project name supplied via `--name`.
 
 pub mod hash;
+pub mod notifier;
 pub mod pool;
 pub mod schema_discovery;
 pub mod stmt_cache;
@@ -52,10 +53,25 @@ pub async fn checkout(
 /// This avoids the N+1 connection checkout problem and enables prepared
 /// statement reuse across resolvers, improving cache hit rates.
 pub struct RequestClient {
-	client: deadpool_postgres::Client,
-	cache: tokio::sync::Mutex<StmtCache>,
+	source: Source,
 	/// `--query-explain`: log every statement before it runs.
 	explain: bool,
+}
+
+enum Source {
+	/// One connection for the whole request, with its statement cache.
+	Held { client: deadpool_postgres::Client, cache: tokio::sync::Mutex<StmtCache> },
+	/// A connection for as long as one statement runs, for clients that outlive a request.
+	Pooled(deadpool_postgres::Pool),
+}
+
+/// A pool error as the statement error callers handle. Only a failing connection carries a
+/// database error; the rest (the pool is closed, a wait timed out) are timeouts to a caller.
+fn pool_error(error: deadpool_postgres::PoolError) -> tokio_postgres::Error {
+	match error {
+		deadpool_postgres::PoolError::Backend(e) => e,
+		_ => tokio_postgres::Error::__private_api_timeout(),
+	}
 }
 
 impl RequestClient {
@@ -70,7 +86,15 @@ impl RequestClient {
 		explain: bool,
 	) -> Result<Self, deadpool_postgres::PoolError> {
 		let client = checkout(pool).await?;
-		Ok(Self { client, cache: tokio::sync::Mutex::new(StmtCache::new()), explain })
+		let cache = tokio::sync::Mutex::new(StmtCache::new());
+		Ok(Self { source: Source::Held { client, cache }, explain })
+	}
+
+	/// A client that takes a connection from the pool for each statement and gives it back at
+	/// once. A subscription lives for as long as its client stays connected, and must not keep a
+	/// pooled connection that long.
+	pub fn pooled(pool: deadpool_postgres::Pool) -> Self {
+		Self { source: Source::Pooled(pool), explain: false }
 	}
 
 	fn explain(&self, sql: &str, params: &[&(dyn tokio_postgres::types::ToSql + Sync)]) {
@@ -86,7 +110,13 @@ impl RequestClient {
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<Vec<tokio_postgres::Row>, tokio_postgres::Error> {
 		self.explain(sql, params);
-		self.cache.lock().await.query(&self.client, sql, params).await
+		match &self.source {
+			Source::Held { client, cache } => cache.lock().await.query(client, sql, params).await,
+			Source::Pooled(pool) => {
+				let client = checkout(pool).await.map_err(pool_error)?;
+				StmtCache::new().query(&client, sql, params).await
+			},
+		}
 	}
 
 	/// Execute a query expecting exactly one row.
@@ -96,7 +126,14 @@ impl RequestClient {
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<tokio_postgres::Row, tokio_postgres::Error> {
 		self.explain(sql, params);
-		self.cache.lock().await.query_one(&self.client, sql, params).await
+		match &self.source {
+			Source::Held { client, cache } =>
+				cache.lock().await.query_one(client, sql, params).await,
+			Source::Pooled(pool) => {
+				let client = checkout(pool).await.map_err(pool_error)?;
+				StmtCache::new().query_one(&client, sql, params).await
+			},
+		}
 	}
 
 	/// Execute a query expecting zero or one row.
@@ -107,6 +144,13 @@ impl RequestClient {
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<Option<tokio_postgres::Row>, tokio_postgres::Error> {
 		self.explain(sql, params);
-		self.cache.lock().await.query_opt(&self.client, sql, params).await
+		match &self.source {
+			Source::Held { client, cache } =>
+				cache.lock().await.query_opt(client, sql, params).await,
+			Source::Pooled(pool) => {
+				let client = checkout(pool).await.map_err(pool_error)?;
+				StmtCache::new().query_opt(&client, sql, params).await
+			},
+		}
 	}
 }
