@@ -326,7 +326,7 @@ async fn graphql_entry(State(state): State<AppState>, req: axum::extract::Reques
 		// The request keeps the schema it started with: a reload swaps the shared one, and must
 		// not wait for, or be waited for by, a slow query.
 		let schema = state.schema.read().await.clone();
-		let ctx = Ctx { schema, cfg: &state.cfg, pool: &state.pool, apq: &state.apq };
+		let ctx = Ctx { schema, cfg: &state.cfg, pool: Some(&state.pool), apq: &state.apq };
 		run_http_query(&ctx, &parts.method, payload).await.into_response()
 	};
 	response

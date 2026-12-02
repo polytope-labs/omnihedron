@@ -125,7 +125,7 @@ impl ApqCache {
 pub struct Ctx<'a> {
 	pub schema: Schema,
 	pub cfg: &'a Config,
-	pub pool: &'a deadpool_postgres::Pool,
+	pub pool: Option<&'a deadpool_postgres::Pool>,
 	pub apq: &'a ApqCache,
 }
 
@@ -462,25 +462,30 @@ async fn process_inner(
 
 	// ── Execute ─────────────────────────────────────────────────────────────────────────────
 	let start = std::time::Instant::now();
-	let loader = async_graphql::dataloader::DataLoader::new(
-		RelationLoader::new(ctx.pool.clone()),
-		tokio::spawn,
-	);
-	let client = match crate::db::RequestClient::new(ctx.pool).await {
-		Ok(c) => Arc::new(c),
-		Err(e) => {
-			return Outcome::failed(
-				vec![coded(format!("Database unavailable: {e}"), None, INTERNAL_SERVER_ERROR)],
-				Some(500),
-			);
-		},
-	};
 	let mut request = GqlRequest::new(query.as_str()).variables(coerced.clone());
 	request.set_parsed_query(doc);
 	if let Some(name) = &engine_operation {
 		request.operation_name = Some(name.clone());
 	}
-	let request = request.data(ctx.cfg.name.clone()).data(loader).data(client).data(state.clone());
+	let mut request = request.data(ctx.cfg.name.clone()).data(state.clone());
+	// Resolvers share one pooled connection per request. Without a pool (tests with a schema
+	// that never touches the database) there is nothing to hand them.
+	if let Some(pool) = ctx.pool {
+		let loader = async_graphql::dataloader::DataLoader::new(
+			RelationLoader::new(pool.clone()),
+			tokio::spawn,
+		);
+		let client = match crate::db::RequestClient::new(pool).await {
+			Ok(c) => Arc::new(c),
+			Err(e) => {
+				return Outcome::failed(
+					vec![coded(format!("Database unavailable: {e}"), None, INTERNAL_SERVER_ERROR)],
+					Some(500),
+				);
+			},
+		};
+		request = request.data(loader).data(client);
+	}
 	let mut response = ctx.schema.execute(request).await;
 
 	*complexity = *state.complexity.lock().expect("complexity lock");
