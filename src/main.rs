@@ -18,6 +18,7 @@ mod db;
 mod healthcheck;
 mod hot_reload;
 mod introspection;
+mod logging;
 mod metrics;
 mod pipeline;
 mod resolvers;
@@ -32,9 +33,11 @@ use std::sync::{
 	atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
+use std::{fs::OpenOptions, path::Path, sync::Mutex};
+
 use tokio::sync::RwLock;
 use tracing::info;
-use tracing_subscriber::{EnvFilter, fmt, prelude::*};
+use tracing_subscriber::{EnvFilter, fmt, fmt::writer::BoxMakeWriter, prelude::*};
 
 use config::{Cli, Command, Config, DbConfig};
 use db::{create_pool, discover_schema};
@@ -43,17 +46,24 @@ use introspection::{introspect_enums, introspect_schema, introspect_search_funct
 use schema::build_schema;
 use server::{AppState, SchemaState, SharedSchema, build_router};
 
+/// Stack of each runtime worker thread. The default 2 MiB leaves little room for the recursion of
+/// a deeply nested but legal query; the limits in [`validation::guard`] are what keep a hostile
+/// one from using any of it.
+const WORKER_STACK: usize = 8 * 1024 * 1024;
+
 fn main() -> anyhow::Result<()> {
 	match Cli::parse() {
 		Cli::Command(Command::Healthcheck(args)) => std::process::exit(healthcheck::run(&args)),
-		Cli::Serve(cfg) => serve(*cfg),
+		Cli::Serve(cfg) => tokio::runtime::Builder::new_multi_thread()
+			.enable_all()
+			.thread_stack_size(WORKER_STACK)
+			.build()?
+			.block_on(serve(*cfg)),
 	}
 }
 
-#[tokio::main]
-async fn serve(cfg: Config) -> anyhow::Result<()> {
-	let cfg = Arc::new(cfg);
-	setup_logging(&cfg);
+async fn serve(mut cfg: Config) -> anyhow::Result<()> {
+	setup_logging(&cfg)?;
 
 	info!(version = env!("CARGO_PKG_VERSION"), "Starting omnihedron");
 
@@ -74,6 +84,11 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
 	// ── Schema discovery ──────────────────────────────────────────────────────
 	let schema_name = discover_schema(&pool, &cfg.name).await?;
 	info!(schema = %schema_name, "Resolved PostgreSQL schema");
+	// The project name and the PostgreSQL schema are two things when the name is found in
+	// `public.subqueries`. Everything that follows, from resolvers to the reload channel, wants the
+	// schema, as the TypeScript service's `dbSchema` does.
+	cfg.name = schema_name.clone();
+	let cfg = Arc::new(cfg);
 
 	// ── Introspection ─────────────────────────────────────────────────────────
 	let tables = introspect_schema(&pool, &schema_name).await?;
@@ -103,9 +118,7 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
 		.await;
 
 	// ── HTTP server ───────────────────────────────────────────────────────────
-	let port = cfg.port.unwrap_or(3000);
-	let addr = format!("0.0.0.0:{port}");
-	let listener = tokio::net::TcpListener::bind(&addr).await?;
+	let listener = listen(cfg.port, std::env::var("PORT").ok().as_deref()).await?;
 	let actual_port = listener.local_addr()?.port();
 
 	info!(port = actual_port, "Server listening");
@@ -205,7 +218,48 @@ async fn serve(cfg: Config) -> anyhow::Result<()> {
 	Ok(())
 }
 
-fn setup_logging(cfg: &Config) {
+/// The port to serve on, chosen as the TypeScript service does: the `PORT` variable, then
+/// `--port`, then the first free port from 3000 to 3010. A value `parseInt` cannot read is
+/// passed over; port 0 is an error, never "any port".
+async fn listen(flag: Option<u16>, env: Option<&str>) -> anyhow::Result<tokio::net::TcpListener> {
+	const DEFAULT_PORT: u16 = 3000;
+	match requested_port(flag, env)? {
+		Some(port) => Ok(bind(port).await?),
+		None => {
+			for port in DEFAULT_PORT..=DEFAULT_PORT + 10 {
+				match bind(port).await {
+					Ok(listener) => return Ok(listener),
+					Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
+					Err(e) => return Err(e.into()),
+				}
+			}
+			anyhow::bail!(
+				"Unable to find available port (tried ports in range ({DEFAULT_PORT}..{})). Try setting a free port manually by setting the PORT environment variable or by setting the --port flag",
+				DEFAULT_PORT + 10
+			)
+		},
+	}
+}
+
+/// The port asked for: `PORT` if `parseInt` can read it, else `--port`, else none.
+fn requested_port(flag: Option<u16>, env: Option<&str>) -> anyhow::Result<Option<u16>> {
+	match env.and_then(yargs::parse_int).or(flag.map(i64::from)) {
+		Some(port @ 1..=65535) => Ok(Some(port as u16)),
+		Some(port) => anyhow::bail!("Invalid port {port}"),
+		None => Ok(None),
+	}
+}
+
+/// Listen on every interface, IPv6 and IPv4 together where the host has IPv6, as Node does.
+async fn bind(port: u16) -> std::io::Result<tokio::net::TcpListener> {
+	match tokio::net::TcpListener::bind(("::", port)).await {
+		Err(e) if e.kind() != std::io::ErrorKind::AddrInUse =>
+			tokio::net::TcpListener::bind(("0.0.0.0", port)).await,
+		result => result,
+	}
+}
+
+fn setup_logging(cfg: &Config) -> anyhow::Result<()> {
 	let level = match cfg.log_level.as_str() {
 		"fatal" | "error" => "error",
 		"warn" => "warn",
@@ -220,10 +274,27 @@ fn setup_logging(cfg: &Config) {
 	let filter = EnvFilter::try_from_default_env()
 		.unwrap_or_else(|_| EnvFilter::new(format!("omnihedron={level},tower_http={level}")));
 
+	// `--log-path` replaces stdout with a file.
+	let writer = match &cfg.log_path {
+		None => BoxMakeWriter::new(std::io::stdout),
+		Some(path) if cfg.log_rotate =>
+			BoxMakeWriter::new(Mutex::new(logging::RotatingFile::open(Path::new(path))?)),
+		Some(path) =>
+			BoxMakeWriter::new(Mutex::new(OpenOptions::new().create(true).append(true).open(path)?)),
+	};
+	let colors = cfg.log_path.is_none();
+
 	if cfg.output_fmt == "json" {
 		tracing_subscriber::registry()
 			.with(filter)
-			.with(fmt::layer().json().with_file(false).with_line_number(false).with_target(false))
+			.with(
+				fmt::layer()
+					.json()
+					.with_writer(writer)
+					.with_file(false)
+					.with_line_number(false)
+					.with_target(false),
+			)
 			.init();
 	} else {
 		tracing_subscriber::registry()
@@ -231,10 +302,41 @@ fn setup_logging(cfg: &Config) {
 			.with(
 				fmt::layer()
 					.compact()
+					.with_writer(writer)
+					.with_ansi(colors)
 					.with_file(false)
 					.with_line_number(false)
 					.with_target(false),
 			)
 			.init();
+	}
+	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::requested_port;
+
+	#[test]
+	fn the_port_variable_beats_the_flag() {
+		assert_eq!(requested_port(Some(5000), Some("4000")).unwrap(), Some(4000));
+		assert_eq!(requested_port(Some(5000), None).unwrap(), Some(5000));
+		assert_eq!(requested_port(None, None).unwrap(), None);
+	}
+
+	#[test]
+	fn a_variable_parse_int_cannot_read_is_passed_over() {
+		for env in ["", "abc", "  "] {
+			assert_eq!(requested_port(Some(5000), Some(env)).unwrap(), Some(5000), "{env:?}");
+		}
+		assert_eq!(requested_port(None, Some("4000abc")).unwrap(), Some(4000));
+		assert_eq!(requested_port(None, Some(" 4000")).unwrap(), Some(4000));
+	}
+
+	#[test]
+	fn port_zero_and_out_of_range_are_errors() {
+		for env in ["0", "-1", "65536", "99999"] {
+			assert!(requested_port(None, Some(env)).is_err(), "{env}");
+		}
 	}
 }

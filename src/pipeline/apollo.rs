@@ -462,6 +462,11 @@ async fn process_inner(
 
 	// ── Execute ─────────────────────────────────────────────────────────────────────────────
 	let start = std::time::Instant::now();
+	if ctx.cfg.query_explain &&
+		params.operation_name.as_ref().and_then(Json::as_str) != Some("IntrospectionQuery")
+	{
+		tracing::info!("GraphQL query: {query}");
+	}
 	let mut request = GqlRequest::new(query.as_str()).variables(coerced.clone());
 	request.set_parsed_query(doc);
 	if let Some(name) = &engine_operation {
@@ -475,7 +480,8 @@ async fn process_inner(
 			RelationLoader::new(pool.clone()),
 			tokio::spawn,
 		);
-		let client = match crate::db::RequestClient::new(pool).await {
+		let client = match crate::db::RequestClient::with_explain(pool, ctx.cfg.query_explain).await
+		{
 			Ok(c) => Arc::new(c),
 			Err(e) => {
 				return Outcome::failed(

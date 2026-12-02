@@ -53,13 +53,29 @@ pub async fn checkout(
 pub struct RequestClient {
 	client: deadpool_postgres::Client,
 	cache: tokio::sync::Mutex<StmtCache>,
+	/// `--query-explain`: log every statement before it runs.
+	explain: bool,
 }
 
 impl RequestClient {
 	/// Checkout a connection from the pool and create a per-request client.
 	pub async fn new(pool: &deadpool_postgres::Pool) -> Result<Self, deadpool_postgres::PoolError> {
+		Self::with_explain(pool, false).await
+	}
+
+	/// [`Self::new`], logging each statement at info level when `explain` is set.
+	pub async fn with_explain(
+		pool: &deadpool_postgres::Pool,
+		explain: bool,
+	) -> Result<Self, deadpool_postgres::PoolError> {
 		let client = checkout(pool).await?;
-		Ok(Self { client, cache: tokio::sync::Mutex::new(StmtCache::new()) })
+		Ok(Self { client, cache: tokio::sync::Mutex::new(StmtCache::new()), explain })
+	}
+
+	fn explain(&self, sql: &str, params: &[&(dyn tokio_postgres::types::ToSql + Sync)]) {
+		if self.explain {
+			tracing::info!("SQL query: {sql} ({} parameters)", params.len());
+		}
 	}
 
 	/// Execute a query using the shared connection and statement cache.
@@ -68,6 +84,7 @@ impl RequestClient {
 		sql: &str,
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<Vec<tokio_postgres::Row>, tokio_postgres::Error> {
+		self.explain(sql, params);
 		self.cache.lock().await.query(&self.client, sql, params).await
 	}
 
@@ -77,6 +94,7 @@ impl RequestClient {
 		sql: &str,
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<tokio_postgres::Row, tokio_postgres::Error> {
+		self.explain(sql, params);
 		self.cache.lock().await.query_one(&self.client, sql, params).await
 	}
 
@@ -87,6 +105,7 @@ impl RequestClient {
 		sql: &str,
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<Option<tokio_postgres::Row>, tokio_postgres::Error> {
+		self.explain(sql, params);
 		self.cache.lock().await.query_opt(&self.client, sql, params).await
 	}
 }
