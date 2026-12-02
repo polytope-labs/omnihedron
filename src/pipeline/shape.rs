@@ -18,12 +18,89 @@
 use std::collections::HashSet;
 
 use async_graphql::{
-	Name, PathSegment, Positioned, ServerError, Value, Variables,
+	ErrorExtensions, Name, PathSegment, Pos, Positioned, ServerError, Value, Variables,
 	indexmap::IndexMap,
 	parser::types::{ExecutableDocument, Selection, SelectionSet},
 };
 
 use crate::validation::complexity::is_skipped;
+
+/// The extension key that marks an error as one PostGraphile would have found while it compiled
+/// the root field's SQL.
+const LOOKAHEAD: &str = "lookahead";
+
+/// Mark `error` as a failure of the *root field* it happened below.
+///
+/// PostGraphile reads the whole selection ahead and builds one SQL statement for a root field, so
+/// an argument it cannot use anywhere inside (a bad cursor on a nested connection, `having`
+/// without `groupBy`) fails that root field, not the nested one: the root field is `null` and the
+/// error's path is the root field's. Resolvers that run nested fields report such an error
+/// through this, and [`lift_to_root`] moves it.
+pub fn lookahead(error: async_graphql::Error) -> async_graphql::Error {
+	error.extend_with(|_, extensions| extensions.set(LOOKAHEAD, true))
+}
+
+/// Move every [`lookahead`] error to its root field: the field becomes `null` (or `data` does,
+/// when the root field is non-null), the error takes the field's path and position, and a root
+/// field is reported once however many nested fields failed. `root` finds a root field by response
+/// key: its position and whether its type is non-null.
+pub fn lift_to_root(
+	data: &mut Value,
+	errors: Vec<ServerError>,
+	root: impl Fn(&str) -> Option<(Pos, bool)>,
+) -> Vec<ServerError> {
+	let mut lifted: Vec<String> = Vec::new();
+	let mut kept = Vec::with_capacity(errors.len());
+	for mut error in errors {
+		let marked = error.extensions.as_mut().is_some_and(|e| {
+			let marked = e.get(LOOKAHEAD).is_some();
+			e.unset(LOOKAHEAD);
+			marked
+		});
+		let key = match error.path.first() {
+			Some(PathSegment::Field(key)) if marked => key.clone(),
+			_ => {
+				kept.push(error);
+				continue;
+			},
+		};
+		if lifted.contains(&key) {
+			continue;
+		}
+		let (pos, non_null) = root(&key).unwrap_or_default();
+		match data {
+			Value::Object(map) if !non_null => {
+				map.insert(Name::new(&key), Value::Null);
+			},
+			_ => *data = Value::Null,
+		}
+		error.path = vec![PathSegment::Field(key.clone())];
+		error.locations = vec![pos];
+		lifted.push(key);
+		kept.push(error);
+	}
+	kept
+}
+
+/// The first root field with the response key `key`, in document order and through fragments.
+///
+/// Recursion follows selection nesting and fragment spreads, bounded by
+/// [`crate::validation::guard`].
+pub fn root_field<'a>(
+	doc: &'a ExecutableDocument,
+	set: &'a SelectionSet,
+	key: &str,
+) -> Option<&'a Positioned<async_graphql::parser::types::Field>> {
+	set.items.iter().find_map(|item| match &item.node {
+		Selection::Field(f) if f.node.response_key().node == key => Some(f),
+		Selection::Field(_) => None,
+		Selection::InlineFragment(f) => root_field(doc, &f.node.selection_set.node, key),
+		Selection::FragmentSpread(s) => doc
+			.fragments
+			.get(&s.node.fragment_name.node)
+			.and_then(|fragment| root_field(doc, &fragment.node.selection_set.node, key)),
+	})
+}
 
 /// The root fields the operation selects, in the order graphql-js emits them, and whether any of
 /// them is not a meta field.
@@ -212,6 +289,40 @@ mod tests {
 		assert_eq!(data.to_string(), r#"{a: {nodes: [{id: 1}, null]}}"#);
 		let mut data = value!({ "a": 1 });
 		null_holders(&mut data, &[error_at(vec![PathSegment::Field("b".into())])]);
+		assert_eq!(data, Value::Null);
+	}
+
+	fn marked(path: Vec<PathSegment>) -> ServerError {
+		let mut error = error_at(path);
+		let mut extensions = async_graphql::ErrorExtensionValues::default();
+		extensions.set(LOOKAHEAD, true);
+		error.extensions = Some(extensions);
+		error
+	}
+
+	#[test]
+	fn a_lookahead_error_fails_the_root_field_once() {
+		let mut data = value!({ "a": { "x": null, "y": null }, "b": 1 });
+		let at = Pos { line: 1, column: 3 };
+		let errors = vec![
+			marked(vec![PathSegment::Field("a".into()), PathSegment::Field("x".into())]),
+			marked(vec![PathSegment::Field("a".into()), PathSegment::Field("y".into())]),
+			error_at(vec![PathSegment::Field("b".into())]),
+		];
+		let errors = lift_to_root(&mut data, errors, |_| Some((at, false)));
+		assert_eq!(data.to_string(), "{a: null, b: 1}");
+		assert_eq!(errors.len(), 2);
+		assert_eq!(errors[0].path, [PathSegment::Field("a".into())]);
+		assert_eq!(errors[0].locations, [at]);
+		assert!(errors[0].extensions.as_ref().is_none_or(|e| e.get(LOOKAHEAD).is_none()));
+	}
+
+	#[test]
+	fn a_lookahead_error_under_a_non_null_root_field_nulls_the_data() {
+		let mut data = value!({ "a": { "x": null }, "b": 1 });
+		let errors =
+			vec![marked(vec![PathSegment::Field("a".into()), PathSegment::Field("x".into())])];
+		lift_to_root(&mut data, errors, |_| Some((Pos::default(), true)));
 		assert_eq!(data, Value::Null);
 	}
 

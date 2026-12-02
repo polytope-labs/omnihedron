@@ -224,9 +224,10 @@ pub async fn resolve_grouped_aggregates(
 		.and_then(|input| at.having_sql(input.as_value(), &mut params, "t"));
 	// Only a condition that filters something needs a group to filter: `having: {}` is fine.
 	if having.is_some() && group_by.is_empty() {
-		return Err(async_graphql::Error::new(
+		// PostGraphile finds this while it builds the root field's SQL, so the root field fails.
+		return Err(crate::pipeline::shape::lookahead(async_graphql::Error::new(
 			"Must not provide having without also providing groupBy",
-		));
+		)));
 	}
 
 	let plan = Plan::new(at, ctx.field());

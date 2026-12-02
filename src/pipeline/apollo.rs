@@ -529,6 +529,13 @@ async fn process_inner(
 
 	let mut real_root_field = false;
 	if let Ok((_, op)) = select_operation(&state.doc, params.operation_name.as_ref()) {
+		let registry = ctx.schema.registry();
+		errors = shape::lift_to_root(&mut data, errors, |key| {
+			let field = shape::root_field(&state.doc, &op.node.selection_set.node, key)?;
+			let ty = registry.types.get(&registry.query_type)?;
+			let non_null = ty.field_by_name(field.node.name.node.as_str())?.ty.ends_with('!');
+			Some((field.pos, non_null))
+		});
 		let (keys, real) = shape::root_keys(&state.doc, &op.node.selection_set, &coerced);
 		real_root_field = real;
 		shape::order_root(&mut data, &keys);
@@ -709,7 +716,14 @@ mod tests {
 		let obj = Object::new("Obj")
 			.field(value_field("x", int(), Ok(1)))
 			.field(value_field("bad", int(), Err("bad field")))
-			.field(value_field("badNn", TypeRef::named_nn(TypeRef::INT), Err("bad non-null")));
+			.field(value_field("badNn", TypeRef::named_nn(TypeRef::INT), Err("bad non-null")))
+			.field(Field::new("badAhead", int(), |_| {
+				FieldFuture::new(async {
+					Err::<Option<FieldValue>, _>(shape::lookahead(async_graphql::Error::new(
+						"ahead",
+					)))
+				})
+			}));
 		let slow = Field::new("slow", int(), |_| {
 			FieldFuture::new(async {
 				tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -817,6 +831,17 @@ mod tests {
 		let r = run("{ obj { x bad } }").await;
 		assert_eq!(r.body["data"], json!({ "obj": { "x": 1, "bad": null } }));
 		assert_eq!(r.body["errors"][0]["path"], json!(["obj", "bad"]));
+	}
+
+	#[tokio::test]
+	async fn an_error_a_look_ahead_would_find_fails_the_root_field() {
+		let r = run("{ obj { x badAhead } ok }").await;
+		assert_eq!(r.body["data"], json!({ "obj": null, "ok": 1 }));
+		let errors = r.body["errors"].as_array().unwrap();
+		assert_eq!(errors.len(), 1);
+		assert_eq!(errors[0]["path"], json!(["obj"]));
+		assert_eq!(errors[0]["locations"], json!([{ "line": 1, "column": 3 }]));
+		assert_eq!(errors[0]["extensions"], json!({ "code": "INTERNAL_SERVER_ERROR" }));
 	}
 
 	#[tokio::test]
