@@ -33,7 +33,10 @@ pub mod guard;
 pub mod literals;
 pub mod variables;
 
-use async_graphql::{Pos, ServerError};
+use async_graphql::{
+	Pos, ServerError,
+	parser::types::{ExecutableDocument, Selection, SelectionSet},
+};
 
 /// A GraphQL error carrying an Apollo `extensions.code`.
 pub fn coded(message: impl Into<String>, pos: Option<Pos>, code: &str) -> ServerError {
@@ -46,5 +49,55 @@ pub fn coded(message: impl Into<String>, pos: Option<Pos>, code: &str) -> Server
 	error
 }
 
+/// Apollo Server's `NoIntrospection` rule, which it adds when `NODE_ENV` is `production`: a query
+/// that selects `__schema` or `__type` is refused. `__typename` is not introspection.
+pub fn forbid_introspection(doc: &ExecutableDocument) -> Result<(), ServerError> {
+	fn selects(set: &SelectionSet) -> Option<Pos> {
+		set.items.iter().find_map(|item| match &item.node {
+			Selection::Field(f) if matches!(f.node.name.node.as_str(), "__schema" | "__type") =>
+				Some(item.pos),
+			Selection::Field(f) => selects(&f.node.selection_set.node),
+			Selection::InlineFragment(f) => selects(&f.node.selection_set.node),
+			Selection::FragmentSpread(_) => None,
+		})
+	}
+	let found = doc
+		.operations
+		.iter()
+		.map(|(_, op)| &op.node.selection_set.node)
+		.chain(doc.fragments.values().map(|f| &f.node.selection_set.node))
+		.find_map(selects);
+	match found {
+		Some(pos) => Err(coded(
+			"GraphQL introspection is not allowed by Apollo Server, but the query contained __schema or __type. To enable introspection, pass introspection: true to ApolloServer in production",
+			Some(pos),
+			"GRAPHQL_VALIDATION_FAILED",
+		)),
+		None => Ok(()),
+	}
+}
+
 /// The code Apollo gives an error that has none.
 pub const INTERNAL_SERVER_ERROR: &str = "INTERNAL_SERVER_ERROR";
+
+#[cfg(test)]
+mod tests {
+	use async_graphql::parser::parse_query;
+
+	use super::*;
+
+	#[test]
+	fn introspection_is_refused_wherever_it_is_selected() {
+		for q in [
+			"{ __schema { types { name } } }",
+			"{ __type(name: \"Query\") { name } }",
+			"query { a { ... { __schema { queryType { name } } } } }",
+			"{ ...F } fragment F on Query { __type(name: \"X\") { name } }",
+		] {
+			assert!(forbid_introspection(&parse_query(q).unwrap()).is_err(), "{q}");
+		}
+		assert!(
+			forbid_introspection(&parse_query("{ __typename a { __typename } }").unwrap()).is_ok()
+		);
+	}
+}

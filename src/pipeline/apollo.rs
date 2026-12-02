@@ -452,6 +452,7 @@ async fn process_inner(
 			depth: ctx.cfg.query_depth_limit,
 			aliases: ctx.cfg.query_alias_limit,
 		},
+		introspection: !ctx.cfg.production,
 		execution_errors,
 		doc: doc.clone(),
 		complexity: Mutex::default(),
@@ -777,7 +778,10 @@ mod tests {
 	}
 
 	async fn run_with(flags: &[&str], method: Method, payload: Json) -> Run {
-		let cfg = config(flags);
+		run_config(config(flags), method, payload).await
+	}
+
+	async fn run_config(cfg: Config, method: Method, payload: Json) -> Run {
 		let apq = ApqCache::default();
 		let ctx = Ctx { schema: schema(), cfg: &cfg, pool: None, apq: &apq };
 		let reply = run_http_query(&ctx, &method, payload).await;
@@ -918,6 +922,24 @@ mod tests {
 		assert_eq!(r.body["data"], json!({ "eq": 3 }));
 		let r = run_with(&[], Method::POST, json!({ "query": q, "variables": "{f" })).await;
 		assert_eq!((r.status, r.text.as_str()), (400, "Variables are invalid JSON."));
+	}
+
+	#[tokio::test]
+	async fn introspection_is_off_in_production() {
+		let mut cfg = config(&[]);
+		cfg.production = true;
+		let q = json!({ "query": "{ __schema { queryType { name } } }" });
+		let r = run_config(cfg.clone(), Method::POST, q.clone()).await;
+		assert_eq!((r.status, code(&r)), (400, "GRAPHQL_VALIDATION_FAILED"));
+		assert!(
+			r.body["errors"][0]["message"]
+				.as_str()
+				.unwrap()
+				.starts_with("GraphQL introspection is not allowed")
+		);
+		let r = run_config(cfg, Method::POST, json!({ "query": "{ __typename }" })).await;
+		assert_eq!(r.status, 200);
+		assert_eq!(run_with(&[], Method::POST, q).await.status, 200);
 	}
 
 	#[tokio::test]

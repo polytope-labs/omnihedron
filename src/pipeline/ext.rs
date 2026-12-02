@@ -45,7 +45,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::validation::{
 	INTERNAL_SERVER_ERROR, aliases::validate_aliases, coded, complexity::query_complexity,
-	depth::validate_depth, literals::check_int_literals,
+	depth::validate_depth, forbid_introspection, literals::check_int_literals,
 };
 
 /// `--query-complexity`, `--query-depth-limit` and `--query-alias-limit`.
@@ -66,6 +66,8 @@ pub struct RequestState {
 	/// The request's variables as sent, for the complexity computation.
 	pub variables: Map<String, Json>,
 	pub limits: Limits,
+	/// Whether `__schema` and `__type` may be queried; not when `NODE_ENV=production`.
+	pub introspection: bool,
 	/// Errors graphql-js finds at execution time, before any field runs. Reported once the
 	/// limits have passed.
 	pub execution_errors: Vec<ServerError>,
@@ -128,6 +130,9 @@ impl Extension for Hooks {
 	) -> Result<ValidationResult, Vec<ServerError>> {
 		let result = next.run(ctx).await?;
 		if let Some(state) = ctx.data_opt::<Arc<RequestState>>() {
+			if !state.introspection {
+				forbid_introspection(&state.doc).map_err(|e| vec![e])?;
+			}
 			check_int_literals(&ctx.schema_env.registry, &state.doc).map_err(|e| vec![e])?;
 			state.after_validation(ctx)?;
 		}
