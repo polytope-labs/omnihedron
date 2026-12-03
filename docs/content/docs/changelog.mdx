@@ -101,6 +101,16 @@ Command line, environment and HTTP
 - **Breaking:** `Cache-Control: max-age=5, public` is sent only for a single successful query.
 - Responses have `Content-Type: application/json`. Keys in `data` follow the order of the query.
 
+Limits on one request
+
+- A document is bounded by what the engine visits: at most 20,000 selections once fragments are
+  inlined (spreads and inline fragments count, whatever a spread leads to), and at most 100,000
+  values in its arguments once fragments are inlined and variables are substituted. See
+  [Fixed limits](/docs/configuration#fixed-limits).
+- `--query-depth-limit` skips an operation named `IntrospectionQuery` only when it selects
+  nothing but `__schema`, `__type` and `__typename`. The TypeScript service skips any operation
+  with that name.
+
 ### Added
 
 - The TypeScript service's whole command line, in every spelling yargs accepts
@@ -130,7 +140,9 @@ Command line, environment and HTTP
 ### Fixed
 
 - A document with a fragment cycle, or with very deeply nested values, no longer crashes the
-  process. Such a document is an error.
+  process. Such a document is an error. That holds for values behind a string with no closing
+  `"""`, which the parser reads as `""` and goes on, and for fragments that spread each other and
+  end in a fragment that does not exist.
 - Hot schema reload and subscriptions listen on the channel names SubQuery's indexer uses
   (a 64-bit BLAKE2b hash).
 - Cursor paging returns the right rows under every ordering, forwards and backwards, on root

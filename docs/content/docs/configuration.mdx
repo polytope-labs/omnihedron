@@ -47,6 +47,17 @@ omnihedron takes the same command line and environment as the TypeScript `@subql
 - An explicit `first` or `last` is capped at `--query-limit` in both modes.
 - The depth, alias, complexity and batch limits apply in both modes, when they are set.
 
+### Fixed limits
+
+These bound the cost of one request. They apply in `--unsafe` mode too. Each is far above anything a client application sends, so none has a flag. A request over a limit is refused with the message shown, before any statement runs.
+
+| Limit | Value | Message |
+|---|---|---|
+| Nesting of `{`, `[` and `(` in the query text | 128 | `Syntax Error: Query nesting exceeds the maximum depth of 128.` |
+| Depth of selections, spreads included | 64 | ``The recursion depth of the query cannot be greater than `64` `` |
+| Selections in a document once fragments are inlined (a spread and an inline fragment count too) | 20,000 | `Query expands to more than 20000 selections once fragments are inlined.` |
+| Values in the arguments of a document once fragments are inlined and variables substituted. A variable counts as every value in it, at each place that refers to it. | 100,000 | `The arguments of the query expand to more than 100000 values once fragments are inlined and variables are substituted.` |
+
 ### How the command line is read
 
 The command line is read the way yargs reads it in the TypeScript service.

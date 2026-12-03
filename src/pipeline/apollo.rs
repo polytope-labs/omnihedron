@@ -386,7 +386,21 @@ async fn process_inner(
 		Ok(doc) => doc,
 		Err(error) => return Outcome::failed(vec![parse_error(&error)], None),
 	};
-	if let Err(errors) = guard::check_fragments(&doc) {
+	// The variables as sent. What graphql-js would find at execution, such as variables that are
+	// not an object, is held back until validation and the limits have passed.
+	let (variables, mut execution_errors) = match &params.variables {
+		None | Some(Json::Null) | Some(Json::Array(_)) => (Map::new(), vec![]),
+		Some(Json::Object(map)) => (map.clone(), vec![]),
+		Some(_) => (
+			Map::new(),
+			vec![coded(
+				"Variables must be provided as an Object where each property is a variable value. Perhaps look to see if an unparsed JSON string was provided.",
+				None,
+				INTERNAL_SERVER_ERROR,
+			)],
+		),
+	};
+	if let Err(errors) = guard::check_expansion(&doc, &variables) {
 		return Outcome::failed(errors, None);
 	}
 	// A root type that does not exist. The TypeScript service answers this from the complexity
@@ -405,18 +419,6 @@ async fn process_inner(
 	}
 
 	// ── What graphql-js would find at execution, held back until validation and the limits ─
-	let (variables, mut execution_errors) = match &params.variables {
-		None | Some(Json::Null) | Some(Json::Array(_)) => (Map::new(), vec![]),
-		Some(Json::Object(map)) => (map.clone(), vec![]),
-		Some(_) => (
-			Map::new(),
-			vec![coded(
-				"Variables must be provided as an Object where each property is a variable value. Perhaps look to see if an unparsed JSON string was provided.",
-				None,
-				INTERNAL_SERVER_ERROR,
-			)],
-		),
-	};
 	let mut coerced = Variables::default();
 	let mut engine_operation: Option<String> = None;
 	match &select_operation(&doc, params.operation_name.as_ref()) {
@@ -877,6 +879,33 @@ mod tests {
 			assert_eq!(code(&r), expected, "{query}");
 			assert!(r.body["errors"][0].get("locations").is_none(), "{query}");
 		}
+	}
+
+	/// The guards run before the engine, so each of these is an error and costs nothing.
+	#[tokio::test]
+	async fn hostile_documents_are_refused_before_the_engine() {
+		// A string with no closing `"""` is `""`, and the brackets after it nest.
+		let deep = format!("{{ eq(first: [\"\"\"x\" {}", "[".repeat(5000));
+		let r = run(&deep).await;
+		assert_eq!((r.status, code(&r)), (400, "GRAPHQL_PARSE_FAILED"));
+		// Fragments that spread each other and end in one that does not exist.
+		let mut doubling = String::from("{ ...F0 }");
+		for i in 0..60 {
+			doubling += &format!(" fragment F{i} on Query {{ ...F{} ...F{} }}", i + 1, i + 1);
+		}
+		doubling += " fragment F60 on Query { ...Nope }";
+		let r = run(&doubling).await;
+		assert_eq!((r.status, code(&r)), (400, "GRAPHQL_VALIDATION_FAILED"));
+		assert!(r.body["errors"][0]["message"].as_str().unwrap().contains("selections"));
+		// One variable, referred to at many places, is as large as all of them together.
+		let q = format!(
+			"query($f: [Int]) {{ {} }}",
+			(0..3).map(|i| format!("a{i}: eq(first: $f)")).collect::<Vec<_>>().join(" ")
+		);
+		let big = vec![1; 40_000];
+		let r = run_with(&[], Method::POST, json!({ "query": q, "variables": { "f": big } })).await;
+		assert_eq!((r.status, code(&r)), (400, "GRAPHQL_VALIDATION_FAILED"));
+		assert!(r.body["errors"][0]["message"].as_str().unwrap().contains("100000 values"));
 	}
 
 	#[tokio::test]

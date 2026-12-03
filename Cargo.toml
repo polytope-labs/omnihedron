@@ -20,6 +20,7 @@ tower-http = { version = "0.6", features = ["compression-full", "cors", "trace",
 # GraphQL
 async-graphql = { version = "7", features = ["dynamic-schema", "dataloader", "chrono", "uuid"] }
 async-graphql-axum = "7"
+async-graphql-value = "7"
 
 # Async runtime
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal"] }

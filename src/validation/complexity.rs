@@ -96,7 +96,7 @@ impl Walker<'_> {
 	}
 
 	/// `nodeComplexity`. Recursion follows selection nesting and fragment spreads, bounded by
-	/// [`super::guard::check_fragments`].
+	/// [`super::guard::check_expansion`].
 	fn node_complexity(
 		&self,
 		set: &SelectionSet,
