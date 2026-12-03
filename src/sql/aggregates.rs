@@ -537,6 +537,9 @@ pub enum HavingKind {
 }
 
 impl HavingKind {
+	pub const ALL: [HavingKind; 5] =
+		[Self::Int, Self::Bigint, Self::Float, Self::Bigfloat, Self::Datetime];
+
 	pub fn of(kind: PgKind) -> Option<Self> {
 		match kind {
 			PgKind::Int2 | PgKind::Int4 => Some(Self::Int),

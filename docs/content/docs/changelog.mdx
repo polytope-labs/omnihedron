@@ -250,6 +250,14 @@ Limits on one request
   there no longer stop the service or break a table: each is left out, with a warning that names
   it. Database text that is not UTF-8 is an error, not a panic. The order of tables, enums,
   relations and search functions is fixed (by name), not the order of the catalog.
+- Names that the schema cannot hold twice are checked in one place (`schema::registry`): a table
+  called `nodes`, `cursors` or `dates`, two tables with one singular (`balance`, `balances`), or an
+  enum named like a table made the build fail, or made one table serve through the types of the
+  other. The first owner of a name (built-in types, enums, then tables by name) keeps it, the
+  later is left out with a warning that names both, and the rest of the schema is served. A
+  many-to-many edge whose junction has a column named `node` or `cursor` panicked while the schema
+  was built; the field is left out. A warning of a skipped relation or value is said once per
+  build.
 - A table or view without a primary key is paged by row number, as PostGraphile does. It was paged
   by its `id` column, as if that were unique, which skipped rows that shared the value at a page
   boundary.

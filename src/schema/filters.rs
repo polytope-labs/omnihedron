@@ -40,6 +40,7 @@ use crate::{
 			backward_relation_filter_name, column_field_name, forward_relation_name,
 			table_to_type_name,
 		},
+		registry::Types,
 	},
 	sql::filter::{
 		BackwardRelInfo, FilterContext, FilterField, ForwardRelInfo, TableFilterInfo,
@@ -51,7 +52,7 @@ use crate::{
 ///
 /// Types no column refers to are dropped by `async-graphql`, so a schema only exposes the
 /// filters its columns need, as PostGraphile's does.
-pub fn register_scalar_filters(mut builder: SchemaBuilder) -> SchemaBuilder {
+pub fn register_scalar_filters(mut builder: Types) -> Types {
 	builder = builder
 		.register(Scalar::new("UUID").validator(is_uuid))
 		.register(Scalar::new("Time"))
@@ -86,12 +87,12 @@ pub fn register_scalar_filters(mut builder: SchemaBuilder) -> SchemaBuilder {
 }
 
 /// Register the `{Enum}Filter` and `{Enum}ListFilter` of an enum named `name`.
-pub fn register_enum_filter(name: &str, builder: SchemaBuilder) -> SchemaBuilder {
+pub fn register_enum_filter(name: &str, builder: Types) -> Types {
 	register_filters(ColumnFilter::enumeration(name, false, ""), builder)
 }
 
 /// Register the filter input type of `filter`, if it has operators.
-fn register_filters(filter: ColumnFilter, builder: SchemaBuilder) -> SchemaBuilder {
+fn register_filters(filter: ColumnFilter, builder: Types) -> Types {
 	let lists = ColumnFilter { list: true, ..filter.clone() };
 	let builder = if filter.operators().next().is_some() {
 		builder.register(operators_input(&filter))
@@ -301,6 +302,38 @@ fn table_filter_info(
 		})
 		.collect();
 
+	// A relation that shares a name with another is the one that comes later in the order the
+	// entity type claims its fields in (a forward relation, then a backward one), so a filter field
+	// is the field of the same relation. The fields are listed as PostGraphile lists them.
+	let mut forward: Vec<(String, FilterField)> = vec![];
+	for fk in &table.foreign_keys {
+		// A relation to a table that omits `filter`, or through a key that does, is not filtered
+		// by.
+		let foreign = all_tables.iter().find(|t| t.name == fk.foreign_table);
+		if fk.smart_tags.omit.filter || foreign.is_some_and(|t| t.omit.filter) {
+			continue;
+		}
+		let foreign_is_historical =
+			all_tables.iter().any(|t| t.name == fk.foreign_table && t.is_historical) &&
+				!no_historical;
+		let rel = ForwardRelInfo {
+			schema: schema.to_string(),
+			foreign_table: fk.foreign_table.clone(),
+			fk_column: fk.column.clone(),
+			foreign_pk: fk.foreign_column.clone(),
+			is_historical: foreign_is_historical,
+		};
+		let name = forward_relation_name(table, fk);
+		let exists = format!("{name}Exists");
+		let nullable = table.column(&fk.column).is_none_or(|col| col.is_nullable);
+		if names.claim(&name) {
+			forward.push((name, FilterField::Forward(rel.clone())));
+		}
+		if nullable && names.claim(&exists) {
+			forward.push((exists, FilterField::ForwardExists(rel)));
+		}
+	}
+
 	let mut backward: Vec<(String, FilterField)> = vec![];
 	for other in all_tables.iter().filter(|other| !other.omit.filter) {
 		for fk in other
@@ -336,45 +369,11 @@ fn table_filter_info(
 		}
 	}
 
-	let mut forward: Vec<(String, FilterField)> = vec![];
-	for fk in &table.foreign_keys {
-		// A relation to a table that omits `filter`, or through a key that does, is not filtered
-		// by.
-		let foreign = all_tables.iter().find(|t| t.name == fk.foreign_table);
-		if fk.smart_tags.omit.filter || foreign.is_some_and(|t| t.omit.filter) {
-			continue;
-		}
-		let foreign_is_historical =
-			all_tables.iter().any(|t| t.name == fk.foreign_table && t.is_historical) &&
-				!no_historical;
-		let rel = ForwardRelInfo {
-			schema: schema.to_string(),
-			foreign_table: fk.foreign_table.clone(),
-			fk_column: fk.column.clone(),
-			foreign_pk: fk.foreign_column.clone(),
-			is_historical: foreign_is_historical,
-		};
-		let name = forward_relation_name(table, fk);
-		let exists = format!("{name}Exists");
-		let nullable = table.column(&fk.column).is_none_or(|col| col.is_nullable);
-		if names.claim(&name) {
-			forward.push((name, FilterField::Forward(rel.clone())));
-		}
-		if nullable && names.claim(&exists) {
-			forward.push((exists, FilterField::ForwardExists(rel)));
-		}
-	}
-
 	TableFilterInfo { fields: backward.into_iter().chain(forward).chain(columns).collect() }
 }
 
-/// Register the `{Entity}Filter` input of `table`, and the to-many and aggregate filter
-/// types its relations use.
-pub fn register_entity_filter(
-	table: &TableInfo,
-	ctx: &FilterContext,
-	mut builder: SchemaBuilder,
-) -> SchemaBuilder {
+/// Register the `{Entity}Filter` input of `table`, and the to-many filter types its relations use.
+pub fn register_entity_filter(table: &TableInfo, ctx: &FilterContext, mut builder: Types) -> Types {
 	let type_name = table_to_type_name(&table.name);
 	let filter_name = format!("{type_name}Filter");
 	let mut filter = InputObject::new(&filter_name);
@@ -402,9 +401,6 @@ pub fn register_entity_filter(
 							TypeRef::named(format!("{child_type}AggregatesFilter")),
 						)),
 				);
-				if let Some(child) = ctx.infos.get(&rel.child_table) {
-					builder = register_aggregate_filters(child, ctx, builder);
-				}
 				TypeRef::named(to_many)
 			},
 		};
@@ -420,12 +416,13 @@ pub fn register_entity_filter(
 }
 
 /// Register `{Entity}AggregatesFilter` of `child`, the `aggregates` of a to-many filter,
-/// and a type per aggregate with a field per column it applies to.
-fn register_aggregate_filters(
+/// and a type per aggregate with a field per column it applies to. Every table has them, whether
+/// or not a to-many filter reaches them: a type nothing refers to is not in the schema.
+pub fn register_aggregate_filters(
 	child: &TableInfo,
 	ctx: &FilterContext,
-	mut builder: SchemaBuilder,
-) -> SchemaBuilder {
+	mut builder: Types,
+) -> Types {
 	let child_type = table_to_type_name(&child.name);
 	let mut aggregates = InputObject::new(format!("{child_type}AggregatesFilter"))
 		.field(InputValue::new("filter", TypeRef::named(format!("{child_type}Filter"))));

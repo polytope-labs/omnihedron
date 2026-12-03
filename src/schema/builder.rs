@@ -24,11 +24,11 @@ use crate::{
 	pipeline::shape::lookahead,
 	resolvers,
 	schema::{
-		aggregates::{connection_fields, register_aggregate_types},
+		aggregates::{connection_fields, register_aggregate_types, register_having_filters},
 		cursor::{encode_node_id, node_id_identifier},
 		filters::{
-			build_filter_context, register_entity_filter, register_enum_filter,
-			register_scalar_filters,
+			build_filter_context, register_aggregate_filters, register_entity_filter,
+			register_enum_filter, register_scalar_filters,
 		},
 		inflector::{
 			backward_relation_connection_name, backward_relation_name, column_field_name,
@@ -38,6 +38,7 @@ use crate::{
 		},
 		metadata::register_metadata_types,
 		ordering::{OrderContext, distinct_enum, distinct_values, order_map, order_values},
+		registry::{Clash, Owner, Types, forget_warnings, say_warnings, warn_later},
 		subscriptions::register_subscriptions,
 		value_types::register_value_types,
 	},
@@ -78,13 +79,16 @@ impl FieldNames {
 		if self.seen.insert(name.to_string()) {
 			return true;
 		}
-		warn!(
-			graphql_type = %self.owner,
-			field = %name,
-			"Duplicate GraphQL field name — skipping the later definition. Check for stale \
-			 tables left behind by an entity rename, or two relations that inflect to the same \
-			 name."
-		);
+		let (owner, field) = (self.owner.clone(), name.to_string());
+		warn_later(move || {
+			warn!(
+				graphql_type = %owner,
+				field = %field,
+				"Duplicate GraphQL field name — skipping the later definition. Check for stale \
+				 tables left behind by an entity rename, or two relations that inflect to the \
+				 same name."
+			);
+		});
 		false
 	}
 }
@@ -94,6 +98,12 @@ impl FieldNames {
 /// `historical_arg_name` controls whether historical tables expose a `blockHeight`
 /// or `timestamp` argument. TS reads `historicalStateEnabled` from `_metadata`;
 /// if `"timestamp"`, this should be `"timestamp"`, otherwise `"blockHeight"`.
+///
+/// A table or an enum whose types take a name that is already taken (a table called `nodes`, two
+/// tables with one singular, an enum named like a table) is left out, with a warning that names
+/// both: the schema is built again without it, until nothing clashes. Of two owners of a name the
+/// first wins: enums and the built-in types, then the tables in the order they are given, which
+/// introspection makes the order of their names.
 pub fn build_schema(
 	tables: &[TableInfo],
 	enums: &[EnumInfo],
@@ -102,9 +112,85 @@ pub fn build_schema(
 	historical_arg_name: &str,
 	search_functions: &[crate::introspection::SearchFunction],
 ) -> anyhow::Result<Schema> {
+	let (mut tables, mut enums) = (tables.to_vec(), enums.to_vec());
+	loop {
+		forget_warnings();
+		let (builder, clashes) =
+			assemble(&tables, &enums, &pool, &cfg, historical_arg_name, search_functions).finish();
+		if clashes.is_empty() {
+			say_warnings();
+			return builder
+				.extension(crate::pipeline::ext::PipelineExtension)
+				.limit_recursive_depth(crate::validation::guard::MAX_RECURSION_DEPTH)
+				.finish()
+				.map_err(|e| anyhow::anyhow!("Schema build error: {e}"));
+		}
+		leave_out(&mut tables, &mut enums, &clashes)?;
+	}
+}
+
+/// Leave out the table or enum that is the later owner of each clash, and the relations to it.
+fn leave_out(
+	tables: &mut Vec<TableInfo>,
+	enums: &mut Vec<EnumInfo>,
+	clashes: &[Clash],
+) -> anyhow::Result<()> {
+	let mut left_out = HashSet::new();
+	for clash in clashes {
+		if !left_out.insert(clash.later.clone()) {
+			continue;
+		}
+		warn!(
+			name = %clash.name,
+			also = %clash.first,
+			"{} is not exposed: its type `{}` is already the name of {}",
+			clash.later,
+			clash.name,
+			clash.first
+		);
+		match &clash.later {
+			Owner::Table(name) => {
+				tables.retain(|t| &t.name != name);
+				for table in tables.iter_mut() {
+					table.foreign_keys.retain(|fk| &fk.foreign_table != name);
+				}
+			},
+			Owner::Enum(name) => {
+				let Some(gone) = enums.iter().find(|e| &e.pg_type_name == name).cloned() else {
+					continue;
+				};
+				enums.retain(|e| &e.pg_type_name != name);
+				// A column of the enum is read as text.
+				for column in tables.iter_mut().flat_map(|t| t.columns.iter_mut()) {
+					if column.enum_display_name.as_deref() == Some(gone.display_name.as_str()) {
+						column.enum_display_name = None;
+					}
+				}
+			},
+			Owner::Builtin => {},
+		}
+	}
+	anyhow::ensure!(
+		left_out.iter().any(|owner| *owner != Owner::Builtin),
+		"Schema build error: a built-in type is registered twice"
+	);
+	Ok(())
+}
+
+/// Every type and field of the schema, for `tables` and `enums`, but not yet checked by
+/// `async-graphql`.
+fn assemble(
+	tables: &[TableInfo],
+	enums: &[EnumInfo],
+	pool: &Arc<Pool>,
+	cfg: &Arc<Config>,
+	historical_arg_name: &str,
+	search_functions: &[crate::introspection::SearchFunction],
+) -> Types {
 	// ── Register scalars ─────────────────────────────────────────────────────
 	let subscription_root = if cfg.subscription { Some("Subscription") } else { None };
-	let mut builder = Schema::build("Query", None, subscription_root)
+	let reserved: &[&str] = if cfg.subscription { &["Query", "Subscription"] } else { &["Query"] };
+	let mut builder = Types::new(Schema::build("Query", None, subscription_root), reserved)
 		.register(Scalar::new("BigInt"))
 		.register(Scalar::new("BigFloat"))
 		.register(Scalar::new("Cursor").validator(|value| matches!(value, GqlValue::String(_))))
@@ -116,6 +202,7 @@ pub fn build_schema(
 	builder = register_scalar_filters(builder);
 	builder = register_value_types(builder);
 	builder = register_metadata_types(builder);
+	builder = register_having_filters(builder);
 	builder = register_page_info(builder);
 	if cfg.subscription {
 		// Only the subscription fields use it, and the TypeScript schema has it only with them.
@@ -126,8 +213,10 @@ pub fn build_schema(
 
 	// ── Enum types and their filter input types ───────────────────────────────
 	for enum_info in enums {
+		builder = builder.owned_by(Owner::Enum(enum_info.pg_type_name.clone()));
 		builder = register_enum_type(enum_info, builder);
 	}
+	builder = builder.owned_by(Owner::Builtin);
 
 	// ── Per-entity types ─────────────────────────────────────────────────────
 	// Relation metadata for every table, shared by all connection resolvers so a
@@ -137,8 +226,9 @@ pub fn build_schema(
 	// Resolvers that fetch a row look the table up here to build its `SELECT` list.
 	builder = builder.data(filter_ctx.clone());
 
-	let metas = table_metas(tables, &cfg);
+	let metas = table_metas(tables, cfg);
 	for table in tables {
+		builder = builder.owned_by(Owner::Table(table.name.clone()));
 		builder = register_table_types(
 			table,
 			tables,
@@ -150,6 +240,7 @@ pub fn build_schema(
 			historical_arg_name,
 		);
 	}
+	builder = builder.owned_by(Owner::Builtin);
 
 	// ── Root Query type ───────────────────────────────────────────────────────
 	// `node()` finds the table a nodeId belongs to by what the nodeId starts with.
@@ -211,6 +302,24 @@ pub fn build_schema(
 		// Single-record queries: one per primary key and unique constraint, with one argument
 		// per column of the key.
 		for lookup in table.row_lookups() {
+			// A key column that is named like the historical argument would be replaced by it
+			// (and the resolver would read the height from a key): such a lookup is left out.
+			if is_historical &&
+				lookup.columns.iter().any(|column| {
+					historical_arg_names(historical_arg_name)
+						.contains(&column_field_name(column).as_str())
+				}) {
+				let (table, field) = (table.name.clone(), lookup.field.clone());
+				warn_later(move || {
+					warn!(
+						table = %table,
+						field = %field,
+						"A key column has the name of the historical argument — the lookup is not \
+						 exposed"
+					);
+				});
+				continue;
+			}
 			if !query_fields.claim(&lookup.field) {
 				continue;
 			}
@@ -394,21 +503,20 @@ pub fn build_schema(
 	}
 
 	builder
-		.extension(crate::pipeline::ext::PipelineExtension)
-		.limit_recursive_depth(crate::validation::guard::MAX_RECURSION_DEPTH)
-		.finish()
-		.map_err(|e| anyhow::anyhow!("Schema build error: {e}"))
+}
+
+/// The names of the arguments of [`historical_args`].
+fn historical_arg_names(name: &str) -> &'static [&'static str] {
+	if name == "timestamp" { &["timestamp", "blockHeight"] } else { &["blockHeight"] }
 }
 
 /// The arguments with which a historical table is read at a point in history: the name
 /// `@subql/query` exposes (`timestamp` or `blockHeight`, see `historical_arg_name`) and, for
 /// `timestamp`, also `blockHeight`, which this service took before. Resolvers accept either.
 fn historical_args(name: &str) -> impl Iterator<Item = InputValue> {
-	let names: &[&str] =
-		if name == "timestamp" { &["timestamp", "blockHeight"] } else { &["blockHeight"] };
 	// The argument of the reference defaults to the open end of every range; the extra one
 	// does not, so that giving it takes precedence.
-	names.iter().enumerate().map(|(i, name)| {
+	historical_arg_names(name).iter().enumerate().map(|(i, name)| {
 		let arg = InputValue::new(*name, TypeRef::named(TypeRef::STRING));
 		if i == 0 { arg.default_value(GqlValue::String(LATEST.to_string())) } else { arg }
 	})
@@ -416,8 +524,8 @@ fn historical_args(name: &str) -> impl Iterator<Item = InputValue> {
 
 // ── Helper: PageInfo ─────────────────────────────────────────────────────────
 
-fn register_page_info(builder: SchemaBuilder) -> SchemaBuilder {
-	builder.register(
+fn register_page_info(types: Types) -> Types {
+	types.register(
 		Object::new("PageInfo")
 			.field(Field::new("startCursor", TypeRef::named("Cursor"), |ctx| {
 				FieldFuture::new(async move {
@@ -453,8 +561,8 @@ fn register_page_info(builder: SchemaBuilder) -> SchemaBuilder {
 	)
 }
 
-fn register_mutation_type_enum(builder: SchemaBuilder) -> SchemaBuilder {
-	builder.register(
+fn register_mutation_type_enum(types: Types) -> Types {
+	types.register(
 		Enum::new("MutationType")
 			.item(EnumItem::new("INSERT"))
 			.item(EnumItem::new("UPDATE"))
@@ -462,33 +570,33 @@ fn register_mutation_type_enum(builder: SchemaBuilder) -> SchemaBuilder {
 	)
 }
 
-fn register_null_order(builder: SchemaBuilder) -> SchemaBuilder {
-	builder.register(
+fn register_null_order(types: Types) -> Types {
+	types.register(
 		Enum::new("NullOrder")
 			.item(EnumItem::new("NULLS_FIRST"))
 			.item(EnumItem::new("NULLS_LAST")),
 	)
 }
 
-fn register_node_interface(builder: SchemaBuilder) -> SchemaBuilder {
+fn register_node_interface(types: Types) -> Types {
 	// PostGraphile's Node interface uses `id: ID!` where `id` is the base64 nodeId.
 	// In omnihedron, this is exposed as `nodeId: ID!` on every entity type.
-	builder.register(
+	types.register(
 		Interface::new("Node").field(InterfaceField::new("nodeId", TypeRef::named_nn(TypeRef::ID))),
 	)
 }
 
 /// Register a dynamic enum type and its corresponding `{Name}Filter` input type.
-fn register_enum_type(enum_info: &EnumInfo, mut builder: SchemaBuilder) -> SchemaBuilder {
+fn register_enum_type(enum_info: &EnumInfo, mut types: Types) -> Types {
 	// ── Enum type ────────────────────────────────────────────────────────────
 	let mut gql_enum = Enum::new(&enum_info.display_name);
 	for value in &enum_info.values {
 		gql_enum = gql_enum.item(EnumItem::new(value));
 	}
-	builder = builder.register(gql_enum);
+	types = types.register(gql_enum);
 
 	// ── Filter input type ────────────────────────────────────────────────────
-	register_enum_filter(&enum_info.display_name, builder)
+	register_enum_filter(&enum_info.display_name, types)
 }
 
 /// The field that reads the column `col` of the entity it is on, as PostGraphile types it.
@@ -546,12 +654,12 @@ fn register_table_types(
 	table: &TableInfo,
 	all_tables: &[TableInfo],
 	enums: &[EnumInfo],
-	mut builder: SchemaBuilder,
+	mut types: Types,
 	cfg: Arc<Config>,
 	filter_ctx: Arc<FilterContext>,
 	metas: &HashMap<String, Arc<TableMeta>>,
 	historical_arg_name: &str,
-) -> SchemaBuilder {
+) -> Types {
 	let type_name = table_to_type_name(&table.name);
 	let plural_type_name = table_to_plural_type_name(&table.name);
 	let orderby_enum_name = format!("{plural_type_name}OrderBy");
@@ -745,10 +853,10 @@ fn register_table_types(
 			continue;
 		}
 		let field;
-		(builder, field) = register_many_to_many(
+		(types, field) = register_many_to_many(
 			&relation,
 			&type_name,
-			builder,
+			types,
 			&cfg,
 			&filter_ctx,
 			metas,
@@ -759,7 +867,7 @@ fn register_table_types(
 		entity_obj = entity_obj.field(field);
 	}
 
-	builder = builder.register(entity_obj);
+	types = types.register(entity_obj);
 
 	// ── Edge type ──────────────────────────────────────────────────────────
 	let edge_obj = Object::new(&edge_type_name)
@@ -778,7 +886,7 @@ fn register_table_types(
 				Ok(parent.get("node").cloned().map(FieldValue::owned_any))
 			})
 		}));
-	builder = builder.register(edge_obj);
+	types = types.register(edge_obj);
 
 	// ── Connection type ────────────────────────────────────────────────────
 	// The connection resolver returns serde_json::Value; nested fields use
@@ -819,15 +927,16 @@ fn register_table_types(
 
 	// `--aggregate=false` empties the aggregate specs only: TS keeps both fields, with `keys`.
 	let aggregates = Arc::new(AggregateTable::new(table, Specs::new(cfg.aggregate)));
-	builder = register_aggregate_types(&aggregates, builder);
+	types = register_aggregate_types(&aggregates, types);
 	for field in connection_fields(aggregates) {
 		conn_obj = conn_obj.field(field);
 	}
 
-	builder = builder.register(conn_obj);
+	types = types.register(conn_obj);
 
 	// ── Filter input type ──────────────────────────────────────────────────
-	builder = register_entity_filter(table, &filter_ctx, builder);
+	types = register_entity_filter(table, &filter_ctx, types);
+	types = register_aggregate_filters(table, &filter_ctx, types);
 
 	// ── OrderBy enum ───────────────────────────────────────────────────────
 	// The values are those the resolvers use: see `schema::ordering`. A table that omits `order`
@@ -837,7 +946,7 @@ fn register_table_types(
 		for value in &metas[&table.name].enum_values {
 			orderby = orderby.item(EnumItem::new(value));
 		}
-		builder = builder.register(orderby);
+		types = types.register(orderby);
 	}
 
 	// ── Distinct enum ──────────────────────────────────────────────────────
@@ -846,10 +955,10 @@ fn register_table_types(
 		for value in distinct_values(table) {
 			distinct = distinct.item(EnumItem::new(value));
 		}
-		builder = builder.register(distinct);
+		types = types.register(distinct);
 	}
 
-	builder
+	types
 }
 
 // ── Connection fields ─────────────────────────────────────────────────────────
@@ -1045,14 +1154,14 @@ fn many_to_many_relations<'a>(
 fn register_many_to_many(
 	relation: &ManyToManyRelation<'_>,
 	left_type: &str,
-	mut builder: SchemaBuilder,
+	mut types: Types,
 	cfg: &Arc<Config>,
 	filter_ctx: &Arc<FilterContext>,
 	metas: &HashMap<String, Arc<TableMeta>>,
 	enums: &[EnumInfo],
 	all_tables: &[TableInfo],
 	historical_arg_name: &str,
-) -> (SchemaBuilder, Field) {
+) -> (Types, Field) {
 	let right_type = table_to_type_name(&relation.right.name);
 	let edge_name = to_pascal_case(&format!("{left_type}-{}-many-to-many-edge", relation.field));
 	let connection_name =
@@ -1079,6 +1188,15 @@ fn register_many_to_many(
 			})
 		}));
 
+	// `Object::field` panics on a name it has: the edge has `cursor` and `node`, so a field named
+	// like either (a column of the junction, or a tag on its key) is left out.
+	let mut edge_names = FieldNames::new(&edge_name);
+	for reserved in ["cursor", "node"] {
+		edge_names.claim(reserved);
+	}
+	// The field of each column of the one junction row that the edge reads, by its column.
+	let mut edge_columns: HashMap<String, String> = HashMap::new();
+
 	if relation.allows_multiple_edges {
 		// The junction rows between the two nodes.
 		let junction_args = ConnectionArgs::of(relation.junction, cfg, historical_arg_name);
@@ -1097,7 +1215,7 @@ fn register_many_to_many(
 			relation.right_key,
 		);
 		let (cfg, filter_ctx) = (cfg.clone(), filter_ctx.clone());
-		let field = Field::new(name, TypeRef::named_nn(&junction_args.connection), move |ctx| {
+		let field = Field::new(&name, TypeRef::named_nn(&junction_args.connection), move |ctx| {
 			let (cfg, relation, filter_ctx) =
 				(cfg.clone(), edge_relation.clone(), filter_ctx.clone());
 			FieldFuture::new(async move {
@@ -1108,20 +1226,22 @@ fn register_many_to_many(
 				Ok(Some(FieldValue::owned_any(value)))
 			})
 		});
-		edge = edge.field(connection_arguments(field, &junction_args));
+		if edge_names.claim(&name) {
+			edge = edge.field(connection_arguments(field, &junction_args));
+		}
 	} else {
 		// The columns of the one junction row, but its two keys.
 		let keys = [relation.left.column.as_str(), relation.right_key.column.as_str()];
-		let mut names = HashSet::new();
 		for column in relation.junction.columns.iter().filter(|c| !keys.contains(&c.name.as_str()))
 		{
 			let (name, field) = column_field(column, enums, all_tables);
-			if names.insert(name) {
+			if edge_names.claim(&name) {
+				edge_columns.insert(name, column.name.clone());
 				edge = edge.field(field);
 			}
 		}
 	}
-	builder = builder.register(edge);
+	types = types.register(edge);
 
 	// ── Connection ───────────────────────────────────────────────────────────
 	let mut connection = Object::new(&connection_name)
@@ -1160,7 +1280,7 @@ fn register_many_to_many(
 	for field in connection_fields(aggregates) {
 		connection = connection.field(field);
 	}
-	builder = builder.register(connection);
+	types = types.register(connection);
 
 	// ── The field ────────────────────────────────────────────────────────────
 	let many = Arc::new(resolvers::relations::ManyToMany {
@@ -1173,18 +1293,7 @@ fn register_many_to_many(
 		right_is_historical: relation.right.is_historical && !cfg.no_historical,
 		orders: right_meta.orders.clone(),
 		relation_keys: right_meta.relation_keys.clone(),
-		edge_columns: if relation.allows_multiple_edges {
-			HashMap::new()
-		} else {
-			let keys = [relation.left.column.as_str(), relation.right_key.column.as_str()];
-			relation
-				.junction
-				.columns
-				.iter()
-				.filter(|c| !keys.contains(&c.name.as_str()))
-				.map(|c| (column_field_name(&c.name), c.name.clone()))
-				.collect()
-		},
+		edge_columns,
 	});
 	let (cfg, filter_ctx) = (cfg.clone(), filter_ctx.clone());
 	let field = Field::new(&relation.field, TypeRef::named_nn(&connection_name), move |ctx| {
@@ -1196,7 +1305,7 @@ fn register_many_to_many(
 			Ok(Some(FieldValue::owned_any(value)))
 		})
 	});
-	(builder, connection_arguments(field, &right_args))
+	(types, connection_arguments(field, &right_args))
 }
 
 // ── Value helpers ─────────────────────────────────────────────────────────────
@@ -1213,6 +1322,7 @@ mod tests {
 	use super::*;
 	use crate::introspection::model::{ColumnInfo, ForeignKey, SmartTags};
 	use clap::Parser;
+	use serde_json::Value;
 
 	fn col(name: &str) -> ColumnInfo {
 		ColumnInfo {
@@ -1403,5 +1513,129 @@ mod tests {
 		let order_by = members(&sdl, "enum ThingsOrderBy {");
 		assert!(order_by.contains(&"NO_FILTER_ASC".to_string()), "{order_by:?}");
 		assert!(!order_by.contains(&"NO_ORDER_ASC".to_string()), "{order_by:?}");
+	}
+
+	/// Names that the schema cannot hold, one of each kind, in a database that also has ordinary
+	/// tables: the service starts, serves the rest, and says what it left out. Each of these used
+	/// to stop the build (a table named like a built-in type, two tables with one singular, an
+	/// object type without fields) or to panic it (a junction with a column named `node`).
+	#[tokio::test]
+	async fn a_database_with_names_the_schema_cannot_hold_still_builds() {
+		use crate::schema::testing::{Logs, Scratch};
+		let ddl = "CREATE TABLE {s}.nodes (id text PRIMARY KEY, label text); \
+			CREATE TABLE {s}.cursors (id text PRIMARY KEY); \
+			CREATE TABLE {s}.dates (id text PRIMARY KEY); \
+			CREATE TABLE {s}.page_infos (id text PRIMARY KEY); \
+			CREATE TABLE {s}.queries (id text PRIMARY KEY); \
+			CREATE TABLE {s}.balance (id text PRIMARY KEY, n int); \
+			CREATE TABLE {s}.balances (id text PRIMARY KEY, n int); \
+			CREATE TABLE {s}.volumes (id text PRIMARY KEY, \"24h_volume\" int, \"名前\" int); \
+			CREATE TABLE {s}.validators (id text PRIMARY KEY); \
+			CREATE TABLE {s}.eras (id text PRIMARY KEY); \
+			CREATE TABLE {s}.validator_eras (validator_id text REFERENCES {s}.validators, \
+			  era_id text REFERENCES {s}.eras, node text, cursor text, \
+			  PRIMARY KEY (validator_id, era_id)); \
+			CREATE TABLE {s}.pair_links (id text PRIMARY KEY, a_id text REFERENCES {s}.eras (id), \
+			  b_id text REFERENCES {s}.eras (id)); \
+			COMMENT ON CONSTRAINT pair_links_a_id_fkey ON {s}.pair_links IS '@foreignFieldName node'; \
+			COMMENT ON CONSTRAINT pair_links_b_id_fkey ON {s}.pair_links IS '@foreignFieldName cursor'; \
+			CREATE TABLE {s}.only_hidden (secret int); \
+			COMMENT ON COLUMN {s}.only_hidden.secret IS '@omit'; \
+			CREATE TABLE {s}.no_columns (); \
+			CREATE TABLE {s}.pets (id text PRIMARY KEY, owner_id text); \
+			COMMENT ON TABLE {s}.pets IS '@foreignKey (owner_id) REFERENCES missing (id)'; \
+			CREATE TABLE {s}.things (id text PRIMARY KEY, name text); \
+			COMMENT ON TABLE {s}.things IS '@primaryKey nope'; \
+			CREATE VIEW {s}.keyless AS SELECT id, label FROM {s}.nodes; \
+			CREATE TYPE {s}.state AS ENUM ('in-progress', 'done'); \
+			CREATE TABLE {s}.jobs (id text PRIMARY KEY, state {s}.state); \
+			INSERT INTO {s}.balance VALUES ('b1', 1); \
+			INSERT INTO {s}.volumes VALUES ('v1', 24, 1);";
+		let logs = Logs::capture();
+		let Some(scratch) = Scratch::create("survive", ddl, 2).await else { return };
+		let schema = scratch.schema(&["--aggregate"]).await;
+		let again = scratch.schema(&["--aggregate"]).await;
+		let types = scratch
+			.query(&schema, "{ __schema { types { name kind } queryType { fields { name } } } }")
+			.await;
+		let served = scratch
+			.query(
+				&schema,
+				"{ balance(id: \"b1\") { n } volumes { nodes { _24HVolume } } validators { nodes { id } } }",
+			)
+			.await;
+		scratch.remove().await;
+		let log = logs.text();
+
+		assert_eq!(schema.0.sdl(), again.0.sdl(), "the schema is the same on every build");
+
+		let names = |list: &Value| -> Vec<String> {
+			list.as_array()
+				.unwrap_or_else(|| panic!("{types}"))
+				.iter()
+				.map(|n| n["name"].as_str().unwrap().to_string())
+				.collect()
+		};
+		let fields = names(&types["data"]["__schema"]["queryType"]["fields"]);
+		let kinds: HashMap<String, String> = types["data"]["__schema"]["types"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|t| {
+				(t["name"].as_str().unwrap().to_string(), t["kind"].as_str().unwrap().to_string())
+			})
+			.collect();
+		// The built-in types are still what they are.
+		assert_eq!(kinds["Node"], "INTERFACE");
+		assert_eq!(kinds["Cursor"], "SCALAR");
+		assert_eq!(kinds["PageInfo"], "OBJECT");
+		assert_eq!(kinds["Query"], "OBJECT");
+		// The tables that collide, or that cannot be named, are not there; the first of
+		// `balance` and `balances` has the types.
+		for gone in
+			["nodes", "cursors", "dates", "pageInfos", "queries", "onlyHiddens", "noColumns"]
+		{
+			assert!(!fields.contains(&gone.to_string()), "{gone}: {fields:?}");
+		}
+		for kept in [
+			"balance",
+			"volumes",
+			"validators",
+			"eras",
+			"validatorEras",
+			"pairLinks",
+			"pets",
+			"things",
+			"jobs",
+			"keylesses",
+		] {
+			assert!(fields.contains(&kept.to_string()), "{kept}: {fields:?}");
+		}
+		assert_eq!(served["data"]["balance"]["n"], 1, "{served}");
+		assert_eq!(served["data"]["volumes"]["nodes"][0]["_24HVolume"], 24, "{served}");
+		assert!(served.get("errors").is_none(), "{served}");
+
+		// The pass that found the clashes is not the schema: what it skipped (the second of two
+		// tables that claim the same root fields) is not said, because it is gone in the next.
+		assert!(!log.contains("field=balances"), "{log}");
+		assert_eq!(log.matches("table `nodes` is not exposed").count(), 2, "once for each build");
+
+		// Each thing that was left out is named in the log.
+		for named in [
+			"table `nodes`",
+			"table `cursors`",
+			"table `dates`",
+			"table `page_infos`",
+			"table `queries`",
+			"table `balances`",
+			"only_hidden",
+			"no_columns",
+			"名前",
+			"in-progress",
+			"missing",
+			"nope",
+		] {
+			assert!(log.contains(named), "the log does not name {named}:\n{log}");
+		}
 	}
 }

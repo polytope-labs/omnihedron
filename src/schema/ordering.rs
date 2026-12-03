@@ -34,9 +34,12 @@ use tracing::warn;
 
 use crate::{
 	introspection::model::{ColumnInfo, ForeignKey, TableInfo},
-	schema::inflector::{
-		backward_relation_connection_name, column_enum_name, constant_case, is_enum_value_name,
-		is_graphql_name, related_count_order_prefix, related_order_prefix, to_screaming_snake,
+	schema::{
+		inflector::{
+			backward_relation_connection_name, column_enum_name, constant_case, is_enum_value_name,
+			is_graphql_name, related_count_order_prefix, related_order_prefix, to_screaming_snake,
+		},
+		registry::warn_later,
 	},
 	sql::{
 		aggregates::Specs,
@@ -157,11 +160,14 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 	let before = values.len();
 	values.retain(|v| seen.insert(v.name.clone()));
 	if values.len() < before {
-		warn!(
-			table = %table.name,
-			dropped = before - values.len(),
-			"orderBy values share a name with an earlier one — only the first of each is kept"
-		);
+		let (table, dropped) = (table.name.clone(), before - values.len());
+		warn_later(move || {
+			warn!(
+				table = %table,
+				dropped,
+				"orderBy values share a name with an earlier one — only the first of each is kept"
+			);
+		});
 	}
 	values
 }

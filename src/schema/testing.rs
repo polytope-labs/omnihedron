@@ -122,3 +122,59 @@ impl Scratch {
 			.expect("the scratch schema is dropped");
 	}
 }
+
+/// What the service logs while a test runs, for a test of what must be said: a warning that names
+/// the object that was left out. Only what the test's own thread logs is caught, which is
+/// everything on the current-thread runtime `#[tokio::test]` makes.
+///
+/// One subscriber for the whole test binary writes to a buffer of the thread that logs: a
+/// subscriber set for one test would lose events to the tests that run beside it, which decide
+/// whether a call site is enabled for all of them.
+pub struct Logs;
+
+thread_local! {
+	static CAPTURED: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct ThreadBuffer;
+
+impl std::io::Write for ThreadBuffer {
+	fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+		CAPTURED.with(|captured| captured.borrow_mut().extend_from_slice(bytes));
+		Ok(bytes.len())
+	}
+
+	fn flush(&mut self) -> std::io::Result<()> {
+		Ok(())
+	}
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for ThreadBuffer {
+	type Writer = ThreadBuffer;
+
+	fn make_writer(&'a self) -> ThreadBuffer {
+		ThreadBuffer
+	}
+}
+
+impl Logs {
+	/// Start catching what this thread logs, from nothing.
+	pub fn capture() -> Logs {
+		static INSTALL: std::sync::Once = std::sync::Once::new();
+		INSTALL.call_once(|| {
+			let subscriber = tracing_subscriber::fmt()
+				.with_writer(ThreadBuffer)
+				.with_ansi(false)
+				.with_max_level(tracing::Level::WARN)
+				.finish();
+			let _ = tracing::subscriber::set_global_default(subscriber);
+		});
+		CAPTURED.with(|captured| captured.borrow_mut().clear());
+		Logs
+	}
+
+	/// Everything this thread logged since [`Self::capture`], one line per event.
+	pub fn text(&self) -> String {
+		CAPTURED.with(|captured| String::from_utf8_lossy(&captured.borrow()).into_owned())
+	}
+}

@@ -21,7 +21,10 @@
 
 use async_graphql::dynamic::*;
 
-use crate::{introspection::types::RANGE_TYPES, schema::filters::object_field_resolver};
+use crate::{
+	introspection::types::RANGE_TYPES,
+	schema::{filters::object_field_resolver, registry::Types},
+};
 
 /// The scalars of PostgreSQL's object-identifier types, printed as text.
 const REG_SCALARS: &[&str] = &[
@@ -42,7 +45,7 @@ const REG_SCALARS: &[&str] = &[
 ///
 /// A type nothing refers to is dropped from the schema, so a project without such a column
 /// does not see them.
-pub fn register_value_types(mut builder: SchemaBuilder) -> SchemaBuilder {
+pub fn register_value_types(mut builder: Types) -> Types {
 	for name in REG_SCALARS {
 		builder = builder.register(Scalar::new(*name));
 	}

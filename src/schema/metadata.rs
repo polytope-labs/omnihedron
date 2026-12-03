@@ -23,7 +23,7 @@
 use async_graphql::{Value as GqlValue, dynamic::*};
 use serde_json::Value;
 
-use crate::sql::values::output_value;
+use crate::{schema::registry::Types, sql::values::output_value};
 
 /// A field whose value is the key of the same name in the parent metadata object, converted the
 /// way the GraphQL scalar `ty` converts it (a number is printed by `Date` and `BigInt`, an `Int`
@@ -63,7 +63,7 @@ fn dynamic_datasources_field() -> Field {
 }
 
 /// Register the `_Metadata` type and `_Metadatas` type into the schema builder.
-pub fn register_metadata_types(builder: SchemaBuilder) -> SchemaBuilder {
+pub fn register_metadata_types(builder: Types) -> Types {
 	let table_estimate = Object::new("TableEstimate")
 		.field(scalar_field("table", TypeRef::STRING))
 		.field(scalar_field("estimate", TypeRef::INT));

@@ -32,7 +32,10 @@ use serde_json::Value;
 use crate::{
 	pipeline::shape::lookahead,
 	resolvers,
-	schema::inflector::{table_to_type_name, to_pascal_case},
+	schema::{
+		inflector::{table_to_type_name, to_pascal_case},
+		registry::Types,
+	},
 	sql::{
 		aggregates::{AggregateSpec, AggregateTable, HAVING_OPERATORS, HavingKind, Out},
 		values::{serialize_float, serialize_int},
@@ -137,7 +140,7 @@ fn keys_field(container: &str) -> Field {
 /// Register the types of one table's aggregates: its `{Entity}Aggregates`, one type per
 /// aggregate that has a column, and, when there is something to group by, the `groupBy`
 /// enum and the `having` input.
-pub fn register_aggregate_types(at: &AggregateTable, mut builder: SchemaBuilder) -> SchemaBuilder {
+pub fn register_aggregate_types(at: &AggregateTable, mut builder: Types) -> Types {
 	let container = container_name(at);
 	let mut object = Object::new(&container).field(keys_field(&container));
 
@@ -199,12 +202,19 @@ pub fn register_aggregate_types(at: &AggregateTable, mut builder: SchemaBuilder)
 		for (column, kind) in columns {
 			spec_input =
 				spec_input.field(InputValue::new(&column.field, TypeRef::named(kind.type_name())));
-			builder = builder.register(having_filter(kind));
 		}
 		builder = builder.register(spec_input);
 		input = input.field(InputValue::new(spec.id, TypeRef::named(&name)));
 	}
 	builder.register(input)
+}
+
+/// The `Having{Kind}Filter` types, which every table's `having` input shares: they belong to no
+/// table. A type nothing refers to is not in the schema.
+pub fn register_having_filters(builder: Types) -> Types {
+	HavingKind::ALL
+		.iter()
+		.fold(builder, |builder, kind| builder.register(having_filter(*kind)))
 }
 
 fn having_filter(kind: HavingKind) -> InputObject {
@@ -306,18 +316,15 @@ mod tests {
 			TypeRef::named("EventsConnection"),
 			|_| FieldFuture::new(async { Ok(None::<FieldValue>) }),
 		));
-		register_aggregate_types(
-			&at,
-			Schema::build("Query", None, None)
-				.register(Scalar::new("BigInt"))
-				.register(Scalar::new("BigFloat"))
-				.register(Scalar::new("Datetime")),
-		)
-		.register(connection)
-		.register(query)
-		.finish()
-		.expect("schema builds")
-		.sdl()
+		let builder = Types::new(Schema::build("Query", None, None), &["Query"])
+			.register(Scalar::new("BigInt"))
+			.register(Scalar::new("BigFloat"))
+			.register(Scalar::new("Datetime"));
+		let (builder, clashes) = register_aggregate_types(&at, register_having_filters(builder))
+			.register(connection)
+			.finish();
+		assert!(clashes.is_empty(), "{clashes:?}");
+		builder.register(query).finish().expect("schema builds").sdl()
 	}
 
 	/// The lines of the type or enum declared by `header`, e.g. `type TestEventAggregates`.

@@ -20,6 +20,7 @@ pub mod filters;
 pub mod inflector;
 pub mod metadata;
 pub mod ordering;
+pub mod registry;
 pub mod subscriptions;
 #[cfg(test)]
 pub mod testing;

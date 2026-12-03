@@ -40,7 +40,10 @@ use crate::{
 	db::{RequestClient, hash::hash_name, notifier::Notifier},
 	introspection::TableInfo,
 	resolvers::dataloader::RelationLoader,
-	schema::inflector::{table_to_connection_field, table_to_type_name},
+	schema::{
+		inflector::{table_to_connection_field, table_to_type_name},
+		registry::{Owner, Types},
+	},
 	sql::values::{row_to_json, select_list, table_info},
 };
 
@@ -65,8 +68,8 @@ pub fn register_subscriptions(
 	tables: &[TableInfo],
 	pool: Arc<Pool>,
 	cfg: Arc<Config>,
-	mut builder: SchemaBuilder,
-) -> SchemaBuilder {
+	mut builder: Types,
+) -> Types {
 	let notifier = Notifier::global(&cfg);
 	let mut subscription_obj = Subscription::new("Subscription");
 	// `Subscription::field` panics on a duplicate name, so skip tables that inflect to a
@@ -115,7 +118,7 @@ pub fn register_subscriptions(
 					Ok(row.map(FieldValue::owned_any))
 				})
 			}));
-		builder = builder.register(payload_obj);
+		builder = builder.owned_by(Owner::Table(table.name.clone())).register(payload_obj);
 
 		let channel = hash_name(&cfg.name, "notify_channel", &table.name);
 		let notifier = notifier.clone();
@@ -155,7 +158,7 @@ pub fn register_subscriptions(
 		subscription_obj = subscription_obj.field(sub_field);
 	}
 
-	builder.register(subscription_obj)
+	builder.owned_by(Owner::Builtin).register(subscription_obj)
 }
 
 /// The values of a list argument, or `None` when the client gave no list. An empty list is
