@@ -320,6 +320,9 @@ Limits on one request
 - `or: []` matches no row. The TypeScript service places no condition for it, so it returns every
   row, though it reads `in: []` as false. `and: []` still places no condition. This is an
   intended difference.
+- `OR: []` in `having` matches no group, as `or: []` matches no row in a filter. The TypeScript
+  service fails on it, and on `AND: []`, `{ sum: {} }` and an operator set to `null`, with `Array
+  index 0 is undefined`. The others place no condition. This is an intended difference.
 - A backslash in `includes`, `startsWith` and `endsWith` is escaped. It was the one character of
   the pattern left alone, so `\%` was a percent sign and a pattern that ended in one was a
   database error. This is an intended difference.
