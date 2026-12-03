@@ -30,6 +30,7 @@
 //! - `omnihedron_stmt_cache_hits_request_total` (counter)
 //! - `omnihedron_stmt_cache_hits_connection_total` (counter)
 //! - `omnihedron_stmt_cache_misses_total` (counter)
+//! - `omnihedron_stmt_cache_evictions_total` (counter)
 //! - `omnihedron_graphql_response_size_bytes` (histogram)
 //! - `omnihedron_sql_queries_total` (counter, labels: type)
 //! - `omnihedron_sql_query_duration_seconds` (histogram, labels: type)
@@ -86,6 +87,9 @@ pub const STMT_CACHE_HITS_CONNECTION: &str = "omnihedron_stmt_cache_hits_connect
 
 /// Prepared statement cache misses (true PG miss: statement sent to PostgreSQL for parse+plan).
 pub const STMT_CACHE_MISSES: &str = "omnihedron_stmt_cache_misses_total";
+
+/// Prepared statements forgotten, and closed on the server, because a connection's cache was full.
+pub const STMT_CACHE_EVICTIONS: &str = "omnihedron_stmt_cache_evictions_total";
 
 /// GraphQL response body size in bytes.
 pub const GRAPHQL_RESPONSE_SIZE_BYTES: &str = "omnihedron_graphql_response_size_bytes";
@@ -247,6 +251,11 @@ pub fn record_stmt_cache_hit_connection() {
 /// (statement sent to PostgreSQL for parse+plan for the first time on this connection).
 pub fn record_stmt_cache_miss() {
 	metrics::counter!(STMT_CACHE_MISSES).increment(1);
+}
+
+/// Record the prepared statements a full cache forgot.
+pub fn record_stmt_cache_evictions(statements: usize) {
+	metrics::counter!(STMT_CACHE_EVICTIONS).increment(statements as u64);
 }
 
 /// Record GraphQL response body size.

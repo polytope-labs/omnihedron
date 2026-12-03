@@ -24,13 +24,27 @@
 //! into the deadpool cache (which takes a read lock) for statements already
 //! used within the current request.
 //!
-//! Metrics are split into three tiers:
+//! The statements prepared on one connection are bounded by [`MAX_PREPARED`]. The text of a
+//! statement follows the shape of a request (the fields selected, the filters, the ordering), which
+//! a client chooses, and each statement is also kept by the PostgreSQL backend of the connection. A
+//! cache that has grown past the bound is emptied, and the statements it held are deallocated on
+//! the server.
+//!
+//! Metrics are split into four tiers:
 //! - **request hit**: same SQL reused within one GraphQL request
 //! - **connection hit**: SQL already prepared on this pooled PG connection
 //! - **miss**: statement sent to PostgreSQL for parse+plan
+//! - **eviction**: statement forgotten, and deallocated on the server, because the cache was full
 
 use std::collections::HashMap;
 use tokio_postgres::{Row, Statement, types::ToSql};
+
+/// Most statements kept prepared on one connection. Every document the client applications send,
+/// in every shape recorded in `tests/fixtures/omniplex_client_queries.json`, prepares 504 of them
+/// on one connection; this is twice that, so nothing they send is prepared again, and a
+/// connection's backend holds a few tens of megabytes of statements at most. (The TypeScript
+/// service keeps 100, for far fewer distinct statements: one for each root field.)
+pub const MAX_PREPARED: usize = 1_000;
 
 /// A prepared statement cache that combines per-request fast lookup with
 /// deadpool's per-connection persistent cache.
@@ -38,6 +52,8 @@ pub struct StmtCache {
 	/// Per-request cache: avoids repeated deadpool cache lookups for
 	/// statements used multiple times within the same request.
 	request_stmts: HashMap<String, Statement>,
+	/// Most statements the connection keeps prepared.
+	limit: usize,
 }
 
 impl Default for StmtCache {
@@ -48,7 +64,13 @@ impl Default for StmtCache {
 
 impl StmtCache {
 	pub fn new() -> Self {
-		Self { request_stmts: HashMap::with_capacity(32) }
+		Self { request_stmts: HashMap::with_capacity(32), limit: MAX_PREPARED }
+	}
+
+	/// A cache that keeps `limit` statements per connection.
+	#[cfg(test)]
+	fn with_limit(limit: usize) -> Self {
+		Self { limit, ..Self::new() }
 	}
 
 	/// Execute a query, preparing the statement on first use and caching it.
@@ -114,6 +136,13 @@ impl StmtCache {
 		if size_after > size_before {
 			// Cache grew — this was a true miss, PG parsed+planned the statement
 			crate::metrics::record_stmt_cache_miss();
+			if size_after > self.limit {
+				// Full. Dropping the statements closes them on the server once nothing else
+				// holds one, so this request forgets its own as well.
+				client.statement_cache.clear();
+				self.request_stmts.clear();
+				crate::metrics::record_stmt_cache_evictions(size_after);
+			}
 		} else {
 			// Cache didn't grow — statement was already prepared on this connection
 			crate::metrics::record_stmt_cache_hit_connection();
@@ -131,6 +160,7 @@ mod tests {
 	use axum::http::Method;
 	use serde_json::json;
 
+	use super::StmtCache;
 	use crate::{
 		db::pool::database_pool,
 		pipeline::apollo::{ApqCache, Ctx, run_http_query},
@@ -200,5 +230,40 @@ mod tests {
 		// The rows, the count and the flag.
 		let statements = prepared(&pool).await;
 		assert!(statements <= 4, "{statements} statements for 40 lengths");
+	}
+
+	/// The statements a connection keeps prepared are bounded: a cache that grows past its limit
+	/// is emptied, and the server deallocates what it held.
+	#[tokio::test]
+	async fn a_full_cache_forgets_its_statements_and_the_server_deallocates_them() {
+		let Some(pool) = database_pool(1).await else { return };
+		let connection = pool.get().await.unwrap();
+		let mut cache = StmtCache::with_limit(10);
+		for n in 0..25 {
+			let sql = format!("SELECT {n}::int AS one_of_many_{n}");
+			let row = cache.query_one(&connection, &sql, &[]).await.unwrap();
+			assert_eq!(row.get::<_, i32>(0), n);
+			assert!(
+				connection.statement_cache.size() <= 10,
+				"{}",
+				connection.statement_cache.size()
+			);
+		}
+		let held: i64 = connection
+			.query_one(
+				"SELECT count(*) FROM pg_prepared_statements WHERE statement LIKE '%one_of_many%' \
+				 AND statement NOT LIKE '%pg_prepared%'",
+				&[],
+			)
+			.await
+			.unwrap()
+			.get(0);
+		assert!((1..=10).contains(&held), "{held} statements are still prepared");
+		// What was forgotten is prepared again when it is asked for.
+		let row = cache
+			.query_one(&connection, "SELECT 0::int AS one_of_many_0", &[])
+			.await
+			.unwrap();
+		assert_eq!(row.get::<_, i32>(0), 0);
 	}
 }

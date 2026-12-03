@@ -70,10 +70,11 @@ These bound the cost of one request. They apply in `--unsafe` mode too. Each is 
 | Errors reported for the variables of one operation | 50 | `Too many errors processing variables, error limit reached. Execution aborted.` is the 51st. |
 | Characters of a value that a variable error quotes | 200 | The value ends in `…`. |
 
-Three more bounds have no message, because nothing is refused:
+Four more bounds have no message, because nothing is refused:
 
 - The operations of a batch run at most four at a time, and at most half the pool at a time, so one batch cannot hold every connection.
 - A request takes its pool connection when its first statement runs. A request that is refused, or that asks nothing of the database (`{ __typename }`), never waits for one.
+- A pool connection keeps at most 1,000 prepared statements, about twice what every document the client applications send prepares on one connection. When it has more, it drops them all, and PostgreSQL deallocates them; the next request prepares again what it needs.
 - The persisted-query store holds at most 16 MiB of queries. When it is full the query used longest ago is dropped, and the client that sent it registers it again.
 
 ### How the command line is read

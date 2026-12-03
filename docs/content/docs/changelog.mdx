@@ -195,6 +195,13 @@ Limits on one request
 - The list of `in`, `notIn`, `inInsensitive` and `notInInsensitive` is one array parameter
   (`= ANY`, `<> ALL`) whatever its length. A parameter for each item made one prepared statement
   for each length a client sent. The rows an operator matches are the same, `NULL` items included.
+- A connection keeps at most 1,000 prepared statements. The text of a statement follows the shape
+  of a request, which a client chooses, and PostgreSQL keeps each statement for as long as the
+  connection lives. A full cache is emptied and the server deallocates what it held
+  (`omnihedron_stmt_cache_evictions_total` counts them).
+- A schema reload drops the prepared statements of every connection. After a column changed type,
+  each connection failed every statement it had prepared over that table with
+  `cached plan must not change result type` until the process was restarted.
 - A failing forward relation reports PostgreSQL's message, and logs it, instead of `db error`.
 - A forward relation reads a column whose name starts with a digit.
 - Start-up and a schema reload read the schema on one connection. With `--max-connection 1`

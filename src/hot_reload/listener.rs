@@ -186,6 +186,11 @@ async fn rebuild_schema(
 		match try_build_schema(&pool, &cfg).await {
 			Ok((new_schema, table_count)) => {
 				*schema_lock.write().await = new_schema;
+				// The statements prepared on every connection were made for the tables as they
+				// were: after a column changes type, running one fails with "cached plan must not
+				// change result type" until the connection is replaced. Dropping them also
+				// deallocates those of tables that are gone.
+				pool.manager().statement_caches.clear();
 				let duration = start.elapsed().as_secs_f64();
 
 				// Update schema state for health checks
@@ -203,4 +208,59 @@ async fn rebuild_schema(
 		}
 	}
 	error!("Giving up schema rebuild after {MAX_RETRIES} attempts");
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::{db::RequestClient, schema::testing::database_schema};
+
+	/// After a column changes type, a statement prepared before it fails on every connection that
+	/// still has it. A schema reload drops them.
+	#[tokio::test]
+	async fn a_schema_reload_drops_the_prepared_statements() {
+		let Some(pool) = crate::db::pool::database_pool(1).await else { return };
+		let pool = Arc::new(pool);
+		let name = format!("omni_reload_{}", std::process::id());
+		let admin = pool.get().await.unwrap();
+		admin
+			.batch_execute(&format!(
+				"DROP SCHEMA IF EXISTS {name} CASCADE; CREATE SCHEMA {name}; \
+				 CREATE TABLE {name}.items (id text PRIMARY KEY, n int); \
+				 INSERT INTO {name}.items VALUES ('a', 1);"
+			))
+			.await
+			.unwrap();
+		drop(admin);
+		let Some((schema, cfg)) = database_schema(&pool, &name, &[]).await else { return };
+		let state = Arc::new(SchemaState::new(name.clone(), 1));
+		let lock = Arc::new(RwLock::new(schema));
+
+		let read = || async {
+			let client = RequestClient::new(&pool);
+			client.query(&format!("SELECT id, n FROM {name}.items"), &[]).await
+		};
+		read().await.expect("the first read");
+		pool.get()
+			.await
+			.unwrap()
+			.batch_execute(&format!("ALTER TABLE {name}.items ALTER COLUMN n TYPE bigint"))
+			.await
+			.unwrap();
+		let error = read().await.expect_err("the statement was prepared for the old type");
+		assert!(error.to_string().contains("db error"), "{error}");
+		assert!(
+			crate::resolvers::pg_error_detail(&error)
+				.contains("cached plan must not change result type")
+		);
+
+		rebuild_schema(pool.clone(), lock, cfg, state).await;
+		read().await.expect("the statement is prepared again, for the new type");
+		pool.get()
+			.await
+			.unwrap()
+			.batch_execute(&format!("DROP SCHEMA {name} CASCADE"))
+			.await
+			.unwrap();
+	}
 }
