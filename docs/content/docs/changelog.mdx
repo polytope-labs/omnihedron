@@ -97,6 +97,8 @@ Command line, environment and HTTP
 - **Breaking:** the default database name is the user name.
 - **Breaking:** the query limits (depth, complexity, aliases, batch size, page size) are ports of
   the TypeScript plugins. They apply in unsafe mode too.
+- **Breaking:** `--query-timeout` and `--max-connection` must be at least 1. A timeout of 0 (or an
+  empty value) switched the statement timeout off, and a pool of 0 never answered.
 - **Breaking:** the request body limit is 100 kB.
 - **Breaking:** `Cache-Control: max-age=5, public` is sent only for a single successful query.
 - Responses have `Content-Type: application/json`. Keys in `data` follow the order of the query.

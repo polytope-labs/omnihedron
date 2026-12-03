@@ -20,8 +20,8 @@ omnihedron takes the same command line and environment as the TypeScript `@subql
 | `--query-depth-limit` | `OMNIHEDRON_QUERY_DEPTH_LIMIT` | — | Deepest field nesting |
 | `--query-alias-limit` | `OMNIHEDRON_QUERY_ALIAS_LIMIT` | — | Most aliased fields in one document |
 | `--query-complexity` | `OMNIHEDRON_QUERY_COMPLEXITY` | — | Highest complexity score |
-| `--query-timeout` | `OMNIHEDRON_QUERY_TIMEOUT` | `10000` | Statement timeout in ms |
-| `--max-connection` | `OMNIHEDRON_MAX_CONNECTION` | `10` | PostgreSQL pool size |
+| `--query-timeout` | `OMNIHEDRON_QUERY_TIMEOUT` | `10000` | Statement timeout in ms, at least 1 |
+| `--max-connection` | `OMNIHEDRON_MAX_CONNECTION` | `10` | PostgreSQL pool size, at least 1 |
 | `--disable-hot-schema` | `OMNIHEDRON_DISABLE_HOT_SCHEMA` | off | Do not reload the schema when the indexer changes it |
 | `--sl-keep-alive-interval` | `OMNIHEDRON_SL_KEEP_ALIVE_INTERVAL` | `180000` | Keep-alive interval of the schema listener, in ms |
 | `--metrics` | `OMNIHEDRON_METRICS` | on | Serve Prometheus metrics at `/metrics` |

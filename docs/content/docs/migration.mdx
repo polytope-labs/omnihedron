@@ -261,6 +261,7 @@ Here the TypeScript service has a defect that omnihedron does not copy.
 | `_metadata { queryNodeVersion }` | Version of `@subql/query` | Version of omnihedron |
 | A value quoted in a variable error, such as `Variable "$f" got invalid value { … }` | The whole value, however large | The first 200 characters, then `…` |
 | A `filter`, `orderBy` or `groupBy` that is very large | No limit: PostgreSQL's own (65,535 parameters, 1,664 select-list entries), then an error | At most 5,000 conditions, 10,000 values and 100 relations in a `filter`, 32 values in `orderBy` and in `groupBy`, with an error that names the limit. An `orderBy` value that repeats an earlier one is dropped, so its cursor is the one of the shorter list. |
+| `--query-timeout 0` (or an empty value), `--max-connection 0` | Accepted. PostgreSQL reads a statement timeout of 0 as no timeout, and a pool of no connections never answers. | Refused at startup: both must be at least 1 |
 | A full-text `search` that is very long or nests groups deeply | No limit (`pg-tsquery`) | At most 500 characters and 16 levels of `(…)` or `[…]`, with an error that names the limit |
 | `--query-depth-limit` and an operation named `IntrospectionQuery` | Skips every operation with that name, whatever it selects | Skips it only when it selects nothing but `__schema`, `__type` and `__typename` |
 

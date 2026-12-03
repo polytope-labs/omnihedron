@@ -245,6 +245,16 @@ pub fn whole<T: TryFrom<u64>>(text: &str) -> Result<T, String> {
 	T::try_from(value as u64).map_err(|_| format!("`{text}` is out of range"))
 }
 
+/// [`whole`], but at least 1, for a setting where 0 has a meaning nobody means: PostgreSQL reads a
+/// `statement_timeout` of 0 as no timeout, and a pool of no connections never answers. An empty
+/// value is 0 to JavaScript's `Number`, and refused the same way.
+pub fn positive<T: TryFrom<u64>>(text: &str) -> Result<T, String> {
+	if whole::<u64>(text)? == 0 {
+		return Err(format!("`{text}` is read as 0, and the value must be at least 1"));
+	}
+	whole(text)
+}
+
 /// JavaScript's `parseInt(text)`: the integer a string starts with, ignoring leading whitespace.
 pub fn parse_int(text: &str) -> Option<i64> {
 	let text = text.trim_start();
@@ -410,6 +420,13 @@ mod tests {
 		assert!(whole::<usize>("-1").is_err());
 		assert!(whole::<usize>("1.5").is_err());
 		assert!(whole::<u16>("99999").is_err());
+		assert_eq!(whole::<u64>("0"), Ok(0));
+		assert_eq!(positive::<u64>("1"), Ok(1));
+		assert_eq!(positive::<usize>("1e3"), Ok(1000));
+		for zero in ["0", "", " ", "0x0", "0.0", "0e5"] {
+			assert!(positive::<u64>(zero).unwrap_err().ends_with("must be at least 1"), "{zero:?}");
+		}
+		assert!(positive::<u64>("-1").is_err());
 	}
 
 	#[test]

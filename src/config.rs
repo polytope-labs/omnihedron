@@ -15,7 +15,7 @@
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, builder::BoolishValueParser};
 
-use crate::yargs::{self, whole};
+use crate::yargs::{self, positive, whole};
 
 /// Omnihedron — high-performance GraphQL query service for SubQuery indexers
 #[derive(Parser, Debug, Clone)]
@@ -64,8 +64,8 @@ pub struct Config {
 	#[arg(long, env = "OMNIHEDRON_QUERY_COMPLEXITY", value_parser = whole::<usize>)]
 	pub query_complexity: Option<usize>,
 
-	/// Query execution timeout in milliseconds (default: 10000)
-	#[arg(long, env = "OMNIHEDRON_QUERY_TIMEOUT", default_value_t = 10_000, value_parser = whole::<u64>)]
+	/// Query execution timeout in milliseconds, at least 1 (default: 10000)
+	#[arg(long, env = "OMNIHEDRON_QUERY_TIMEOUT", default_value_t = 10_000, value_parser = positive::<u64>)]
 	pub query_timeout: u64,
 
 	/// Remove the default page size. An explicit `first`/`last` is still capped at
@@ -116,8 +116,8 @@ pub struct Config {
 	pub sl_keep_alive_interval: u64,
 
 	// ── Database ───────────────────────────────────────────────────────────────
-	/// PostgreSQL max connection pool size (default: 10)
-	#[arg(long, env = "OMNIHEDRON_MAX_CONNECTION", default_value_t = 10, value_parser = whole::<usize>)]
+	/// PostgreSQL max connection pool size, at least 1 (default: 10)
+	#[arg(long, env = "OMNIHEDRON_MAX_CONNECTION", default_value_t = 10, value_parser = positive::<usize>)]
 	pub max_connection: usize,
 
 	/// Path to PostgreSQL CA certificate
@@ -435,6 +435,37 @@ mod tests {
 		for env in ["0", "-1", "65536", "99999"] {
 			assert!(requested_port(None, Some(env)).is_err(), "{env}");
 		}
+	}
+
+	/// PostgreSQL reads a statement timeout of 0 as none, and a pool of 0 connections never
+	/// serves: neither is something anyone means, and both used to be accepted without a word.
+	#[test]
+	fn a_timeout_or_a_pool_size_of_zero_is_refused_at_startup() {
+		let parse = |args: &[&str], env: &[(&str, &str)]| {
+			let args = ["omnihedron", "--name", "app"].iter().chain(args).copied();
+			let env: std::collections::HashMap<String, String> =
+				env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+			Cli::try_parse_with_env(args, &|k| env.get(k).cloned())
+		};
+		for (args, env) in [
+			(vec!["--query-timeout", "0"], vec![]),
+			(vec!["--query-timeout="], vec![]),
+			(vec!["--query-timeout", "0x0"], vec![]),
+			(vec!["--max-connection", "0"], vec![]),
+			(vec!["--max-connection="], vec![]),
+			(vec![], vec![("SUBQL_QUERY_QUERY_TIMEOUT", "0")]),
+			(vec![], vec![("SUBQL_QUERY_QUERY_TIMEOUT", "")]),
+			(vec![], vec![("SUBQL_QUERY_MAX_CONNECTION", "0")]),
+		] {
+			let error = parse(&args, &env).unwrap_err();
+			assert_eq!(error.kind(), ErrorKind::ValueValidation, "{args:?} {env:?}");
+			assert!(error.to_string().contains("must be at least 1"), "{error}");
+		}
+		let Ok(Cli::Serve(cfg)) = parse(&["--query-timeout", "1", "--max-connection", "1"], &[])
+		else {
+			panic!("1 is a timeout and a pool size");
+		};
+		assert_eq!((cfg.query_timeout, cfg.max_connection), (1, 1));
 	}
 
 	#[test]
