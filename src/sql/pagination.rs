@@ -67,8 +67,8 @@ impl Page {
 	/// Apply the rules of `PgConnectionArgFirstLastBeforeAfter.ts`, in its order.
 	///
 	/// `0` and `""` count as "not given" (they are falsy in JavaScript). Negative
-	/// `first`/`last`/`offset` are kept: PostgreSQL rejects them in `LIMIT`/`OFFSET`
-	/// with the error PostGraphile returns.
+	/// `first`/`last` are kept: PostgreSQL rejects them in `LIMIT` with the error
+	/// PostGraphile returns.
 	pub fn new(args: RawArgs, unsafe_mode: bool, query_limit: i64) -> Result<Page> {
 		let first = args.first.filter(|&n| n != 0);
 		let last = args.last.filter(|&n| n != 0);
@@ -97,6 +97,12 @@ impl Page {
 			},
 			None => None,
 		};
+
+		// `queryFromResolveDataFactory.js` asserts this while it writes the `hasPreviousPage`
+		// SQL, which it does for every connection whatever is selected. The message is Node's.
+		if offset.is_some_and(|n| n < 0) {
+			bail!("The expression evaluated to a falsy value:\n\n  (offset > 0)\n");
+		}
 
 		Ok(Page {
 			first: first_limit,
@@ -298,9 +304,14 @@ mod tests {
 	}
 
 	#[test]
-	fn negative_values_reach_postgres() {
-		let page = Page::new(raw(Some(-1), None, Some(-2)), true, 100).unwrap();
-		assert_eq!((page.first, page.offset), (Some(-1), -2));
+	fn a_negative_limit_reaches_postgres_and_a_negative_offset_does_not() {
+		let page = Page::new(raw(Some(-1), None, None), true, 100).unwrap();
+		assert_eq!(page.first, Some(-1));
+		let error = Page::new(raw(Some(1), None, Some(-2)), true, 100).unwrap_err();
+		assert!(error.to_string().contains("(offset > 0)"), "{error}");
+		// The rule about `last` is checked first, as in PostGraphile.
+		let error = Page::new(raw(None, Some(1), Some(-2)), true, 100).unwrap_err();
+		assert_eq!(error.to_string(), "We don't support setting both offset and last");
 	}
 
 	#[test]

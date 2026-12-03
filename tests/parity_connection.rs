@@ -444,6 +444,17 @@ async fn f16_f17_f18_f19_f20_odd_arguments() {
 		("F17 first -1", "{ testAuthors(first: -1, orderBy: ID_ASC) { totalCount nodes { id } } }"),
 		("F17 first -1, only the count", "{ testAuthors(first: -1) { totalCount } }"),
 		("F17 offset -1", "{ testAuthors(offset: -1, first: 1, orderBy: ID_ASC) { nodes { id } } }"),
+		// PostGraphile rejects a negative offset before it runs anything, whatever is selected.
+		("F17 offset -1, only the count", "{ testAuthors(offset: -1) { totalCount } }"),
+		(
+			"F17 offset -1, only the aggregates",
+			"{ testAuthors(offset: -1) { aggregates { distinctCount { id } } } }",
+		),
+		(
+			"F17 nested offset -1, only the count",
+			"{ testAuthors(first: 1) { nodes { id books(offset: -1) { totalCount } } } }",
+		),
+		("F17 search offset -1", r#"{ searchTestBooks(search: "book", offset: -1) { totalCount } }"#),
 		("F17 nested first -1", "{ testAuthors(first: 1) { nodes { id books(first: -1) { nodes { id } } } } }"),
 		("F18 last with offset 0", "{ testAuthors(last: 2, offset: 0, orderBy: ID_ASC) { nodes { id } } }"),
 		(
