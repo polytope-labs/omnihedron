@@ -289,3 +289,21 @@ async fn group_by_is_bounded() {
 	assert_eq!(over.message(), "groupBy takes at most 32 values, and this one has 33.");
 	alive().await;
 }
+
+/// 500 characters of search, and groups nested 16 deep.
+#[tokio::test]
+async fn a_search_is_bounded() {
+	let search = |text: &str| format!("{{ searchTestBooks(search: \"{text}\") {{ totalCount }} }}");
+	let Some(under) = query(&search(&"a".repeat(500))).await else { return };
+	assert_eq!(under.status, 200, "{}", under.body);
+	assert_eq!(under.body["data"]["searchTestBooks"]["totalCount"], 0);
+	let over = query(&search(&"a".repeat(501))).await.unwrap();
+	assert_eq!(over.body["data"]["searchTestBooks"], Value::Null);
+	assert_eq!(over.message(), "The search is longer than 500 characters.");
+	let nested = |n: usize| format!("{}Book{}", "(".repeat(n), ")".repeat(n));
+	let under = query(&search(&nested(16))).await.unwrap();
+	assert!(under.body["data"]["searchTestBooks"]["totalCount"].as_i64().unwrap_or(0) > 0);
+	let over = query(&search(&nested(17))).await.unwrap();
+	assert_eq!(over.message(), "The search nests groups more than 16 deep.");
+	alive().await;
+}

@@ -110,6 +110,9 @@ Limits on one request
 - A `filter` has at most 5,000 conditions, binds at most 10,000 values and refers to related rows
   in at most 100 places. `orderBy` and `groupBy` take at most 32 values. An `orderBy` value that
   repeats an earlier one is dropped.
+- A full-text `search` has at most 500 characters and nests groups at most 16 deep. The
+  `pg-tsquery` parser it is ported from has no limit, and a search of a few kilobytes took it
+  minutes, or overflowed its stack.
 - The variables of one operation report at most 50 errors, then
   `Too many errors processing variables, error limit reached. Execution aborted.`, as graphql-js
   does. An error quotes at most 200 characters of a value; the TypeScript service quotes all of it.

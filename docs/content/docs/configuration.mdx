@@ -62,6 +62,8 @@ These bound the cost of one request. They apply in `--unsafe` mode too. Each is 
 | Places one `filter` refers to related rows (`some`, `none`, `every`, `…Exists`, `aggregates`) | 100 | `The filter refers to related rows in more than 100 places.` |
 | Values in `orderBy`. A value that repeats an earlier one is dropped. | 32 | `orderBy takes at most 32 values, and this one has 33.` |
 | Values in `groupBy`. Each is a key of its own, repeats included. | 32 | `groupBy takes at most 32 values, and this one has 33.` |
+| Characters in a full-text `search` | 500 | `The search is longer than 500 characters.` |
+| Nesting of groups, `(…)` and `[…]`, in a full-text `search` | 16 | `The search nests groups more than 16 deep.` |
 | Errors reported for the variables of one operation | 50 | `Too many errors processing variables, error limit reached. Execution aborted.` is the 51st. |
 | Characters of a value that a variable error quotes | 200 | The value ends in `…`. |
 

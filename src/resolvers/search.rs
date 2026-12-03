@@ -55,7 +55,10 @@ pub async fn resolve_search(
 	cfg: &Config,
 	filter_ctx: &FilterContext,
 ) -> async_graphql::Result<Value> {
-	let query = ctx.args.get("search").and_then(|v| v.string().ok()).and_then(parse);
+	let query = match ctx.args.get("search").and_then(|v| v.string().ok()) {
+		Some(search) => parse(search)?,
+		None => None,
+	};
 	let source = ConnectionSource {
 		table: &field.table,
 		is_historical: field.is_historical,
