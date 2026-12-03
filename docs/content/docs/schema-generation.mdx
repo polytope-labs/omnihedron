@@ -38,14 +38,17 @@ type TestAuthor implements Node {
 The other side of a foreign key is a forward relation field:
 
 ```graphql
-type TestBook implements Node {
+type TestCollection implements Node {
   nodeId: ID!
   id: String!
-  title: String!
-  creatorId: String!
+  label: String!
+  ownerId: String!
 
   # Forward relation (foreign key → the record it points to)
-  creator: TestAuthor
+  owner: TestAuthor
+
+  # Backward relation
+  books(...): TestCollectionBooksConnection!
 }
 ```
 
