@@ -47,7 +47,7 @@ use crate::{
 		filter::FilterContext,
 		height::LATEST,
 		ordering::OrderItem,
-		values::{null_on_error, output_value},
+		values::{null_on_error, output_value, unreadable},
 	},
 };
 use async_graphql::{Value as GqlValue, dynamic::*};
@@ -632,9 +632,10 @@ fn column_field(col: &ColumnInfo, enums: &[EnumInfo], tables: &[TableInfo]) -> (
 		let gql_type = gql_type.clone();
 		FieldFuture::new(async move {
 			let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
-			let value = match parent.get(&col) {
-				Some(value) => output_value(&gql_type, is_enum, is_list, value),
-				None => Ok(None),
+			let value = match (parent.get(&col), unreadable(parent, &col)) {
+				(_, Some(error)) => Err(error),
+				(Some(value), None) => output_value(&gql_type, is_enum, is_list, value),
+				(None, None) => Ok(None),
 			};
 			null_on_error(&ctx, nullable, value)
 		})

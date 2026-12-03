@@ -30,7 +30,10 @@
 //!   `Int`/`Float`).
 //! - [`json_to_pg_params`] — the other direction: query parameters.
 
-use std::sync::{Arc, LazyLock};
+use std::{
+	collections::HashSet,
+	sync::{Arc, LazyLock, Mutex, PoisonError},
+};
 
 use async_graphql::{Name, Value as GqlValue, dynamic::ResolverContext};
 use bytes::BytesMut;
@@ -166,6 +169,11 @@ pub fn table_info<'a>(
 
 // ── Reading rows ─────────────────────────────────────────────────────────────
 
+/// The key of a row, beside its columns, that says which of them could not be read, and why (an
+/// object of column → reason). Such a column is NULL in the row, and the field that reads it is an
+/// error: a value the service cannot read is not a value that is not there.
+pub const UNREADABLE: &str = "__unreadable";
+
 /// Read a row returned by a [`select_list`] query into JSON, one key per column.
 ///
 /// Only the wire types [`select_list`] produces occur: `json`/`jsonb` (read as JSON),
@@ -173,30 +181,65 @@ pub fn table_info<'a>(
 /// a counter such as `COUNT(*) OVER()`, which is not part of an entity.
 pub fn row_to_json(row: &tokio_postgres::Row) -> Value {
 	let mut map = Map::with_capacity(row.len());
+	let mut unreadable = Map::new();
 	for (idx, col) in row.columns().iter().enumerate() {
-		map.insert(col.name().to_string(), decode(row, idx, col.type_()));
+		let value = decode(row, idx, col.type_()).unwrap_or_else(|reason| {
+			report_once(col.name(), col.type_(), &reason);
+			unreadable.insert(col.name().to_string(), Value::String(reason));
+			Value::Null
+		});
+		map.insert(col.name().to_string(), value);
+	}
+	if !unreadable.is_empty() {
+		map.insert(UNREADABLE.to_string(), Value::Object(unreadable));
 	}
 	Value::Object(map)
 }
 
-fn get<'a, T: FromSql<'a>>(row: &'a tokio_postgres::Row, idx: usize) -> Option<T> {
-	row.try_get::<_, Option<T>>(idx).ok().flatten()
+/// The error of the field that reads the column `column` of `row`, when the row could not read it.
+pub fn unreadable(row: &Value, column: &str) -> Option<async_graphql::Error> {
+	let reason = row.get(UNREADABLE)?.get(column)?.as_str()?;
+	Some(async_graphql::Error::new(format!(
+		"The value of column \"{column}\" cannot be read: {reason}"
+	)))
 }
 
-fn decode(row: &tokio_postgres::Row, idx: usize, ty: &Type) -> Value {
-	match *ty {
-		Type::BOOL => get::<bool>(row, idx).map_or(Value::Null, Value::Bool),
-		Type::INT2 => get::<i16>(row, idx).map_or(Value::Null, Value::from),
-		Type::INT4 => get::<i32>(row, idx).map_or(Value::Null, Value::from),
-		Type::INT8 => get::<i64>(row, idx).map_or(Value::Null, |n| Value::String(n.to_string())),
-		Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME =>
-			get::<String>(row, idx).map_or(Value::Null, Value::String),
-		Type::JSON | Type::JSONB => get::<Value>(row, idx).map_or(Value::Null, js_json),
-		_ => {
-			tracing::debug!(pg_type = %ty, column = idx, "column not selected through select_list");
-			Value::Null
-		},
+/// Say that a column of this type cannot be read, the first time it happens: the same column
+/// fails in every row that holds such a value, and in every request that reads one.
+fn report_once(column: &str, ty: &Type, reason: &str) {
+	static REPORTED: LazyLock<Mutex<HashSet<(String, String)>>> = LazyLock::new(Mutex::default);
+	let first = REPORTED
+		.lock()
+		.unwrap_or_else(PoisonError::into_inner)
+		.insert((column.to_string(), ty.to_string()));
+	if first {
+		// What the database holds is not written as it is: it may have a line break in it.
+		tracing::warn!(
+			column = ?column,
+			pg_type = %ty,
+			reason = ?reason,
+			"A value cannot be read: the field that reads it is an error (said once for each column and type)"
+		);
 	}
+}
+
+fn get<'a, T: FromSql<'a>>(row: &'a tokio_postgres::Row, idx: usize) -> Result<Option<T>, String> {
+	row.try_get::<_, Option<T>>(idx).map_err(|error| {
+		std::error::Error::source(&error).map_or_else(|| error.to_string(), ToString::to_string)
+	})
+}
+
+fn decode(row: &tokio_postgres::Row, idx: usize, ty: &Type) -> Result<Value, String> {
+	Ok(match *ty {
+		Type::BOOL => get::<bool>(row, idx)?.map_or(Value::Null, Value::Bool),
+		Type::INT2 => get::<i16>(row, idx)?.map_or(Value::Null, Value::from),
+		Type::INT4 => get::<i32>(row, idx)?.map_or(Value::Null, Value::from),
+		Type::INT8 => get::<i64>(row, idx)?.map_or(Value::Null, |n| Value::String(n.to_string())),
+		Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME =>
+			get::<String>(row, idx)?.map_or(Value::Null, Value::String),
+		Type::JSON | Type::JSONB => get::<Value>(row, idx)?.map_or(Value::Null, js_json),
+		_ => return Err(format!("the service does not read the type {ty}")),
+	})
 }
 
 /// A JavaScript number as JSON prints it: a whole number below 1e21 is its digits, with no
@@ -225,8 +268,8 @@ pub fn js_number(n: f64) -> Value {
 /// loses its fraction (`1.0` → `1`) and an object lists the keys that look like array indexes
 /// first, in ascending order, before the rest in the order they were written.
 ///
-/// Integers beyond 2^53 are kept exactly. JavaScript rounds them to the nearest double, which
-/// loses data.
+/// Integers up to 2^64 are kept exactly, though beyond 2^53 JavaScript rounds them to the nearest
+/// double, which loses data. A larger number is a double here too.
 fn js_json(value: Value) -> Value {
 	match value {
 		Value::Number(n) if n.is_f64() => n.as_f64().map_or(Value::Number(n), js_number),

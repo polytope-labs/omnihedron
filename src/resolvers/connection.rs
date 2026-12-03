@@ -818,4 +818,74 @@ mod tests {
 		assert_eq!(cursor_of("k").await, json!(["price_asc", [1, "k"]]));
 		scratch.remove().await;
 	}
+
+	/// A `float8` is read from PostgreSQL's JSON text, and serde_json's default parser is off in
+	/// the last digit for about one value in ten: the service printed another number than the
+	/// database does. `float_roundtrip` makes the parser exact.
+	#[tokio::test]
+	async fn a_float_prints_as_postgresql_prints_it() {
+		use crate::schema::testing::Scratch;
+		let ddl = "CREATE TABLE {s}.items (id int PRIMARY KEY, x float8); \
+			INSERT INTO {s}.items SELECT g, random() * 100000 FROM generate_series(1, 2000) g;";
+		let Some(scratch) = Scratch::create("floats", ddl, 2).await else { return };
+		let schema = scratch.schema(&["--unsafe"]).await;
+		let answer = scratch.query(&schema, "{ items(orderBy: ID_ASC) { nodes { id x } } }").await;
+		let nodes = answer["data"]["items"]["nodes"].as_array().expect("nodes");
+		assert_eq!(nodes.len(), 2000);
+		let database = scratch.pool.get().await.unwrap();
+		let rows = database
+			.query(&format!("SELECT id, x::text FROM {}.items ORDER BY id", scratch.name), &[])
+			.await
+			.unwrap();
+		let wrong = rows
+			.iter()
+			.zip(nodes)
+			.filter(|(row, node)| {
+				let text: String = row.get(1);
+				node["x"].as_f64() != text.parse::<f64>().ok()
+			})
+			.count();
+		assert_eq!(wrong, 0, "{wrong} of 2000 floats are not the number PostgreSQL has");
+		drop(database);
+		scratch.remove().await;
+	}
+
+	/// A value the service cannot read is an error on its field, said once in the log for the
+	/// column and its type, and not a NULL that no one hears of. A `jsonb` can hold a number no
+	/// double holds (`1e400`) and a nesting no parser reads (200 levels).
+	#[tokio::test]
+	async fn a_value_that_cannot_be_read_is_an_error_on_its_field() {
+		use crate::schema::testing::{Logs, Scratch};
+		let ddl = "CREATE TABLE {s}.docs (id int PRIMARY KEY, unreadable_data jsonb, note text); \
+			INSERT INTO {s}.docs VALUES (1, '{\"a\": 1e400}', 'one'), \
+			  (2, '{\"a\": 1}', 'two'), \
+			  (3, ('[' || repeat('[', 200) || repeat(']', 200) || ']')::jsonb, 'three');";
+		let Some(scratch) = Scratch::create("unreadable", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+		let logs = Logs::capture();
+		let query = "{ docs(orderBy: ID_ASC) { nodes { id unreadableData note } } }";
+		let answer = scratch.query(&schema, query).await;
+		// The rows that can be read are, and so is everything else on the rows that cannot.
+		let nodes = answer["data"]["docs"]["nodes"].as_array().expect("nodes");
+		assert_eq!(nodes[0], json!({ "id": 1, "unreadableData": null, "note": "one" }), "{answer}");
+		assert_eq!(nodes[1], json!({ "id": 2, "unreadableData": { "a": 1 }, "note": "two" }));
+		assert_eq!(nodes[2], json!({ "id": 3, "unreadableData": null, "note": "three" }));
+		let errors = answer["errors"].as_array().expect("an error for each value");
+		assert_eq!(errors.len(), 2, "{answer}");
+		for (error, id) in errors.iter().zip([0, 2]) {
+			assert!(
+				error["message"]
+					.as_str()
+					.unwrap()
+					.starts_with("The value of column \"unreadable_data\" cannot be read: "),
+				"{error}"
+			);
+			assert_eq!(error["path"], json!(["docs", "nodes", id, "unreadableData"]));
+		}
+		// Said once, however many values and requests there are.
+		scratch.query(&schema, query).await;
+		let said = logs.text().lines().filter(|line| line.contains("unreadable_data")).count();
+		assert_eq!(said, 1, "{}", logs.text());
+		scratch.remove().await;
+	}
 }
