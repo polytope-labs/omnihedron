@@ -20,10 +20,9 @@
 //! connection's filter, and decode every value from the text PostgreSQL renders. The
 //! aggregates themselves are described once, in [`crate::sql::aggregates`].
 //!
-//! The connection value must carry `_agg_ctx` (`schema`, `table`, `where_clause`, `params`, and
-//! `from` when the rows do not come from the table itself):
-//! a WHERE clause without cursors and pagination, so the aggregates always cover the whole
-//! filtered set. Nothing else is read from the parent.
+//! The connection value must carry `_agg_ctx` (`from`, `where_clause` and `params`): the rows of
+//! the connection with a WHERE clause that has no cursors and no pagination, so the aggregates
+//! always cover the whole filtered set. Nothing else is read from the parent.
 
 use async_graphql::{self, Value as GqlValue, context::SelectionField, dynamic::ResolverContext};
 use serde_json::{Map, Value};
@@ -38,7 +37,7 @@ use crate::{
 	},
 };
 
-/// The table a connection selects from, and the WHERE clause that defines its rows.
+/// The rows of a connection, and the WHERE clause that defines them.
 struct Source {
 	from: String,
 	params: Vec<Value>,
@@ -51,13 +50,9 @@ impl Source {
 			async_graphql::Error::new("internal: the connection carries no `_agg_ctx`")
 		})?;
 		let text = |key: &str| agg_ctx.get(key).and_then(Value::as_str).unwrap_or("");
-		// The rows of a search connection come from a function, not from the table itself.
-		let rows = match agg_ctx.get("from").and_then(Value::as_str) {
-			Some(from) => from.to_string(),
-			None => format!("{}.{}", quote(text("schema")), quote(text("table"))),
-		};
 		Ok(Self {
-			from: format!("FROM {rows} AS t {}", text("where_clause")),
+			// The table, or for a search connection the function that returns the rows.
+			from: format!("FROM {} AS t {}", text("from"), text("where_clause")),
 			params: agg_ctx.get("params").and_then(Value::as_array).cloned().unwrap_or_default(),
 		})
 	}
@@ -226,10 +221,20 @@ fn group_by_values<'a>(
 		.collect()
 }
 
-/// Resolve `groupedAggregates`: one object per group, in the order PostgreSQL returns them.
+/// Most groups `groupedAggregates` returns. A client counts the groups it is given, so a list that
+/// stops short would be a wrong answer, and a list that never stops is a response of any size:
+/// above this the field is an error that says so. A client application groups by a few values
+/// of which a few hundred exist.
+const MAX_GROUPS: usize = 10_000;
+
+/// Resolve `groupedAggregates`: one object per group, by the values of its `groupBy`, the
+/// smallest first and a `NULL` after every other value.
 ///
 /// Every `groupBy` entry is its own `keys` slot, rendered by PostgreSQL as `(expr)::text`, so
 /// every type reads as it does in the TS service. With `groupBy: []` the whole set is one group.
+/// TS lists the groups as PostgreSQL's hash aggregate produces them, in an order that follows the
+/// plan, so a client that draws them as they come can see them in another order after the table
+/// has grown; 1.x ordered them by their keys, and so does this.
 pub async fn resolve_grouped_aggregates(
 	ctx: &ResolverContext<'_>,
 	at: &AggregateTable,
@@ -257,9 +262,8 @@ pub async fn resolve_grouped_aggregates(
 		.map(|(i, g)| format!("({})::text AS \"_k{i}\"", g.expression("t")))
 		.collect();
 	select.extend(plan.select_list());
-	// TS always selects `sum(1)` (`__force_aggregate__`). With an aggregate in the select list
-	// PostgreSQL plans a hash aggregate, and its group order is the order clients see; without
-	// one it sorts, and the groups come back in another order.
+	// Without an aggregate in the select list an empty `groupBy` would be a row for every row, and
+	// not one group. TS selects the same `sum(1)` (`__force_aggregate__`).
 	select.push("sum(1) AS \"_force_aggregate\"".to_string());
 
 	let mut sql = format!("SELECT {} {}", select.join(", "), source.from);
@@ -270,10 +274,27 @@ pub async fn resolve_grouped_aggregates(
 	if let Some(having) = having {
 		sql.push_str(&format!(" HAVING {having}"));
 	}
+	if !group_by.is_empty() {
+		// By the values grouped on, not by their text, and the `NULL`s last, whatever the type.
+		let order: Vec<_> = group_by
+			.iter()
+			.map(|g| format!("{} ASC NULLS LAST", g.expression("t")))
+			.collect();
+		sql.push_str(&format!(" ORDER BY {}", order.join(", ")));
+		// One more than the most there may be says whether there are more, without counting.
+		params.push(Value::from(MAX_GROUPS as i64 + 1));
+		sql.push_str(&format!(" LIMIT ${}", params.len()));
+	}
 
-	run(ctx, &sql, &params)
-		.await?
-		.iter()
+	let rows = run(ctx, &sql, &params).await?;
+	if rows.len() > MAX_GROUPS {
+		return Err(async_graphql::Error::new(format!(
+			"groupedAggregates would return more than {MAX_GROUPS} groups, which is the most it \
+			 returns. Narrow the rows with `filter`, group by fewer values, or keep the groups \
+			 that matter with `having`."
+		)));
+	}
+	rows.iter()
 		.map(|row| {
 			let mut group = plan.decode(row)?;
 			let keys = (0..group_by.len())
@@ -303,5 +324,109 @@ mod tests {
 				MAX_GROUP_BY + 1
 			)
 		);
+	}
+
+	/// The smallest `id` of each group of `{ items { groupedAggregates(<arguments>) } }`, which
+	/// says which group it is. (A `NULL` key is an error in `keys`, in the TypeScript service as
+	/// well.)
+	async fn groups(
+		scratch: &crate::schema::testing::Scratch,
+		schema: &(async_graphql::dynamic::Schema, std::sync::Arc<crate::config::Config>),
+		arguments: &str,
+	) -> Vec<i64> {
+		let query = format!("{{ items {{ groupedAggregates({arguments}) {{ min {{ id }} }} }} }}");
+		let answer = scratch.query(schema, &query).await;
+		assert!(answer["errors"].is_null(), "{query}: {answer}");
+		let groups = answer["data"]["items"]["groupedAggregates"].as_array().expect("groups");
+		groups.iter().map(|group| group["min"]["id"].as_i64().expect("an id")).collect()
+	}
+
+	/// The groups come in the order of their keys, and the same order whatever the plan: by the
+	/// values grouped on (`9` before `10`, which their text does not give) with the `NULL`s last.
+	/// The TypeScript service lists them as the hash aggregate produces them.
+	#[tokio::test]
+	async fn the_groups_come_in_the_order_of_their_keys() {
+		use crate::schema::testing::Scratch;
+		let ddl = "CREATE TABLE {s}.items (id int PRIMARY KEY, kind text, n int, day date); \
+			INSERT INTO {s}.items VALUES (1, 'b', 100, '2026-02-01'), (2, 'a', 9, '2026-10-01'), \
+			  (3, NULL, 10, NULL), (4, 'c', 100, '2026-02-01'), (5, 'a', 10, '2026-9-01'), \
+			  (6, 'b', NULL, '2026-10-01'), (7, NULL, 9, '2026-02-01'), (8, 'a', 9, '2026-10-01');";
+		let Some(scratch) = Scratch::create("grouporder", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+		// The groups are `a` (ids 2, 5, 8), `b` (1, 6), `c` (4) and the `NULL`s (3, 7).
+		assert_eq!(groups(&scratch, &schema, "groupBy: [KIND]").await, [2, 1, 4, 3]);
+		// 9 (2, 7, 8), 10 (3, 5), 100 (1, 4) and `NULL` (6): not "10", "100" and "9".
+		assert_eq!(groups(&scratch, &schema, "groupBy: [N]").await, [2, 3, 1, 6]);
+		// A later value breaks the tie of an earlier one, and a `NULL` comes last in its place:
+		// (a, 9), (a, 10), (b, 100), (b, NULL), (c, 100), (NULL, 9), (NULL, 10).
+		assert_eq!(groups(&scratch, &schema, "groupBy: [KIND, N]").await, [2, 5, 1, 6, 4, 7, 3]);
+		// A date is ordered as a date: 2026-02-01, 2026-09-01, 2026-10-01 and `NULL`.
+		assert_eq!(groups(&scratch, &schema, "groupBy: [DAY]").await, [1, 5, 2, 3]);
+		assert_eq!(groups(&scratch, &schema, "groupBy: []").await, [1]);
+		scratch.remove().await;
+	}
+
+	/// A client counts the groups it reads: past the bound the field is an error that names it, and
+	/// the bound itself still answers.
+	#[tokio::test]
+	async fn the_groups_are_bounded_and_the_bound_is_an_error_not_a_cut() {
+		use crate::schema::testing::Scratch;
+		let ddl = format!(
+			"CREATE TABLE {{s}}.items (id int PRIMARY KEY, k int NOT NULL); \
+			 INSERT INTO {{s}}.items SELECT g, g FROM generate_series(1, {}) g;",
+			MAX_GROUPS + 1
+		);
+		let Some(scratch) = Scratch::create("groupbound", &ddl, 2).await else { return };
+		let schema = scratch.schema(&["--unsafe"]).await;
+		let query = |filter: &str| {
+			format!("{{ items{filter} {{ groupedAggregates(groupBy: [K]) {{ keys }} }} }}")
+		};
+		let exactly = scratch
+			.query(
+				&schema,
+				&query(&format!("(filter: {{ k: {{ lessThanOrEqualTo: {MAX_GROUPS} }} }})")),
+			)
+			.await;
+		assert!(exactly["errors"].is_null(), "{}", exactly["errors"]);
+		assert_eq!(
+			exactly["data"]["items"]["groupedAggregates"].as_array().map(Vec::len),
+			Some(MAX_GROUPS)
+		);
+		let one_more = scratch.query(&schema, &query("")).await;
+		let message = one_more["errors"][0]["message"].as_str().expect("an error");
+		assert!(message.contains("more than 10000 groups"), "{message}");
+		assert_eq!(
+			one_more["data"]["items"],
+			serde_json::Value::Null,
+			"nothing is cut: {one_more}"
+		);
+		scratch.remove().await;
+	}
+
+	/// Every `aggregates` field under every parent row is a statement of its own, and counts
+	/// against the statements a request may run (10,000): the aliases of a client cannot multiply
+	/// them for ever.
+	#[tokio::test]
+	async fn aggregates_under_many_parents_count_against_the_statement_bound() {
+		use crate::{db::MAX_STATEMENTS, schema::testing::Scratch};
+		let ddl = "CREATE TABLE {s}.parents (id int PRIMARY KEY); \
+			CREATE TABLE {s}.kids (id int PRIMARY KEY, parent_id int NOT NULL REFERENCES {s}.parents (id)); \
+			INSERT INTO {s}.parents SELECT g FROM generate_series(1, 100) g; \
+			INSERT INTO {s}.kids SELECT g, 1 + g % 100 FROM generate_series(1, 300) g;";
+		let Some(scratch) = Scratch::create("aggbound", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+		// 100 parents, each with one `aggregates` statement for every alias: more than the bound.
+		let aliases = MAX_STATEMENTS / 100 + 1;
+		let fields: String = (0..aliases)
+			.map(|i| format!("a{i}: childKids {{ aggregates {{ count }} }} "))
+			.collect();
+		let answer = scratch
+			.query(&schema, &format!("{{ parents {{ nodes {{ id {fields} }} }} }}"))
+			.await;
+		let errors = answer["errors"].as_array().expect("the statements past the bound fail");
+		assert!(!errors.is_empty() && errors.len() < 200, "{} errors", errors.len());
+		let message = format!("The request ran more than {MAX_STATEMENTS} statements.");
+		assert!(errors.iter().all(|e| e["message"] == message.as_str()), "{}", errors[0]);
+		scratch.remove().await;
 	}
 }

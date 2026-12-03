@@ -399,11 +399,39 @@ async fn same_metadata(pair: &Pair, name: &str, gql: &str) -> Value {
 #[tokio::test]
 async fn f31_f36_metadata_matches_typescript() {
 	for pair in [app(), edge()].into_iter().flatten() {
-		same_metadata(&pair, "_metadata", &format!("{{ _metadata {{ {META_FIELDS} }} }}")).await;
-		same_metadata(&pair, "_metadata empty chainId", r#"{ _metadata(chainId: "") { chain } }"#)
-			.await;
-		same_metadata(&pair, "_metadata null chainId", "{ _metadata(chainId: null) { chain } }")
-			.await;
+		// Intended difference: without a `chainId` this service reads the first metadata table by
+		// name, whichever way the absence is written. The TypeScript service reads the first one
+		// PostgreSQL lists, in an order nothing promises, so with a table for each chain the two
+		// can answer for different chains. The table that is read is the one of the chain it
+		// names, and that chain's table reads the same in both.
+		let query = format!("{{ _metadata {{ {META_FIELDS} }} }}");
+		let default = pair.rust.query(&query).await;
+		assert!(!has_graphql_errors(&default), "{default}");
+		for (name, query) in [
+			("empty chainId", format!(r#"{{ _metadata(chainId: "") {{ {META_FIELDS} }} }}"#)),
+			("null chainId", format!("{{ _metadata(chainId: null) {{ {META_FIELDS} }} }}")),
+		] {
+			assert_eq!(pair.rust.query(&query).await, default, "{name}");
+		}
+		let (mut theirs, mut ours) = (pair.ts.query(&query).await, default.clone());
+		for resp in [&mut theirs, &mut ours] {
+			strip_field(resp, "queryNodeVersion");
+		}
+		only_exposed_tables(&mut theirs);
+		if theirs["data"] != ours["data"] {
+			let ids = pair.rust.query("{ _metadata { genesisHash evmChainId } }").await;
+			let id = ["genesisHash", "evmChainId"]
+				.iter()
+				.find_map(|key| ids["data"]["_metadata"][key].as_str())
+				.expect("the default table names its chain")
+				.to_string();
+			let named = format!(
+				"{{ _metadata(chainId: {}) {{ {META_FIELDS} }} }}",
+				serde_json::to_string(&id).unwrap()
+			);
+			let named = same_metadata(&pair, "the default table, by its chain", &named).await;
+			assert_eq!(ours, named, "the default is the table of {id}");
+		}
 		same_metadata(
 			&pair,
 			"_metadatas",

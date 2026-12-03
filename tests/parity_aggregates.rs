@@ -438,6 +438,42 @@ async fn f09_having() {
 	.await;
 }
 
+/// Intended difference: the groups of `groupedAggregates` come in the order of their keys, by the
+/// values grouped on (a number as a number, a date as a date) and not in the order of PostgreSQL's
+/// hash aggregate, which the TypeScript service lists and which follows the plan. The other tests
+/// compare the groups as a set.
+#[tokio::test]
+async fn f09_groups_come_in_the_order_of_their_keys() {
+	let Some(p) = Pair::app() else { return };
+	let keys = |resp: &Value| -> Vec<String> {
+		data(resp)["assetTeleporteds"]["groupedAggregates"]
+			.as_array()
+			.expect("groups")
+			.iter()
+			.map(|group| group["keys"][0].as_str().expect("a key").to_string())
+			.collect()
+	};
+	for group in ["DEST", "BLOCK_NUMBER"] {
+		let query = format!(
+			"{{ assetTeleporteds {{ groupedAggregates(groupBy: [{group}]) {{ keys }} }} }}"
+		);
+		let ours = keys(&p.rs.query(&query).await);
+		assert!(ours.len() > 1, "{group}: {ours:?}");
+		let mut sorted = ours.clone();
+		if group == "BLOCK_NUMBER" {
+			// 9 before 10, which their text does not give.
+			sorted.sort_by_key(|key| key.parse::<i64>().unwrap());
+		} else {
+			sorted.sort();
+		}
+		assert_eq!(ours, sorted, "{group}");
+		// The same groups as the TypeScript service has, in whatever order it lists them.
+		let mut theirs = keys(&p.ts.query(&query).await);
+		theirs.sort_by_key(|key| ours.iter().position(|k| k == key));
+		assert_eq!(ours, theirs, "{group}");
+	}
+}
+
 /// F9 on `edge`: numeric (`BigFloat`) and timestamp operands.
 #[tokio::test]
 async fn f09_edge_having() {
@@ -596,6 +632,20 @@ async fn a_failing_aggregate_fails_the_root_field() {
 	] {
 		let resp = p.same(name, gql).await;
 		assert!(has_graphql_errors(&resp), "'{name}' must fail: {resp}");
+		// The groups are ordered by their values, so a type with no ordering operator fails there,
+		// where TS fails on the equality of its `GROUP BY`: PostgreSQL says so in other words.
+		if name == "group by json" {
+			let theirs = p.ts.query(gql).await;
+			assert_eq!(
+				theirs["errors"][0]["message"],
+				"could not identify an equality operator for type json"
+			);
+			assert_eq!(
+				resp["errors"][0]["message"],
+				"could not identify an ordering operator for type json"
+			);
+			continue;
+		}
 		p.same_data_and_messages(name, gql).await;
 	}
 }

@@ -20,11 +20,15 @@
 //! the schema exposes and keep a value only when it has the type the schema expects. Without a
 //! metadata table, the `--indexer` URL is a fallback.
 
-use std::sync::{Arc, LazyLock};
+use std::{
+	collections::HashMap,
+	sync::{Arc, LazyLock, Mutex, PoisonError},
+	time::{Duration, Instant},
+};
 
 use async_graphql::dynamic::ResolverContext;
 use serde_json::{Map, Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::OnceCell;
 use tracing::debug;
 
 use super::pg_to_gql_error;
@@ -141,36 +145,48 @@ async fn chain_metadata_table(
 	Ok(if only_omniplex { omniplex } else { subquery })
 }
 
-/// The table `_metadata` reads without a `chainId`, kept after the first lookup as the
-/// TypeScript service does.
-static DEFAULT_TABLE: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+/// The table `_metadata` reads without a `chainId`, found by the first call that needs it and kept
+/// for the life of the schema, as the TypeScript service keeps it for the life of the process. A
+/// schema that is built again, as a reload does, finds it again; "no table" is kept too, so a
+/// schema without one does not ask the database on every call. One lives in each schema's data.
+#[derive(Default)]
+pub struct DefaultTable(OnceCell<Option<String>>);
 
-/// The metadata table used when no chain is named: the first metadata table PostgreSQL lists
-/// for the schema. The list has no `ORDER BY`, so the answer is whichever table comes first, and
-/// the same query gives the same answer as PostGraphile's. `None` when the schema has none.
+impl DefaultTable {
+	/// The table, which the first call looks up. Calls that come while it is being looked up wait
+	/// for that one answer; no lock is held once it is known. A lookup that fails is not kept.
+	async fn get(
+		&self,
+		client: &RequestClient,
+		schema: &str,
+	) -> async_graphql::Result<Option<String>> {
+		self.0.get_or_try_init(|| find_default_table(client, schema)).await.cloned()
+	}
+}
+
+/// The metadata table used when no chain is named: the first metadata table of the schema by name,
+/// which is `_metadata` when there is one, else the lowest `_metadata_…`. The TypeScript service
+/// takes the first one PostgreSQL lists, in no order that anything promises, so a database with
+/// several (one for each chain) answered for another chain after a restore or a dump. `None` when
+/// the schema has none.
 ///
 /// Both `_metadata` and the historical argument name read through this, so they agree.
-pub async fn default_metadata_table(
+async fn find_default_table(
 	client: &RequestClient,
 	schema: &str,
 ) -> async_graphql::Result<Option<String>> {
-	let mut cached = DEFAULT_TABLE.lock().await;
-	if let Some(table) = cached.as_ref() {
-		return Ok(Some(table.clone()));
-	}
 	let rows = client
 		.query(
-			"SELECT table_name FROM information_schema.tables WHERE table_schema = $1",
+			"SELECT table_name::text FROM information_schema.tables WHERE table_schema = $1 \
+			 AND table_name::text LIKE '\\_metadata%' ORDER BY table_name::text COLLATE \"C\"",
 			&[&schema],
 		)
 		.await
 		.map_err(pg_to_gql_error)?;
-	let table = rows
+	Ok(rows
 		.iter()
 		.map(|row| row.get::<_, String>(0))
-		.find(|name| is_metadata_table(name));
-	cached.clone_from(&table);
-	Ok(table)
+		.find(|name| is_metadata_table(name)))
 }
 
 /// Read the keys of one metadata table, as `fetchMetadataFromTable` does. `estimates_for` adds the
@@ -239,14 +255,44 @@ async fn read_metadata(
 	Ok(metadata)
 }
 
+/// How long what the `--indexer` URL reported is kept. The TypeScript service polls it every ten
+/// seconds and answers from what it has.
+const INDEXER_TTL: Duration = Duration::from_secs(10);
+
+/// What the indexer reported, for each URL, and when. Every `_metadata` of a request, and of the
+/// requests that come within [`INDEXER_TTL`], reads the answer of one pair of calls to it.
+static INDEXER: LazyLock<Mutex<HashMap<String, (Instant, Arc<OnceCell<Map<String, Value>>>)>>> =
+	LazyLock::new(Mutex::default);
+
+/// One client for every call to the indexer: it keeps its connections.
+static INDEXER_CLIENT: LazyLock<Option<reqwest::Client>> =
+	LazyLock::new(|| reqwest::Client::builder().timeout(Duration::from_secs(5)).build().ok());
+
 /// What `_metadata` returns when the schema has no metadata table: what the `--indexer` URL
 /// reports, or nothing without one.
 async fn indexer_metadata(cfg: &Config) -> Option<Map<String, Value>> {
 	let indexer_url = cfg.indexer.as_deref()?;
-	let mut meta = Map::new();
-	meta.insert("queryNodeVersion".to_string(), json!(env!("CARGO_PKG_VERSION")));
-	merge_indexer_metadata(&mut meta, indexer_url).await;
-	Some(meta)
+	// The lock is held to take or make the entry, and never while the indexer is asked: callers
+	// that come while it is asked wait on the entry, which is one answer.
+	let entry = {
+		let mut answers = INDEXER.lock().unwrap_or_else(PoisonError::into_inner);
+		let entry = answers
+			.entry(indexer_url.to_string())
+			.or_insert_with(|| (Instant::now(), Arc::new(OnceCell::new())));
+		if entry.0.elapsed() > INDEXER_TTL {
+			*entry = (Instant::now(), Arc::new(OnceCell::new()));
+		}
+		entry.1.clone()
+	};
+	let meta = entry
+		.get_or_init(|| async {
+			let mut meta = Map::new();
+			meta.insert("queryNodeVersion".to_string(), json!(env!("CARGO_PKG_VERSION")));
+			merge_indexer_metadata(&mut meta, indexer_url).await;
+			meta
+		})
+		.await;
+	Some(meta.clone())
 }
 
 /// The tables the schema exposes, by name.
@@ -271,7 +317,7 @@ pub async fn resolve_metadata(
 		.filter(|chain_id| !chain_id.is_empty());
 
 	// Without any metadata table there is nothing to read, whatever the chain.
-	let Some(default_table) = default_metadata_table(client, schema).await? else {
+	let Some(default_table) = ctx.data::<Arc<DefaultTable>>()?.get(client, schema).await? else {
 		return Ok(indexer_metadata(cfg).await.map(Value::Object));
 	};
 	let table = match chain_id {
@@ -329,11 +375,7 @@ pub async fn resolve_metadatas(
 /// Matches TS `GetMetadataPlugin.ts` behaviour: GET `{indexer_url}/meta` and `/health`.
 /// Both requests run concurrently.
 async fn merge_indexer_metadata(meta: &mut Map<String, Value>, indexer_url: &str) {
-	let client = match reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).build()
-	{
-		Ok(c) => c,
-		Err(_) => return,
-	};
+	let Some(client) = INDEXER_CLIENT.as_ref() else { return };
 
 	let base = indexer_url.trim_end_matches('/');
 	let meta_url = format!("{base}/meta");
@@ -368,9 +410,8 @@ pub async fn historical_arg_name(
 	pool: &deadpool_postgres::Pool,
 	schema: &str,
 ) -> anyhow::Result<String> {
-	*DEFAULT_TABLE.lock().await = None;
 	let client = RequestClient::new(pool);
-	let Some(table) = default_metadata_table(&client, schema)
+	let Some(table) = find_default_table(&client, schema)
 		.await
 		.map_err(|e| anyhow::anyhow!("The metadata table cannot be found: {}", e.message))?
 	else {
@@ -492,5 +533,118 @@ mod tests {
 		);
 		let nodes = &answer["data"]["_metadatas"]["nodes"][0]["rowCountEstimate"];
 		assert_eq!(tables(nodes), ["also_shown", "shown"]);
+	}
+
+	/// The metadata table of a schema with several (one for each chain) that `_metadata` reads
+	/// without a `chainId` is the first by name, and not the first the catalog lists, which is the
+	/// one created first here. A plain `_metadata` is before them all. It is looked up once for
+	/// each schema, "no table" included, and a schema that is built again looks again.
+	#[tokio::test]
+	async fn the_default_table_is_the_first_by_name_and_is_found_once_for_each_schema() {
+		use crate::schema::testing::Scratch;
+		let table = |name: &str, chain: &str| {
+			format!(
+				"CREATE TABLE {{s}}.{name} (key varchar(255) PRIMARY KEY, value jsonb); \
+				 INSERT INTO {{s}}.{name} VALUES ('chain', '\"{chain}\"');"
+			)
+		};
+		let ddl = format!(
+			"CREATE TABLE {{s}}.t (id text PRIMARY KEY); {} {}",
+			table("_metadata_0xbb", "B"),
+			table("_metadata_0xcc", "C")
+		);
+		let Some(scratch) = Scratch::create("metadefault", &ddl, 2).await else { return };
+		async fn chain(
+			scratch: &Scratch,
+			schema: &(async_graphql::dynamic::Schema, Arc<Config>),
+		) -> Value {
+			let answer = scratch.query(schema, "{ _metadata { chain } }").await;
+			assert!(answer["errors"].is_null(), "{answer}");
+			answer["data"]["_metadata"]["chain"].clone()
+		}
+		// Created after `bb` and `cc`, so the catalog lists it last.
+		scratch.execute(&table("_metadata_0xaa", "A")).await;
+		let schema = scratch.schema(&[]).await;
+		assert_eq!(chain(&scratch, &schema).await, json!("A"));
+		// Found once: a table that comes before it, created now, is not read by this schema.
+		scratch.execute(&table("_metadata", "plain")).await;
+		assert_eq!(chain(&scratch, &schema).await, json!("A"));
+		// A schema that is built again looks again, and `_metadata` is before every other.
+		let rebuilt = scratch.schema(&[]).await;
+		assert_eq!(chain(&scratch, &rebuilt).await, json!("plain"));
+		scratch.remove().await;
+
+		// No table is kept too: the schema asks the database once, whatever the number of calls.
+		let Some(scratch) =
+			Scratch::create("metanone", "CREATE TABLE {s}.t (id text PRIMARY KEY);", 2).await
+		else {
+			return;
+		};
+		let schema = scratch.schema(&[]).await;
+		assert_eq!(chain(&scratch, &schema).await, Value::Null);
+		scratch.execute(&table("_metadata", "late")).await;
+		assert_eq!(chain(&scratch, &schema).await, Value::Null);
+		scratch.remove().await;
+	}
+
+	/// With no metadata table and an `--indexer`, every `_metadata` of a request is one pair of
+	/// calls to the indexer, shared, and the next requests read what it said for a while. It was
+	/// two calls for each alias, each from a client of its own.
+	#[tokio::test]
+	async fn the_indexer_is_asked_once_for_all_the_metadata_of_a_request() {
+		use std::sync::atomic::{AtomicUsize, Ordering};
+
+		use axum::{Router, routing::get};
+
+		use crate::schema::testing::Scratch;
+		let (metas, healths) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+		let app = Router::new()
+			.route(
+				"/meta",
+				get({
+					let metas = metas.clone();
+					move || async move {
+						metas.fetch_add(1, Ordering::SeqCst);
+						axum::Json(json!({ "chain": "served by the indexer" }))
+					}
+				}),
+			)
+			.route(
+				"/health",
+				get({
+					let healths = healths.clone();
+					move || async move {
+						healths.fetch_add(1, Ordering::SeqCst);
+						"ok"
+					}
+				}),
+			);
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let url = format!("http://{}", listener.local_addr().unwrap());
+		let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+		let Some(scratch) =
+			Scratch::create("metaindexer", "CREATE TABLE {s}.t (id text PRIMARY KEY);", 2).await
+		else {
+			return;
+		};
+		let schema = scratch.schema(&["--indexer", &url]).await;
+		let aliases: String = (0..20)
+			.map(|i| format!("a{i}: _metadata {{ chain indexerHealthy }} "))
+			.collect();
+		let query = format!("{{ {aliases} }}");
+		for _ in 0..2 {
+			let answer = scratch.query(&schema, &query).await;
+			for i in 0..20 {
+				assert_eq!(
+					answer["data"][format!("a{i}")],
+					json!({ "chain": "served by the indexer", "indexerHealthy": true }),
+					"{answer}"
+				);
+			}
+		}
+		assert_eq!((metas.load(Ordering::SeqCst), healths.load(Ordering::SeqCst)), (1, 1));
+		server.abort();
+		scratch.remove().await;
 	}
 }

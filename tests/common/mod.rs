@@ -254,6 +254,25 @@ pub fn sort_nodes(val: &mut Value) {
 	}
 }
 
+/// Sort the groups of every `groupedAggregates` by their text. This service lists the groups in
+/// the order of their keys, where the TypeScript service lists them in the order of PostgreSQL's
+/// hash aggregate, which depends on the plan. The groups are compared as a set, and the order is
+/// asserted where it matters (`parity_aggregates.rs`).
+#[allow(dead_code)]
+pub fn sort_groups(val: &mut Value) {
+	match val {
+		Value::Object(map) =>
+			for (key, v) in map.iter_mut() {
+				if let (true, Value::Array(groups)) = (key == "groupedAggregates", &mut *v) {
+					groups.sort_by_cached_key(|group| group.to_string());
+				}
+				sort_groups(v);
+			},
+		Value::Array(items) => items.iter_mut().for_each(sort_groups),
+		_ => {},
+	}
+}
+
 /// Compare two GraphQL responses, stripping implementation-specific fields.
 pub fn compare_responses(query_name: &str, ts: &Value, rust: &Value) {
 	let ts_data = ts.get("data").cloned().unwrap_or(Value::Null);
@@ -275,6 +294,8 @@ pub fn compare_responses(query_name: &str, ts: &Value, rust: &Value) {
 
 	sort_nodes(&mut ts_clean);
 	sort_nodes(&mut rust_clean);
+	sort_groups(&mut ts_clean);
+	sort_groups(&mut rust_clean);
 
 	if ts_clean != rust_clean {
 		eprintln!("\n[DIFF] Query '{}' responses differ between TS and Rust:", query_name);
@@ -291,14 +312,17 @@ pub fn compare_responses(query_name: &str, ts: &Value, rust: &Value) {
 
 /// Strict comparison of two GraphQL responses.
 ///
-/// Unlike [`compare_responses`] nothing is sorted and nothing is stripped: `data` must be
-/// identical, including row order, cursors and JSON types (`"1"` is not `1`). Errors are
+/// Unlike [`compare_responses`] nothing is stripped, and the only thing sorted is the groups of
+/// `groupedAggregates` (see [`sort_groups`]): `data` must be identical, including row order,
+/// cursors and JSON types (`"1"` is not `1`). Errors are
 /// compared by presence and by `path`, not by message, because wording legitimately
 /// differs between the two GraphQL engines.
 #[allow(dead_code)]
 pub fn assert_same(name: &str, ts: &Value, rust: &Value) {
-	let ts_data = ts.get("data").cloned().unwrap_or(Value::Null);
-	let rust_data = rust.get("data").cloned().unwrap_or(Value::Null);
+	let mut ts_data = ts.get("data").cloned().unwrap_or(Value::Null);
+	let mut rust_data = rust.get("data").cloned().unwrap_or(Value::Null);
+	sort_groups(&mut ts_data);
+	sort_groups(&mut rust_data);
 	if ts_data != rust_data {
 		eprintln!("\n[DIFF] '{name}'");
 		eprintln!("  TS  : {}", serde_json::to_string(ts).unwrap());

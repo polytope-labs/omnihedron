@@ -332,8 +332,6 @@ pub async fn resolve_connection(
 		// What `aggregates` and `groupedAggregates` read. It describes every row of the
 		// connection: no cursor, no pagination.
 		"_agg_ctx": {
-			"schema": schema,
-			"table": table.name,
 			"from": from,
 			"where_clause": query.base_where(),
 			"params": query.base_params(),

@@ -225,6 +225,8 @@ fn assemble(
 		Arc::new(build_filter_context(tables, enums, &cfg.name, cfg.no_historical, cfg.aggregate));
 	// Resolvers that fetch a row look the table up here to build its `SELECT` list.
 	builder = builder.data(filter_ctx.clone());
+	// What `_metadata` reads without a `chainId` is found once for each schema.
+	builder = builder.data(Arc::new(resolvers::metadata::DefaultTable::default()));
 
 	let metas = table_metas(tables, cfg);
 	for table in tables {

@@ -75,9 +75,15 @@ async fn client_queries_answer_as_the_typescript_service_does() {
 			ts.query_vars(query, case["variables"].clone()).await,
 			rust.query_vars(query, case["variables"].clone()).await,
 		);
+		// The groups of `groupedAggregates` are a set here: see `sort_groups`.
+		let (mut theirs_data, mut our_data) =
+			(theirs.get("data").cloned(), ours.get("data").cloned());
+		for data in [&mut theirs_data, &mut our_data].into_iter().flatten() {
+			sort_groups(data);
+		}
 		let problem = if has_graphql_errors(&ours) {
 			Some("answered with an error")
-		} else if theirs.get("data") != ours.get("data") || has_graphql_errors(&theirs) {
+		} else if theirs_data != our_data || has_graphql_errors(&theirs) {
 			Some("differs from the TypeScript service")
 		} else if case["rows"] == json!(true) && !holds_rows(&ours["data"]) {
 			// A comparison of two empty answers proves little.
