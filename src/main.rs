@@ -13,6 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod accept;
 mod config;
 mod db;
 mod healthcheck;
@@ -223,7 +224,7 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 		}
 	};
 
-	axum::serve(listener, app).with_graceful_shutdown(shutdown_signal).await?;
+	accept::serve(listener, app, shutdown_signal, accept::Timeouts::DEFAULT).await;
 
 	info!("Server shut down");
 	Ok(())

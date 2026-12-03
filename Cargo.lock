@@ -1800,6 +1800,7 @@ dependencies = [
  "futures",
  "futures-util",
  "hex",
+ "hyper-util",
  "libc",
  "metrics",
  "metrics-exporter-prometheus",

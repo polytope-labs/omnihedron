@@ -283,6 +283,13 @@ impl Cli {
 /// own for everything that bounds one, and a batch is one request to a proxy that rate-limits.
 pub const DEFAULT_QUERY_BATCH_LIMIT: usize = 50;
 
+/// Requests that may be in flight for each connection of the pool. A request waits for a connection
+/// and then holds it for the statements it runs, a few milliseconds each for what the client
+/// applications send, so 50 requests behind each connection wait a few seconds at the most: a
+/// queue that is worth waiting in. Past that a request would wait, and every one behind it, for
+/// longer than the deadline of the request, only to be cancelled.
+pub const REQUESTS_PER_CONNECTION: usize = 50;
+
 /// A request has this many times `--query-timeout` to finish. The timeout bounds each statement;
 /// an operation runs several, one after the other, and nothing else bounds their sum.
 pub const REQUEST_DEADLINE_FACTOR: u64 = 3;
@@ -295,6 +302,12 @@ impl Config {
 		self.query_batch_limit
 			.filter(|limit| *limit > 0)
 			.unwrap_or(DEFAULT_QUERY_BATCH_LIMIT)
+	}
+
+	/// Most GraphQL requests that may be in flight at once: [`REQUESTS_PER_CONNECTION`] for each
+	/// connection of the pool. The next one is answered with 503.
+	pub fn max_in_flight(&self) -> usize {
+		self.max_connection.saturating_mul(REQUESTS_PER_CONNECTION)
 	}
 
 	/// How long a request may take altogether, whatever it is waiting for.

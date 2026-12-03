@@ -115,6 +115,17 @@ Limits on one request
 - A full-text `search` has at most 500 characters and nests groups at most 16 deep. The
   `pg-tsquery` parser it is ported from has no limit, and a search of a few kilobytes took it
   minutes, or overflowed its stack.
+- At most 50 GraphQL requests per pool connection (500 by default) are in flight at once. The next
+  one is answered HTTP 503 with `Retry-After: 1` at once, instead of waiting for a pool connection
+  until its deadline. `POST /health` and `POST /metrics` are GraphQL, and are counted, limited,
+  measured and logged as such; only a `GET` of them is left out.
+- A connection has 75 s to send a request header, which also closes it when it is idle after a
+  response; a body has 30 s to arrive (HTTP 408); a response that makes no progress for 30 s
+  closes the connection. Neither 1.0.16 nor the earlier builds of 2.0.0 had any of these.
+- Shutdown ends at most 5 s after `--shutdown-timeout`, with the connections left open closed. It
+  waited for every connection for ever, so a client that never read its response kept the process
+  alive until it was killed. The count of requests in flight, which shutdown waits for, no longer
+  grows with every client that hangs up.
 - A request has three times `--query-timeout` to finish, and is cancelled with HTTP 500 after that;
   the operations of a batch share that time. A request takes its pool connection when its first
   statement runs, so one that is refused, or asks nothing of the database, never waits for one.

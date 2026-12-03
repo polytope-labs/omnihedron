@@ -23,7 +23,14 @@
 //! - WebSockets on `/` (and `/ws`) serve subscriptions when they are enabled.
 //!
 //! `/health` and `/metrics` are omnihedron's own operational endpoints and keep answering `GET`;
-//! every other method on them is GraphQL like on any other path.
+//! every other method on them is GraphQL like on any other path, counted, limited and logged as
+//! such. Only a `GET` of those two is left out of the count of requests in flight, which a health
+//! check must not wait behind.
+//!
+//! What a client may take from the server is bounded: a body is read within [`BODY_READ_TIMEOUT`],
+//! and no more than [`Config::max_in_flight`] requests are in flight at once, after which the
+//! answer is 503 at once instead of a place in a queue for a pool connection. The time a
+//! connection may take to send a header or to read a response is in [`crate::accept`].
 
 use std::sync::{
 	Arc,
@@ -126,84 +133,80 @@ impl Predicate for CompressWhat {
 	}
 }
 
+/// Whether a request is one of the operational endpoints: a `GET` of `/health`, or of `/metrics`
+/// when they are on. They are not GraphQL, so what is counted and limited for GraphQL leaves them
+/// out, as does the request log, which keeps them at trace level.
+fn is_operational(req: &axum::http::Request<impl Sized>, metrics: bool) -> bool {
+	*req.method() == Method::GET &&
+		(req.uri().path() == "/health" || (metrics && req.uri().path() == "/metrics"))
+}
+
 /// Construct the axum [`Router`] with all routes, middleware, and CORS headers.
 pub fn build_router(state: AppState) -> Router {
 	let cfg = state.cfg.clone();
+	let metrics = cfg.metrics;
 
-	// Application routes — these are tracked by in-flight and metrics middleware. `/` and `/ws`
-	// are named so that metrics get a route label; everything else falls through to GraphQL.
-	let mut app_router = Router::new()
+	// `/` and `/ws` are named so that metrics get a route label; everything else falls through to
+	// GraphQL. `/health` and `/metrics` answer `GET` themselves and hand every other method to
+	// GraphQL, so that nothing that is GraphQL can reach the engine around the layers below.
+	let mut app = Router::new()
 		.route("/", any(graphql_entry))
 		.route("/ws", any(graphql_entry))
-		.fallback(graphql_entry)
-		.layer(middleware::from_fn(catch_panics));
+		.route("/health", any(health_or_graphql))
+		.fallback(graphql_entry);
+	if metrics {
+		app = app.route("/metrics", any(metrics_or_graphql));
+	}
+	let app = app.layer(middleware::from_fn(catch_panics));
 
-	// In-flight request tracking middleware
-	app_router =
-		app_router.layer(middleware::from_fn_with_state(state.clone(), in_flight_middleware));
+	// The number of requests in flight, and the bound on it.
+	let app = app.layer(middleware::from_fn_with_state(state.clone(), in_flight_middleware));
 
 	// Metrics middleware — records request count and duration per method/path/status.
 	// Must stay a `Router::layer` on the routes themselves: `MatchedPath` is only in
 	// the request extensions once routing has happened.
-	if cfg.metrics {
-		app_router =
-			app_router.layer(middleware::from_fn_with_state(state.clone(), metrics_middleware));
-	}
+	let app = if metrics {
+		app.layer(middleware::from_fn_with_state(state.clone(), metrics_middleware))
+	} else {
+		app
+	};
 
-	// App routes get info-level request tracing
-	app_router = app_router.layer(
+	// Requests are traced at info level, the operational ones at trace level so that health checks
+	// and scrapes do not fill the log.
+	let app = app.layer(
 		TraceLayer::new_for_http()
-			.make_span_with(|req: &axum::http::Request<_>| {
+			.make_span_with(move |req: &axum::http::Request<_>| {
 				let request_id = &uuid::Uuid::new_v4().to_string()[..8];
-				tracing::info_span!("http",
-					request_id = %request_id,
-					method = %req.method(),
-					path = %req.uri().path(),
-				)
+				if is_operational(req, metrics) {
+					tracing::trace_span!("http",
+						request_id = %request_id,
+						method = %req.method(),
+						path = %req.uri().path(),
+					)
+				} else {
+					tracing::info_span!("http",
+						request_id = %request_id,
+						method = %req.method(),
+						path = %req.uri().path(),
+					)
+				}
 			})
 			.on_response(
 				|res: &axum::http::Response<_>,
 				 latency: std::time::Duration,
-				 _span: &tracing::Span| {
-					info!(status = %res.status(), duration_ms = latency.as_millis(), "request");
+				 span: &tracing::Span| {
+					let status = res.status();
+					let duration_ms = latency.as_millis();
+					if span.metadata().is_some_and(|m| *m.level() == tracing::Level::INFO) {
+						info!(status = %status, duration_ms, "request");
+					} else {
+						trace!(status = %status, duration_ms, "request");
+					}
 				},
 			),
 	);
 
-	// Infrastructure routes — excluded from in-flight tracking so health checks
-	// don't delay graceful shutdown and don't inflate request metrics. They answer GET only;
-	// other methods are GraphQL requests like anywhere else.
-	let mut infra_router = Router::new().route("/health", any(health_or_graphql));
-
-	if cfg.metrics {
-		infra_router = infra_router.route("/metrics", any(metrics_or_graphql));
-	}
-	let infra_router = infra_router.layer(middleware::from_fn(catch_panics));
-
-	// Infra routes get trace-level request tracing
-	let infra_router = infra_router.layer(
-		TraceLayer::new_for_http()
-			.make_span_with(|req: &axum::http::Request<_>| {
-				let request_id = &uuid::Uuid::new_v4().to_string()[..8];
-				tracing::trace_span!("http",
-					request_id = %request_id,
-					method = %req.method(),
-					path = %req.uri().path(),
-				)
-			})
-			.on_response(
-				|res: &axum::http::Response<_>,
-				 latency: std::time::Duration,
-				 _span: &tracing::Span| {
-					trace!(status = %res.status(), duration_ms = latency.as_millis(), "request");
-				},
-			),
-	);
-
-	Router::new()
-		.merge(infra_router)
-		.merge(app_router)
-		.layer(middleware::from_fn(vary_accept_encoding))
+	app.layer(middleware::from_fn(vary_accept_encoding))
 		.layer(CompressionLayer::new().no_zstd().compress_when(CompressWhat))
 		.with_state(state)
 }
@@ -290,7 +293,16 @@ async fn graphql_entry(State(state): State<AppState>, req: axum::extract::Reques
 	let compressed = header_str(header::CONTENT_ENCODING)
 		.is_some_and(|e| !e.trim().eq_ignore_ascii_case("identity"));
 	let cap = if compressed { COMPRESSED_BODY_CAP } else { BODY_LIMIT + 1 };
-	let Some(bytes) = read_limited(body, cap).await else {
+	let Ok(read) = tokio::time::timeout(BODY_READ_TIMEOUT, read_limited(body, cap)).await else {
+		return early(Reply::raw_json(
+			408,
+			format!(
+				r#"{{"errors":[{{"message":"The request body did not arrive within {} s.","extensions":{{"code":"REQUEST_TIMEOUT"}}}}]}}"#,
+				BODY_READ_TIMEOUT.as_secs()
+			),
+		));
+	};
+	let Some(bytes) = read else {
 		return early(Reply::raw_json(413, BodyError::too_large().body()));
 	};
 	let payload = match parse_body(
@@ -351,6 +363,12 @@ async fn graphql_entry(State(state): State<AppState>, req: axum::extract::Reques
 		.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
 	response
 }
+
+/// How long the body of a request has to arrive, once its header has. A body is at most 100 kB, and
+/// a client that sends it a byte at a time would otherwise hold a task and the bytes it has sent
+/// for as long as it likes. The 30 seconds are ten times what the slowest link a client application
+/// is used on takes (a few kilobytes a second), and the same as the write timeout.
+const BODY_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Most bytes of a compressed request body that are read before it is refused: what a body may
 /// inflate to, and a kilobyte for the headers and framing of the compression, which adds a few
@@ -546,18 +564,55 @@ async fn metrics_handler(State(state): State<AppState>) -> impl IntoResponse {
 	}
 }
 
-/// Middleware to track in-flight requests.
+/// A request that is in flight, counted until this is dropped. A decrement after the handler
+/// returns is never reached when the client hangs up: hyper drops the handler's future, and the
+/// count of requests in flight, which shutdown waits for, would only ever grow.
+struct InFlight(Arc<AtomicUsize>);
+
+impl InFlight {
+	/// Count a request, and say how many there are now.
+	fn enter(counter: &Arc<AtomicUsize>) -> (Self, usize) {
+		let count = counter.fetch_add(1, Ordering::Relaxed) + 1;
+		crate::metrics::set_in_flight_requests(count);
+		(Self(counter.clone()), count)
+	}
+}
+
+impl Drop for InFlight {
+	fn drop(&mut self) {
+		let count = self.0.fetch_sub(1, Ordering::Relaxed) - 1;
+		crate::metrics::set_in_flight_requests(count);
+	}
+}
+
+/// Middleware to track in-flight requests, and to refuse the ones over the bound.
+///
+/// Every GraphQL request waits for a pool connection and then for its statements, and with no
+/// bound each one, however many arrive, holds a task, its body and a place in that queue until it
+/// is served or its deadline passes. Past the bound the server answers 503 at once, which a
+/// client can retry, instead.
 async fn in_flight_middleware(
 	State(state): State<AppState>,
 	req: axum::extract::Request,
 	next: middleware::Next,
 ) -> Response {
-	let count = state.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
-	crate::metrics::set_in_flight_requests(count);
-	let response = next.run(req).await;
-	let count = state.in_flight.fetch_sub(1, Ordering::Relaxed) - 1;
-	crate::metrics::set_in_flight_requests(count);
-	response
+	if is_operational(&req, state.cfg.metrics) {
+		return next.run(req).await;
+	}
+	let (_counted, count) = InFlight::enter(&state.in_flight);
+	let limit = state.cfg.max_in_flight();
+	if count > limit {
+		let mut reply = Reply::raw_json(
+			503,
+			format!(
+				r#"{{"errors":[{{"message":"The server has {limit} requests in flight, the most it takes. Try again shortly.","extensions":{{"code":"SERVICE_UNAVAILABLE"}}}}]}}"#
+			),
+		);
+		reply.headers.push(("retry-after", "1".into()));
+		reply.headers.push(("access-control-allow-origin", "*".into()));
+		return early(reply);
+	}
+	next.run(req).await
 }
 
 /// `path` label for requests that hit no route (scanner probes, typos, …).
@@ -596,6 +651,10 @@ async fn metrics_middleware(
 	req: axum::extract::Request,
 	next: middleware::Next,
 ) -> Response {
+	// Health checks and scrapes do not inflate the request metrics.
+	if is_operational(&req, true) {
+		return next.run(req).await;
+	}
 	let method = metrics_method_label(req.method());
 	let path = metrics_path_label(&req);
 	let start = std::time::Instant::now();
@@ -641,6 +700,11 @@ mod tests {
 	/// The whole router over a schema with one field and a pool that cannot connect: what is
 	/// decided before a statement runs can be tried without a database.
 	fn app(flags: &[&str]) -> Router {
+		app_state(flags).0
+	}
+
+	/// [`app`], and the state it serves with.
+	fn app_state(flags: &[&str]) -> (Router, AppState) {
 		use async_graphql::dynamic::{Field, FieldFuture, FieldValue, Object, TypeRef};
 
 		let args = ["omnihedron", "--name", "t"].into_iter().chain(flags.iter().copied());
@@ -651,12 +715,19 @@ mod tests {
 		let ok = Field::new("ok", TypeRef::named(TypeRef::INT), |_| {
 			FieldFuture::new(async { Ok(Some(FieldValue::value(1))) })
 		});
+		// Never answers, as a statement that waits for a lock does.
+		let hang = Field::new("hang", TypeRef::named(TypeRef::INT), |_| {
+			FieldFuture::new(async {
+				std::future::pending::<()>().await;
+				Ok(None::<FieldValue>)
+			})
+		});
 		let schema = Schema::build("Query", None, None)
-			.register(Object::new("Query").field(ok))
+			.register(Object::new("Query").field(ok).field(hang))
 			.extension(crate::pipeline::ext::PipelineExtension)
 			.finish()
 			.unwrap();
-		build_router(AppState {
+		let state = AppState {
 			schema: Arc::new(RwLock::new(schema)),
 			cfg: Arc::new(*cfg),
 			pool: Arc::new(crate::db::unreachable_pool(10)),
@@ -665,7 +736,8 @@ mod tests {
 			shutting_down: Default::default(),
 			in_flight: Default::default(),
 			apq: Default::default(),
-		})
+		};
+		(build_router(state.clone()), state)
 	}
 
 	async fn post(router: Router, encoding: Option<&str>, body: Vec<u8>) -> (StatusCode, String) {
@@ -751,6 +823,87 @@ mod tests {
 		assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
 	}
 
+	async fn post_to(router: &Router, uri: &str, body: Body) -> (StatusCode, String) {
+		let request = axum::http::Request::builder()
+			.method("POST")
+			.uri(uri)
+			.header("content-type", "application/json")
+			.body(body)
+			.unwrap();
+		let response = router.clone().oneshot(request).await.unwrap();
+		let status = response.status();
+		let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		(status, String::from_utf8_lossy(&body).into_owned())
+	}
+
+	/// Past its bound the server answers 503 at once, whichever way a GraphQL request came in, and
+	/// the count comes back down when requests end any way, a client that hangs up included.
+	#[tokio::test]
+	async fn requests_over_the_bound_are_refused_and_the_count_survives_hang_ups() {
+		let (router, state) = app_state(&["--max-connection", "1"]);
+		let limit = state.cfg.max_in_flight();
+		assert_eq!(limit, 50);
+		let hang = || Body::from(r#"{"query":"{ hang }"}"#);
+		// Half of them through `POST /health`, which is GraphQL like any other path.
+		let held: Vec<_> = (0..limit)
+			.map(|i| {
+				let router = router.clone();
+				let uri = if i % 2 == 0 { "/" } else { "/health" };
+				tokio::spawn(async move { post_to(&router, uri, hang()).await })
+			})
+			.collect();
+		while state.in_flight.load(Ordering::Relaxed) < limit {
+			tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+		}
+
+		for uri in ["/", "/health", "/anything"] {
+			let (status, body) = post_to(&router, uri, Body::from(r#"{"query":"{ ok }"}"#)).await;
+			assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
+			assert!(body.contains("The server has 50 requests in flight"), "{body}");
+			assert!(body.contains("SERVICE_UNAVAILABLE"), "{body}");
+		}
+		// The refused ones left the count where it was.
+		assert_eq!(state.in_flight.load(Ordering::Relaxed), limit);
+		// A health check is not GraphQL, and is not refused: it reports on the database, which
+		// this pool cannot reach.
+		let request = axum::http::Request::builder().uri("/health").body(Body::empty()).unwrap();
+		let response = router.clone().oneshot(request).await.unwrap();
+		let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		assert!(String::from_utf8_lossy(&body).contains(r#""status":"unhealthy""#));
+
+		// The clients hang up: hyper drops the handlers.
+		for request in held {
+			request.abort();
+		}
+		for _ in 0..200 {
+			if state.in_flight.load(Ordering::Relaxed) == 0 {
+				break;
+			}
+			tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+		}
+		assert_eq!(state.in_flight.load(Ordering::Relaxed), 0);
+		let (status, _) = post_to(&router, "/", Body::from(r#"{"query":"{ ok }"}"#)).await;
+		assert_eq!(status, StatusCode::OK);
+	}
+
+	/// A body that stops arriving is answered, not waited for for ever.
+	#[tokio::test(start_paused = true)]
+	async fn a_body_that_stops_arriving_is_a_408() {
+		use futures::StreamExt;
+		let stalled = futures::stream::once(async {
+			Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(b"{\"query\":"))
+		})
+		.chain(futures::stream::pending());
+		let router = app(&[]);
+		let answer = post_to(&router, "/", Body::from_stream(stalled));
+		let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(120), answer)
+			.await
+			.expect("a body that stops arriving was waited for");
+		assert_eq!(status, StatusCode::REQUEST_TIMEOUT, "{body}");
+		assert!(body.contains("did not arrive within 30 s"), "{body}");
+		assert!(body.contains("REQUEST_TIMEOUT"), "{body}");
+	}
+
 	/// A handler that panics is a 500 with a body, not a connection that closes, and the router
 	/// serves the next request.
 	#[tokio::test]
@@ -784,6 +937,9 @@ mod tests {
 	/// response headers instead of recording them.
 	fn label_router() -> Router {
 		async fn expose_labels(req: axum::extract::Request, next: middleware::Next) -> Response {
+			if is_operational(&req, true) {
+				return next.run(req).await;
+			}
 			let method = metrics_method_label(req.method());
 			let path = metrics_path_label(&req);
 			let mut res = next.run(req).await;
@@ -792,13 +948,13 @@ mod tests {
 			res
 		}
 
-		let app = Router::new()
+		Router::new()
 			.route("/", any(|| async { "ok" }))
 			.route("/ws", any(|| async { "ok" }))
+			.route("/health", any(|| async { "ok" }))
 			.fallback(|| async { "ok" })
-			.layer(middleware::from_fn(expose_labels));
-		let infra = Router::new().route("/health", any(|| async { "ok" }));
-		Router::new().merge(infra).merge(app).layer(CompressionLayer::new())
+			.layer(middleware::from_fn(expose_labels))
+			.layer(CompressionLayer::new())
 	}
 
 	async fn labels(method: &str, uri: &str) -> (StatusCode, Option<String>, Option<String>) {
@@ -884,10 +1040,14 @@ mod tests {
 		assert_eq!(path.as_deref(), Some(UNMATCHED_PATH_LABEL));
 	}
 
+	/// A `GET` of `/health` is the operational endpoint. Any other method is GraphQL, as on any
+	/// other path, and is counted and labelled like it.
 	#[tokio::test]
-	async fn infra_routes_are_not_instrumented() {
+	async fn only_a_get_of_the_infra_routes_is_left_out_of_the_metrics() {
 		let (status, method, path) = labels("GET", "/health").await;
 		assert_eq!(status, StatusCode::OK);
 		assert_eq!((method, path), (None, None));
+		let (_, method, path) = labels("POST", "/health").await;
+		assert_eq!((method.as_deref(), path.as_deref()), (Some("POST"), Some("/health")));
 	}
 }

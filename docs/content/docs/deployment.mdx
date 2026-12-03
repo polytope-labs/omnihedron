@@ -255,7 +255,7 @@ By default, omnihedron listens for PostgreSQL `LISTEN/NOTIFY` events on the SubQ
 
 ### Graceful shutdown
 
-On `SIGINT` or `SIGTERM`, `/health` answers `503` at once, so a load balancer removes the instance. The service then waits for running requests to finish, for at most `OMNIHEDRON_SHUTDOWN_TIMEOUT` seconds (default 30), and exits.
+On `SIGINT` or `SIGTERM`, `/health` answers `503` at once, so a load balancer removes the instance. The service then waits for running requests to finish, for at most `OMNIHEDRON_SHUTDOWN_TIMEOUT` seconds (default 30). It then stops accepting connections, gives the ones still writing a response 5 more seconds, and exits with whatever is left closed. A client that sends a header slowly, or never reads its response, cannot keep the process alive past that.
 
 ### Security
 
