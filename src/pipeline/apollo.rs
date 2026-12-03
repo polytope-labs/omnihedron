@@ -1333,6 +1333,48 @@ mod tests {
 		assert_eq!(run_with(&flags, Method::POST, post(two)).await.status, 500);
 	}
 
+	/// A nested connection runs one statement for each parent, and the timeout of a statement does
+	/// not bound their sum: the deadline of the request does. Past it the statements stop, the
+	/// statement that is running ends on the server, and the connection goes back to the pool idle.
+	#[tokio::test]
+	async fn the_statements_of_a_request_stop_at_its_deadline() {
+		use std::time::{Duration, Instant};
+		let Some(pool) = crate::db::pool::database_pool(1).await else { return };
+		let pool = Arc::new(pool);
+		let flags = ["--unsafe", "--query-limit", "1000", "--query-timeout", "50"];
+		let Some((schema, cfg)) =
+			crate::schema::testing::database_schema(&pool, "omniplex", &flags).await
+		else {
+			return;
+		};
+		let apq = ApqCache::default();
+		// 25 aliases of a nested connection on each of the 320 orders: some 8,000 statements, which
+		// take seconds, under a deadline of 150 ms.
+		let aliases: String = (0..25).map(|i| format!("a{i}: fills {{ totalCount }} ")).collect();
+		let query = format!("{{ iOrderV3s(first: 1000) {{ nodes {{ id {aliases} }} }} }}");
+		let ctx = Ctx { schema, cfg: &cfg, pool: Some(&pool), apq: &apq };
+		let started = Instant::now();
+		let reply = run_http_query(&ctx, &Method::POST, json!({ "query": query })).await;
+		assert_eq!(reply.status, 500, "{}", &reply.body[..reply.body.len().min(300)]);
+		assert!(reply.body.contains("did not finish within 150 ms"), "{}", reply.body);
+		assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+		// The connection is idle again, and serves the next request.
+		for _ in 0..100 {
+			if pool.status().available == 1 {
+				break;
+			}
+			tokio::time::sleep(Duration::from_millis(50)).await;
+		}
+		assert_eq!(pool.status().available, 1);
+		let reply = run_http_query(
+			&ctx,
+			&Method::POST,
+			json!({ "query": "{ iOrderV3s(first: 1) { totalCount } }" }),
+		)
+		.await;
+		assert_eq!(reply.status, 200, "{}", reply.body);
+	}
+
 	/// The items of a batch share the deadline of the request: those that are not done are
 	/// errors, and the others answer.
 	#[tokio::test(start_paused = true)]
