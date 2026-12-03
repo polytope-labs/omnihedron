@@ -24,7 +24,10 @@ use std::{collections::HashSet, sync::LazyLock};
 use regex::Regex;
 use tracing::warn;
 
-use crate::schema::inflector::{column_field_name, table_to_single_field, table_to_unique_field};
+use crate::schema::inflector::{
+	column_field_name, column_has_valid_names, is_graphql_name, table_to_single_field,
+	table_to_unique_field,
+};
 
 /// A fully introspected table (or view) in the target schema.
 ///
@@ -147,6 +150,8 @@ impl TableInfo {
 	///
 	/// - `_id` and `_block_range` are internal (the reference service tags them `@omit`);
 	/// - a column tagged `@omit` (`read`) is hidden;
+	/// - a column whose names are not GraphQL names (`24h_volume`) is hidden, with a warning: no
+	///   client could introspect the schema otherwise;
 	/// - of two columns whose field names are the same (`a_b` and `aB`) the first is exposed:
 	///   `async-graphql` panics when a field name is added twice, and a client could not tell the
 	///   two apart.
@@ -159,6 +164,14 @@ impl TableInfo {
 		let (mut exposed, mut hidden) = (Vec::new(), Vec::new());
 		for column in columns {
 			if column.omit.read || is_internal_column(&column.name) {
+				hidden.push(column);
+			} else if !column_has_valid_names(&column.name) {
+				warn!(
+					table = %name,
+					column = %column.name,
+					field = %column_field_name(&column.name),
+					"The column's GraphQL name is not valid — the column is not exposed"
+				);
 				hidden.push(column);
 			} else if fields.insert(column_field_name(&column.name)) {
 				exposed.push(column);
@@ -331,15 +344,24 @@ pub struct SmartTags {
 }
 
 impl SmartTags {
-	/// The tags of the foreign key `entity` names, for a warning.
+	/// The tags of the foreign key `entity` names, for a warning. A name is the tag's value without
+	/// the space around it (`@foreignFieldName pets |…` would name a field `"pets "`, which no
+	/// query can select). One that is still not a GraphQL name is ignored, with a warning: the
+	/// relation keeps the name it has without a tag.
 	fn from_tags(tags: &Tags, entity: std::fmt::Arguments<'_>) -> Self {
+		let name = |tag: &str| {
+			let value = tags.value(tag)?.trim();
+			if is_graphql_name(value) {
+				return Some(value.to_string());
+			}
+			warn!(entity = %entity, tag, value, "The name is not a GraphQL name — the tag is ignored");
+			None
+		};
 		SmartTags {
-			field_name: tags.value("fieldName").map(str::to_string),
-			foreign_field_name: tags.value("foreignFieldName").map(str::to_string),
-			foreign_single_field_name: tags
-				.value("foreignSingleFieldName")
-				.or_else(|| tags.value("singleForeignFieldName"))
-				.map(str::to_string),
+			field_name: name("fieldName"),
+			foreign_field_name: name("foreignFieldName"),
+			foreign_single_field_name: name("foreignSingleFieldName")
+				.or_else(|| name("singleForeignFieldName")),
 			omit: Omit::of(tags, entity),
 		}
 	}

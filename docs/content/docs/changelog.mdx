@@ -241,6 +241,15 @@ Limits on one request
 - A table the database role cannot `SELECT` is not in the schema (it was published, and every query
   on it failed). A search function is served only when it is stable, takes one `text` argument,
   returns a table of its own schema and does not omit `execute`.
+- A key of `char(n)` or `bit(n)` is found by a lookup and by `nodeId`. The key was cast to
+  `character`, which is `character(1)`.
+- A domain over a domain is read as the type at the end of the chain (a `numeric` went through a
+  double).
+- A table, column, enum or tag whose name GraphQL cannot hold, a composite column, a table with no
+  column to show, and a `@primaryKey`, `@unique` or `@foreignKey` comment that names what is not
+  there no longer stop the service or break a table: each is left out, with a warning that names
+  it. Database text that is not UTF-8 is an error, not a panic. The order of tables, enums,
+  relations and search functions is fixed (by name), not the order of the catalog.
 - A table or view without a primary key is paged by row number, as PostGraphile does. It was paged
   by its `id` column, as if that were unique, which skipped rows that shared the value at a page
   boundary.

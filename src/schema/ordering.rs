@@ -35,8 +35,8 @@ use tracing::warn;
 use crate::{
 	introspection::model::{ColumnInfo, ForeignKey, TableInfo},
 	schema::inflector::{
-		backward_relation_connection_name, column_enum_name, constant_case,
-		related_count_order_prefix, related_order_prefix, to_screaming_snake,
+		backward_relation_connection_name, column_enum_name, constant_case, is_enum_value_name,
+		is_graphql_name, related_count_order_prefix, related_order_prefix, to_screaming_snake,
 	},
 	sql::{
 		aggregates::Specs,
@@ -168,7 +168,9 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 
 /// The `distinct` enum of `table`: `COLUMN` for every exposed column whose name does not start
 /// with `_` (`PgDistinctPlugin.ts`), upper-cased like the plugin does it. The plugin does not
-/// look at `@omit`, so it lists the columns the schema hides; those are left out here.
+/// look at `@omit`, so it lists the columns the schema hides; those are left out here. So is a
+/// column whose upper-cased name is not a GraphQL name (`my col`): the plugin uses the name as it
+/// is in the database, which the other values of the column do not.
 pub fn distinct_values(table: &TableInfo) -> Vec<String> {
 	let mut seen = HashSet::new();
 	table
@@ -176,17 +178,19 @@ pub fn distinct_values(table: &TableInfo) -> Vec<String> {
 		.iter()
 		.filter(|c| !c.name.starts_with('_'))
 		.map(|c| to_screaming_snake(&c.name))
-		.filter(|name| seen.insert(name.clone()))
+		.filter(|name| is_enum_value_name(name) && seen.insert(name.clone()))
 		.collect()
 }
 
 /// The name of the `distinct` enum of `table`, which PostGraphile makes from the table's name in
 /// the database. A table that omits `order` has none (`PgDistinctPlugin.ts`), and neither has one
-/// with no column to list: an enum without values is not valid GraphQL. Nothing then takes a
-/// `distinct` argument.
+/// with no column to list (an enum without values is not valid GraphQL) or whose name in the
+/// database makes an invalid one (`my-table_distinct_enum`: the reference does not start).
+/// Nothing then takes a `distinct` argument.
 pub fn distinct_enum(table: &TableInfo) -> Option<String> {
-	(!table.omit.order && !distinct_values(table).is_empty())
-		.then(|| format!("{}_distinct_enum", table.name))
+	let name = format!("{}_distinct_enum", table.name);
+	(!table.omit.order && is_graphql_name(&name) && !distinct_values(table).is_empty())
+		.then_some(name)
 }
 
 /// The column a `distinct` value stands for. The plugin lower-cases the value and

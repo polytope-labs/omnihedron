@@ -296,6 +296,11 @@ SubQuery never generates these. omnihedron logs a warning at startup when it mee
 | Feature | What happens |
 |---|---|
 | Composite foreign keys | The relation is skipped, with a warning |
+| Composite types (`CREATE TYPE … AS (…)`) | A column of such a type is not exposed. The reference makes an object type of it. |
+| Enum types whose name or labels are not GraphQL names (`in-progress`, `2xx`, `true`) | The enum is left out and its columns are read as text, with a warning. The reference does not start. |
+| Tables and columns whose names GraphQL cannot hold (`名前`) | Left out, with a warning. A table with no column to show is left out too. The reference does not start. |
+| `@primaryKey`, `@unique` and `@foreignKey` comments that name a column or table that is not there, or that do not read as `(column) references table (column)` | Ignored, with a warning that names the table and the declaration. 1.x used a `@primaryKey` that names a missing column, and every query of the table failed. |
+| `@fieldName`, `@foreignFieldName`, `@foreignSingleFieldName` with a value that is not a GraphQL name | Ignored, with a warning: the relation has the name it has without the tag. The value is read without the spaces around it. |
 | The `@name` smart tag on a table or column | Ignored. Names are made from the database name. |
 | PostgreSQL domain types | Exposed as the type the domain is based on |
 

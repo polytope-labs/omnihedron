@@ -526,6 +526,53 @@ pub fn coerce_to_graphql_name(name: &str) -> String {
 	name
 }
 
+/// Whether `name` is a GraphQL name of a type, a field or an argument: `[_A-Za-z][_0-9A-Za-z]*`,
+/// and not one of the `__` names that introspection reserves.
+///
+/// The inflectors turn a database name into a name, as the reference's do, and the reference only
+/// makes sure that one does not start with a digit or `__` (`coerceToGraphQLName`): a name with
+/// anything else in it (`名前` stays as it is, `my col` is `myCol` but its `distinct` value is
+/// `MY COL`) is not valid, and graphql-js refuses to build a schema that has one.
+pub fn is_graphql_name(name: &str) -> bool {
+	is_name(name) && !name.starts_with("__")
+}
+
+/// Whether `name` is the name of a value of an enum. The `__` prefix is not reserved here:
+/// the reference makes `__1_ASC` of the column `1`, and so does this service.
+/// `true`, `false` and `null` are not enum values.
+pub fn is_enum_value_name(name: &str) -> bool {
+	is_name(name) && !matches!(name, "true" | "false" | "null")
+}
+
+/// The grammar of a GraphQL `Name`.
+fn is_name(name: &str) -> bool {
+	let mut chars = name.chars();
+	chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') &&
+		chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether the names a column gives the schema are valid: its field (on the entity, the filter and
+/// the aggregates), and the base of its `orderBy` and `groupBy` values.
+pub fn column_has_valid_names(column: &str) -> bool {
+	is_graphql_name(&column_field_name(column)) &&
+		is_enum_value_name(&format!("{}_ASC", column_enum_name(column)))
+}
+
+/// Whether the names a table gives the schema are valid: its types, its root fields, and the base
+/// of the types that are named after the table in the database (`groupBy`, `having`).
+pub fn table_has_valid_names(table: &str) -> bool {
+	[
+		table_to_type_name(table),
+		format!("{}Connection", table_to_plural_type_name(table)),
+		table_to_connection_field(table),
+		table_to_single_field(table),
+		table_to_node_id_field(table),
+		format!("{}GroupBy", to_pascal_case(table)),
+	]
+	.iter()
+	.all(|name| is_graphql_name(name))
+}
+
 // ── pluralize ────────────────────────────────────────────────────────────────
 //
 // The tables below are copied from `pluralize` 7.0.0, the version the reference service ships.

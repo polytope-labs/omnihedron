@@ -275,3 +275,44 @@ pub async fn resolve_node(
 	let Some(table) = nodes.find(&alias) else { return Ok(None) };
 	Ok(fetch_node(ctx, cfg, table, &identifiers).await.map(|row| (row, table.clone())))
 }
+
+#[cfg(test)]
+mod tests {
+	use crate::schema::testing::Scratch;
+
+	/// A lookup by the key of a `char(n)` column, and by the `nodeId` that is made of it. The key
+	/// was cast to `character`, which is `character(1)`: only a one-character key could be found.
+	#[tokio::test]
+	async fn a_key_of_a_fixed_length_type_is_found() {
+		let ddl = "CREATE TABLE {s}.codes (id char(5) PRIMARY KEY, n int); \
+			INSERT INTO {s}.codes VALUES ('ab', 1), ('abcde', 2), ('x', 3); \
+			CREATE TABLE {s}.flags (id bit(8) PRIMARY KEY, n int); \
+			INSERT INTO {s}.flags VALUES (B'10100000', 7);";
+		let Some(scratch) = Scratch::create("fixedkey", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+		let node_id =
+			scratch.query(&schema, r#"{ codes(first: 5) { nodes { id nodeId } } }"#).await;
+		let ids = node_id["data"]["codes"]["nodes"].as_array().expect("rows").clone();
+		let ab = ids
+			.iter()
+			.find(|n| n["id"].as_str().is_some_and(|id| id.trim() == "ab"))
+			.unwrap();
+		let by_key = scratch.query(&schema, r#"{ ab: code(id: "ab") { n } abcde: code(id: "abcde") { n } x: code(id: "x") { n } flag: flag(id: "10100000") { n } }"#).await;
+		let by_node_id = scratch
+			.query(&schema, &format!(r#"{{ codeByNodeId(nodeId: {}) {{ n }} }}"#, ab["nodeId"]))
+			.await;
+		scratch.remove().await;
+		let data = &by_key["data"];
+		assert_eq!(
+			(&data["ab"]["n"], &data["abcde"]["n"], &data["x"]["n"], &data["flag"]["n"]),
+			(
+				&serde_json::json!(1),
+				&serde_json::json!(2),
+				&serde_json::json!(3),
+				&serde_json::json!(7)
+			),
+			"{by_key}"
+		);
+		assert_eq!(by_node_id["data"]["codeByNodeId"]["n"], 1, "{by_node_id}");
+	}
+}
