@@ -9,6 +9,148 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-03
+
+omnihedron now answers exactly like the TypeScript `@subql/query` service. Wherever the two
+disagreed, the TypeScript behaviour won. A client written against the TypeScript service needs
+no change. A client written against omnihedron 1.x may: every item marked **Breaking** can
+change what such a client sees. See
+[Upgrading from omnihedron 1.x](/docs/migration#6-upgrading-from-omnihedron-1x).
+
+### Changed
+
+Pagination and ordering
+
+- **Breaking:** cursors have PostGraphile's format: base64 of a JSON array such as
+  `["primary_key_asc",["<key>"]]`. They are interchangeable with the TypeScript service's.
+  Cursors issued by 1.x are rejected.
+- **Breaking:** without `orderBy`, rows come in primary key order (`_id` on a historical table).
+- **Breaking:** `orderBy` values for related tables have PostGraphile's names: `BOOKS_COUNT_ASC`,
+  `BOOKS_SUM_<COLUMN>_ASC`, `…__COUNT_ASC`, `…__<COLUMN>_ASC`. The 1.x-only spellings are gone.
+- **Breaking:** the `distinct` enum has no `_`-prefixed columns. The argument is `[enum]` with
+  default `null`.
+- **Breaking:** a negative `first`, `last` or `offset` is an error. `first: 0` and `last: 0` mean
+  "not given". An empty `after` or `before` means no cursor.
+- **Breaking:** in unsafe mode, nested and search connections have no default page size.
+- **Breaking:** `totalCount` and the aggregates cover the whole filtered set. Cursors, pagination
+  and `distinct` do not change them.
+
+Schema shape
+
+- **Breaking:** root connection fields are nullable. A failing root field is `null`, its error has
+  the field's `path`, and sibling root fields still answer.
+- **Breaking:** `nodes` is `[Entity]!`. `Edge.cursor` and `Edge.node` are nullable.
+- **Breaking:** table, column, relation and enum names follow PostGraphile's inflection exactly
+  (`pluralize`, lodash `camelCase`, the simplify inflector).
+- **Breaking:** a foreign key on a unique column gives a single-record field with PostGraphile's
+  name (`testOrderReceiptByOrderId`), and the connection field beside it is deprecated.
+  SubQuery's `@singleForeignFieldName` tag is ignored, as the TypeScript service ignores it.
+  `@foreignFieldName` and `@foreignSingleFieldName` are honoured.
+- **Breaking:** many-to-many fields, their connection types and their edge types have
+  PostGraphile's names.
+- **Breaking:** single-row lookups take the real key columns with the columns' types
+  (`testAuthor(id: String!)`, `_global(chainId: String!)`), not `ID!`.
+- **Breaking:** a `nodeId` is built from the table name and the primary key. A malformed or
+  unknown `nodeId` gives `null`, not an error.
+- **Breaking:** the full-text search field is named like the function in camelCase
+  (`searchTestBooks`), takes every connection argument, and parses `search` like `pg-tsquery`.
+- **Breaking:** the historical argument (`blockHeight`, or `timestamp` on a timestamp-history
+  project) has the default `"9223372036854775807"`. An unreadable value is an error.
+- **Breaking:** the subscription payload type is `{Entity}Payload`.
+
+Values
+
+- **Breaking:** PostgreSQL renders every row value, as PostGraphile asks it to. `timestamp` keeps
+  fractional seconds, `timestamptz` is in the session time zone, `numeric` keeps every digit,
+  `bytea` prints as `\x…`, arrays keep NULL elements, whole-number floats print without `.0`.
+- **Breaking:** `_metadata` and `_metadatas` are ports of SubQuery's `GetMetadataPlugin`.
+  `_metadatas` has `totalCount` and `nodes` only.
+
+Filters and aggregates
+
+- **Breaking:** the `filter` argument is a port of `postgraphile-plugin-connection-filter` as
+  SubQuery configures it: the same operators per type and the same relation filters
+  (`some` / `every` / `none`, `…Exists`, `…Exist`).
+- **Breaking:** `includes`, `startsWith` and `endsWith` match `%` and `_` literally. `null` and
+  `{}` inside a filter are errors.
+- **Breaking:** aggregates are a port of `@graphile/pg-aggregates`: `sum` is `BigInt!`,
+  `BigFloat!` or `Float!`, group keys are PostgreSQL's text, `groupBy` enums are named
+  `{Entities}GroupBy`.
+
+Errors
+
+- **Breaking:** an error under a root field fails that root field: it is `null` and the error
+  carries the root field's `path`.
+- **Breaking:** database error messages are PostgreSQL's own text. The `db error: ` prefix is gone.
+- **Breaking:** a request that fails parsing or validation answers HTTP 400 with
+  `extensions.code` and no `data`.
+
+Command line, environment and HTTP
+
+- `--unsafe` is the flag's name. `--unsafe-mode` stays as an alias.
+- **Breaking:** an unknown flag is ignored instead of being an error, as yargs ignores it.
+- **Breaking:** the `PORT` variable is honoured and wins over `--port`. Without a port, the first
+  free port from 3000 to 3010 is used.
+- **Breaking:** the plain `NAME` variable replaces `--name`.
+- **Breaking:** `NODE_ENV=production` turns introspection off.
+- **Breaking:** the default database name is the user name.
+- **Breaking:** the query limits (depth, complexity, aliases, batch size, page size) are ports of
+  the TypeScript plugins. They apply in unsafe mode too.
+- **Breaking:** the request body limit is 100 kB.
+- **Breaking:** `Cache-Control: max-age=5, public` is sent only for a single successful query.
+- Responses have `Content-Type: application/json`. Keys in `data` follow the order of the query.
+
+### Added
+
+- The TypeScript service's whole command line, in every spelling yargs accepts
+  (`--no-flag`, `--flag=false`, `--queryLimit`), and its `SUBQL_QUERY_*` variables.
+- The plain `PLAYGROUND` variable.
+- GraphQL on every path, by `POST` and by `GET ?query=`.
+- Automatic persisted queries, form-encoded bodies, compressed request bodies, and the
+  `/.well-known/apollo/server-health` endpoint.
+- Subscriptions on `/` as well as `/ws`.
+- `orderBy` values `PRIMARY_KEY_ASC` and `PRIMARY_KEY_DESC`.
+- A lookup field for every unique constraint, such as `testAuthorProfileByAuthorId`.
+- `having` on `groupedAggregates`.
+- Filters on relation aggregates, ranges, intervals, JSON keys and arrays.
+- `aggregates` and `groupedAggregates` on nested, many-to-many and search connections.
+- The historical argument on nested, many-to-many and search connections and on single-row lookups.
+- `Query` is a `Node`: `nodeId` is `"query"` and `node(nodeId: "query")` returns it.
+- `tests/parity_*.rs`: tests that send the same request to both services and require the same
+  answer. `tests/parity_schema.rs` compares the whole introspected schema.
+- A second test schema (`edge`) with edge-case rows, and one fixture loader
+  (`tests/fixtures/load.sh`) for CI and local runs.
+
+### Fixed
+
+- A document with a fragment cycle, or with very deeply nested values, no longer crashes the
+  process. Such a document is an error.
+- Hot schema reload and subscriptions listen on the channel names SubQuery's indexer uses
+  (a 64-bit BLAKE2b hash).
+- Cursor paging returns the right rows under every ordering, forwards and backwards, on root
+  and nested connections.
+- `pageInfo.hasNextPage` and `hasPreviousPage` match PostGraphile's for every combination of
+  `first`, `last`, `offset`, `after` and `before`.
+- `distinct` keeps the direction of an `orderBy` on the same column, and works on nested
+  connections.
+- Relation filters and orderings by a child aggregate read the related rows at the requested
+  height.
+- `sum` over no rows is `"0"`. `min` and `max` work for `Float` and `smallint` columns.
+- Tables without an `id` column, and columns with capital letters in their name, can be listed,
+  filtered and ordered.
+- A role that can only `SELECT` sees the same schema: constraints are read from `pg_catalog`.
+- `--dictionary-optimisation` takes effect.
+- `--log-path` and `--log-rotate` take effect. The log goes to the file instead of stdout.
+- `--query-explain` logs every GraphQL query and every SQL statement.
+- A numeric command-line value is read as JavaScript reads it (`1e3`, `0x10`).
+
+### Removed
+
+- **Breaking:** the 1.x cursor format.
+- **Breaking:** the 1.x-only `orderBy` spellings for related tables.
+- **Breaking:** the `edges` field of `_metadatas`, and the `_MetadatasEdge` type.
+- **Breaking:** field names taken from the `@singleForeignFieldName` tag.
+
 ## [1.0.0] - 2026-03-21
 
 ### Added
@@ -124,6 +266,7 @@ _No user-facing changes (tag co-located with v0.6.0)._
 - 62 integration tests across 8 test files
 - CI workflows for formatting, integration tests, and Docker publishing
 
+[2.0.0]: https://github.com/polytope-labs/omnihedron/compare/v1.0.16...v2.0.0
 [1.0.0]: https://github.com/polytope-labs/omnihedron/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/polytope-labs/omnihedron/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/polytope-labs/omnihedron/compare/v0.7.0...v0.8.0
