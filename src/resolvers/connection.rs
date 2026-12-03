@@ -142,10 +142,9 @@ pub async fn resolve_connection(
 	)
 	.map_err(|e| async_graphql::Error::new(e.to_string()))?;
 
-	let items: Vec<&OrderItem> = order_by_names(ctx)
-		.iter()
-		.filter_map(|name| src.orders.get(name.as_str()))
-		.collect();
+	let order_by = order_by_names(ctx)?;
+	let items: Vec<&OrderItem> =
+		order_by.iter().filter_map(|name| src.orders.get(name.as_str())).collect();
 	let distinct = distinct_columns(ctx, table);
 	// The rows of a search function are not ordered by their key: PostGraphile only adds the
 	// key to the order of a table's own connections.
@@ -393,9 +392,29 @@ pub fn height_arg(ctx: &ResolverContext<'_>) -> Option<Height> {
 	})
 }
 
+/// Most values `orderBy` takes. An entry that sorts by related rows or by an aggregate is a
+/// correlated sub-query for every row, run again by the cursor condition and by each page-info
+/// statement, so a long list is a request for as many sub-queries as it has entries. A client
+/// application sends at most three.
+const MAX_ORDER_BY: usize = 32;
+
 /// The values of `orderBy`, whether it was written as a list or as one value.
-fn order_by_names(ctx: &ResolverContext<'_>) -> Vec<String> {
-	enum_names(ctx.args.get("orderBy").map(|v| v.as_value()))
+fn order_by_names(ctx: &ResolverContext<'_>) -> async_graphql::Result<Vec<String>> {
+	bounded_order_by(enum_names(ctx.args.get("orderBy").map(|v| v.as_value())))
+}
+
+/// `names` without the entries that repeat an earlier one, which sort by what the rows are
+/// already sorted by and change nothing but the cost, or an error when there are too many.
+fn bounded_order_by(mut names: Vec<String>) -> async_graphql::Result<Vec<String>> {
+	if names.len() > MAX_ORDER_BY {
+		return Err(async_graphql::Error::new(format!(
+			"orderBy takes at most {MAX_ORDER_BY} values, and this one has {}.",
+			names.len()
+		)));
+	}
+	let mut seen = HashSet::new();
+	names.retain(|name| seen.insert(name.clone()));
+	Ok(names)
 }
 
 /// The columns of `distinct`. A value that names no column is ignored, as the plugin
@@ -573,6 +592,29 @@ mod tests {
 
 	fn requested(names: &[&str]) -> HashSet<String> {
 		names.iter().map(|s| s.to_string()).collect()
+	}
+
+	#[test]
+	fn order_by_is_bounded_and_drops_repeats() {
+		let names = |n: usize, f: &dyn Fn(usize) -> String| (0..n).map(f).collect::<Vec<_>>();
+		let distinct = |i: usize| format!("COLUMN_{i}_ASC");
+		assert_eq!(bounded_order_by(names(MAX_ORDER_BY, &distinct)).unwrap().len(), MAX_ORDER_BY);
+		assert_eq!(
+			bounded_order_by(names(MAX_ORDER_BY + 1, &distinct)).unwrap_err().message,
+			format!(
+				"orderBy takes at most {MAX_ORDER_BY} values, and this one has {}.",
+				MAX_ORDER_BY + 1
+			)
+		);
+		// A repeat of an earlier entry is dropped, and the rest keep their order.
+		let repeated = ["ID_ASC", "NAME_DESC", "ID_ASC", "ID_DESC", "NAME_DESC"].map(String::from);
+		assert_eq!(
+			bounded_order_by(repeated.to_vec()).unwrap(),
+			["ID_ASC", "NAME_DESC", "ID_DESC"].map(String::from)
+		);
+		// The limit is on what was sent: it is what costs a request its time.
+		assert!(bounded_order_by(vec!["ID_ASC".to_string(); MAX_ORDER_BY + 1]).is_err());
+		assert!(bounded_order_by(vec!["ID_ASC".to_string(); MAX_ORDER_BY]).is_ok());
 	}
 
 	#[test]

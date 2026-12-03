@@ -184,6 +184,20 @@ pub async fn resolve_aggregates(
 	Ok(Value::Object(plan.decode(row)?))
 }
 
+/// Most values `groupBy` takes. Every entry is a `keys` slot in every group, repeats included:
+/// PostGraphile gives a column named twice a key for each, and the reply grows with the list
+/// times the number of groups. A client application sends one.
+const MAX_GROUP_BY: usize = 32;
+
+fn check_group_by_len(len: usize) -> async_graphql::Result<()> {
+	if len > MAX_GROUP_BY {
+		return Err(async_graphql::Error::new(format!(
+			"groupBy takes at most {MAX_GROUP_BY} values, and this one has {len}."
+		)));
+	}
+	Ok(())
+}
+
 /// The `groupBy` argument as the values it names. A single value is a list of one.
 fn group_by_values<'a>(
 	ctx: &ResolverContext<'_>,
@@ -194,6 +208,7 @@ fn group_by_values<'a>(
 		Some(single @ (GqlValue::Enum(_) | GqlValue::String(_))) => vec![single],
 		_ => vec![],
 	};
+	check_group_by_len(names.len())?;
 	names
 		.iter()
 		.map(|name| {
@@ -267,4 +282,21 @@ pub async fn resolve_grouped_aggregates(
 			Ok(Value::Object(group))
 		})
 		.collect()
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn group_by_is_bounded() {
+		assert!(check_group_by_len(MAX_GROUP_BY).is_ok());
+		assert_eq!(
+			check_group_by_len(MAX_GROUP_BY + 1).unwrap_err().message,
+			format!(
+				"groupBy takes at most {MAX_GROUP_BY} values, and this one has {}.",
+				MAX_GROUP_BY + 1
+			)
+		);
+	}
 }

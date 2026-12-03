@@ -57,6 +57,11 @@ These bound the cost of one request. They apply in `--unsafe` mode too. Each is 
 | Depth of selections, spreads included | 64 | ``The recursion depth of the query cannot be greater than `64` `` |
 | Selections in a document once fragments are inlined (a spread and an inline fragment count too) | 20,000 | `Query expands to more than 20000 selections once fragments are inlined.` |
 | Values in the arguments of a document once fragments are inlined and variables substituted. A variable counts as every value in it, at each place that refers to it. | 100,000 | `The arguments of the query expand to more than 100000 values once fragments are inlined and variables are substituted.` |
+| Conditions in one `filter` (every key of every object in it) | 5,000 | `The filter has more than 5000 conditions.` |
+| Values one `filter` binds (each item of an `in` list counts) | 10,000 | `The filter binds more than 10000 values.` |
+| Places one `filter` refers to related rows (`some`, `none`, `every`, `…Exists`, `aggregates`) | 100 | `The filter refers to related rows in more than 100 places.` |
+| Values in `orderBy`. A value that repeats an earlier one is dropped. | 32 | `orderBy takes at most 32 values, and this one has 33.` |
+| Values in `groupBy`. Each is a key of its own, repeats included. | 32 | `groupBy takes at most 32 values, and this one has 33.` |
 | Errors reported for the variables of one operation | 50 | `Too many errors processing variables, error limit reached. Execution aborted.` is the 51st. |
 | Characters of a value that a variable error quotes | 200 | The value ends in `…`. |
 

@@ -122,6 +122,20 @@ impl FilterContext {
 /// every `_block_range`, i.e. the latest version.
 const LATEST: &str = "9223372036854775807";
 
+/// Most conditions one filter may have: every key of every object in it, `and`, `or`, `not`, a
+/// column, an operator or a relation, each counted once. A client application's filters have
+/// fewer than twenty; a list of 2,000 values to match in `or` is 4,000.
+pub const MAX_CONDITIONS: usize = 5_000;
+
+/// Most values one filter may bind, which an `in` list of 10,000 items does. PostgreSQL takes at
+/// most 65,535 parameters in a statement and the rest of the statement needs a few of them; a
+/// statement that long also costs the database a megabyte of text to parse for each request.
+pub const MAX_VALUES: usize = 10_000;
+
+/// Most places one filter may refer to related rows: each is a correlated sub-query that runs
+/// for every row the filter looks at, and 33 bytes of request make one.
+pub const MAX_RELATIONS: usize = 100;
+
 const NULL_INPUT: &str = "Null literals are forbidden in filter argument input.";
 const EMPTY_INPUT: &str = "Empty objects are forbidden in filter argument input.";
 
@@ -170,6 +184,8 @@ pub fn build_filter_sql_at(
 		params: vec![],
 		height_param: None,
 		sub_alias_counter: 0,
+		conditions: 0,
+		values: 0,
 	};
 	let condition = builder.filter(filter, table, table_alias)?;
 	Ok((condition.into_iter().collect(), builder.params))
@@ -184,6 +200,9 @@ struct FilterBuilder<'a> {
 	height_param: Option<usize>,
 	/// Shared by the whole filter so every sub-query alias in it is unique.
 	sub_alias_counter: usize,
+	/// What the filter has asked for so far, against [`MAX_CONDITIONS`] and [`MAX_VALUES`].
+	conditions: usize,
+	values: usize,
 }
 
 fn quote(name: &str) -> String {
@@ -216,9 +235,22 @@ fn flag(value: &Value) -> anyhow::Result<bool> {
 }
 
 impl FilterBuilder<'_> {
-	fn next_sub_alias(&mut self) -> String {
+	/// The alias of the next sub-query, one for each place the filter refers to related rows.
+	fn next_sub_alias(&mut self) -> anyhow::Result<String> {
 		self.sub_alias_counter += 1;
-		format!("sub{}", self.sub_alias_counter)
+		if self.sub_alias_counter > MAX_RELATIONS {
+			bail!("The filter refers to related rows in more than {MAX_RELATIONS} places.");
+		}
+		Ok(format!("sub{}", self.sub_alias_counter))
+	}
+
+	/// Count `n` values the filter binds.
+	fn spend_values(&mut self, n: usize) -> anyhow::Result<()> {
+		self.values = self.values.saturating_add(n);
+		if self.values > MAX_VALUES {
+			bail!("The filter binds more than {MAX_VALUES} values.");
+		}
+		Ok(())
 	}
 
 	/// Bind `value` as the next parameter and return its placeholder.
@@ -262,6 +294,10 @@ impl FilterBuilder<'_> {
 		}
 		let mut fragments = vec![];
 		for (key, value) in object {
+			self.conditions += 1;
+			if self.conditions > MAX_CONDITIONS {
+				bail!("The filter has more than {MAX_CONDITIONS} conditions.");
+			}
 			match value {
 				Value::Null => bail!(NULL_INPUT),
 				Value::Object(inner) if inner.is_empty() => bail!(EMPTY_INPUT),
@@ -321,7 +357,7 @@ impl FilterBuilder<'_> {
 			},
 			FilterField::Forward(rel) => self.forward(rel, alias, value),
 			FilterField::ForwardExists(rel) => {
-				let sub = self.next_sub_alias();
+				let sub = self.next_sub_alias()?;
 				// PostGraphile asks whether the referenced row exists, not whether the key is
 				// set, and at any version of it: a dangling key is "does not exist".
 				self.exists(
@@ -338,7 +374,7 @@ impl FilterBuilder<'_> {
 			},
 			FilterField::BackwardSingle(rel) => self.quantified(rel, alias, "some", value),
 			FilterField::BackwardExists(rel) => {
-				let sub = self.next_sub_alias();
+				let sub = self.next_sub_alias()?;
 				let range = self.range(&sub, rel.is_historical);
 				self.exists(
 					flag(value)?,
@@ -393,7 +429,7 @@ impl FilterBuilder<'_> {
 		alias: &str,
 		value: &Value,
 	) -> anyhow::Result<Option<String>> {
-		let sub = self.next_sub_alias();
+		let sub = self.next_sub_alias()?;
 		let Some(condition) = self.filter(value, &rel.foreign_table, &sub)? else {
 			return Ok(None);
 		};
@@ -419,7 +455,7 @@ impl FilterBuilder<'_> {
 		quantifier: &str,
 		value: &Value,
 	) -> anyhow::Result<Option<String>> {
-		let sub = self.next_sub_alias();
+		let sub = self.next_sub_alias()?;
 		let Some(condition) = self.filter(value, &rel.child_table, &sub)? else {
 			return Ok(None);
 		};
@@ -480,7 +516,7 @@ impl FilterBuilder<'_> {
 			bail!("'aggregates' filter must specify at least one aggregate: {others}'{last}').");
 		}
 
-		let sub = self.next_sub_alias();
+		let sub = self.next_sub_alias()?;
 		let narrowed = match object.get("filter") {
 			None | Some(Value::Null) => None,
 			Some(filter) => self.filter(filter, &rel.child_table, &sub)?,
@@ -586,6 +622,11 @@ impl FilterBuilder<'_> {
 		column: &ColumnFilter,
 		value: &Value,
 	) -> anyhow::Result<String> {
+		// A list bound whole costs what it holds.
+		self.spend_values(match operator.operand {
+			Operand::Array | Operand::Keys => as_list(value).len().max(1),
+			_ => 1,
+		})?;
 		let bound = match (operator.operand, operator.input) {
 			(_, Input::Contains | Input::StartsWith | Input::EndsWith) => {
 				let text = value.as_str().ok_or_else(|| {
@@ -839,6 +880,59 @@ mod tests {
 		assert!(conditions.is_empty() && params.is_empty());
 		let (conditions, _) = compile("orders", json!({ "not": { "and": [] } }));
 		assert!(conditions.is_empty());
+	}
+
+	/// One more than the bound is an error that names it; the bound itself is not.
+	#[test]
+	fn a_filter_is_bounded_in_conditions() {
+		// `or` is one condition and each `{ and: [] }` in it one more.
+		let or = |items: usize| json!({ "or": vec![json!({ "and": [] }); items] });
+		assert!(
+			build_filter_sql(&or(MAX_CONDITIONS - 1), "orders", "t", &mut 0, &context(true))
+				.is_ok()
+		);
+		assert_eq!(
+			compile_err("orders", or(MAX_CONDITIONS)),
+			format!("The filter has more than {MAX_CONDITIONS} conditions.")
+		);
+		// Every key counts, wherever it is.
+		let nested = json!({ "or": vec![json!({ "chain": { "equalTo": "a" } }); MAX_CONDITIONS] });
+		assert!(compile_err("orders", nested).contains("conditions"));
+	}
+
+	#[test]
+	fn a_filter_is_bounded_in_values() {
+		let list = |items: usize| json!({ "chain": { "in": vec!["a"; items] } });
+		let (_, params) = compile("orders", list(MAX_VALUES));
+		assert_eq!(params.len(), MAX_VALUES);
+		assert_eq!(
+			compile_err("orders", list(MAX_VALUES + 1)),
+			format!("The filter binds more than {MAX_VALUES} values.")
+		);
+		// Values are counted over the whole filter, not per list.
+		let two = json!({ "or": [list(MAX_VALUES / 2), list(MAX_VALUES / 2 + 1)] });
+		assert!(compile_err("orders", two).contains("values"));
+		// A list bound as one value is as large as what it holds.
+		let array = |items: usize| json!({ "tags": { "overlaps": vec!["a"; items] } });
+		assert!(
+			build_filter_sql(&array(MAX_VALUES), "orders", "t", &mut 0, &context(true)).is_ok()
+		);
+		assert!(compile_err("orders", array(MAX_VALUES + 1)).contains("values"));
+	}
+
+	#[test]
+	fn a_filter_is_bounded_in_relations() {
+		let relation = json!({ "fills": { "some": { "id": { "isNull": false } } } });
+		let or = |items: usize| json!({ "or": vec![relation.clone(); items] });
+		let (conditions, _) = compile("orders", or(MAX_RELATIONS));
+		assert_eq!(conditions.len(), 1);
+		assert_eq!(
+			compile_err("orders", or(MAX_RELATIONS + 1)),
+			format!("The filter refers to related rows in more than {MAX_RELATIONS} places.")
+		);
+		// Existence filters are sub-queries too.
+		let exists = json!({ "or": vec![json!({ "fillsExist": true }); MAX_RELATIONS + 1] });
+		assert!(compile_err("orders", exists).contains("related rows"));
 	}
 
 	#[test]
