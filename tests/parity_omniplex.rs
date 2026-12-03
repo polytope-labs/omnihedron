@@ -15,7 +15,7 @@
 
 //! The layout production runs on: a database written by Omniplex.
 //!
-//! `tests/fixtures/omniplex.sql` holds Omniplex's tables with a sample of real rows. Two things
+//! `tests/fixtures/omniplex.sql` holds Omniplex's tables with a sample of real rows. Three things
 //! are checked on it:
 //!
 //! 1. Every query the client applications send is answered without an error, and exactly as the
@@ -24,6 +24,8 @@
 //! 2. What this service reads and the TypeScript service does not: the names Omniplex gives its
 //!    metadata tables, `lastProcessedTimestamp` stored as text, and the `@singleForeignFieldName`
 //!    tag. Each test shows this service's answer and that the TypeScript service's differs.
+//! 3. A walk by the numbers the clients order by (a `numeric` column, a sum of a relation's
+//!    amounts, a count) reads every row once, in either direction.
 //!
 //! Omniplex also announces schema changes on the channel omnihedron 1.x listened on. The tests
 //! cannot write to the database, so only that channel's name is checked, in `db::hash`.
@@ -174,4 +176,85 @@ async fn single_foreign_field_name_names_the_one_to_one_field() {
 	assert_same("latestActivity", &ts.query(&query("relayerActivityByRelayerId")).await, &ours);
 	let relayers = ours["data"]["relayerV2s"]["nodes"].as_array().expect("relayers");
 	assert!(relayers.iter().any(|relayer| !relayer["activity"].is_null()), "no activity: {ours}");
+}
+
+/// The ids of `field(orderBy: <order>)` read page by page with `size` rows to a page, forwards or
+/// backwards, in the order of the connection.
+async fn walk(
+	client: &TestClient,
+	field: &str,
+	order: &str,
+	size: usize,
+	backwards: bool,
+) -> Vec<String> {
+	let mut pages: Vec<Vec<String>> = Vec::new();
+	let mut cursor: Option<String> = None;
+	for _ in 0..200 {
+		let window = match (&cursor, backwards) {
+			(None, false) => format!("first: {size}"),
+			(None, true) => format!("last: {size}"),
+			(Some(c), false) => format!("first: {size}, after: \"{c}\""),
+			(Some(c), true) => format!("last: {size}, before: \"{c}\""),
+		};
+		let query = format!(
+			"{{ {field}(orderBy: [{order}], {window}) {{ nodes {{ id }} pageInfo {{ hasNextPage hasPreviousPage startCursor endCursor }} }} }}"
+		);
+		let answer = client.query(&query).await;
+		let connection = &answer["data"][field];
+		assert!(connection.is_object(), "{query}: {answer}");
+		let nodes = connection["nodes"].as_array().expect("nodes");
+		pages.push(nodes.iter().map(|n| n["id"].as_str().unwrap().to_string()).collect());
+		let (more, next) = if backwards {
+			(&connection["pageInfo"]["hasPreviousPage"], &connection["pageInfo"]["startCursor"])
+		} else {
+			(&connection["pageInfo"]["hasNextPage"], &connection["pageInfo"]["endCursor"])
+		};
+		if more != true || nodes.is_empty() {
+			break;
+		}
+		cursor = next.as_str().map(str::to_string);
+	}
+	if backwards {
+		pages.reverse();
+	}
+	pages.concat()
+}
+
+/// A walk over a `numeric` column, over the sum of the amounts of a relation (which PostGraphile
+/// casts to text) and over a price that is text, in either direction, reads every row once and in
+/// the order of one request. The cursor of the first page is the TypeScript service's, byte for
+/// byte: a `numeric` that a double holds is written as the number PostGraphile writes, and only
+/// what a double would round is written as text.
+#[tokio::test]
+async fn a_walk_by_a_number_visits_every_row_once() {
+	let Some((ts, rust)) = clients() else { return };
+	for (field, order, size) in [
+		("iOrderV3s", "DEADLINE_ASC", 7),
+		("iOrderV3s", "BLOCK_NUMBER_DESC", 40),
+		("iOrderV3s", "FEES_ASC", 7),
+		("iOrderV3s", "INPUT_ASSETS_SUM_AMOUNT_ASC", 7),
+		("iOrderV3s", "INPUT_ASSETS_SUM_AMOUNT_DESC", 40),
+		("iOrderV3s", "CANCELLATIONS_COUNT_DESC", 40),
+		("tokenPrices", "PRICE_ASC", 2),
+	] {
+		let first = format!(
+			"{{ {field}(orderBy: [{order}], first: 3) {{ nodes {{ id }} pageInfo {{ hasNextPage endCursor }} }} }}"
+		);
+		assert_same(order, &ts.query(&first).await, &rust.query(&first).await);
+
+		let everything = rust
+			.query(&format!("{{ {field}(orderBy: [{order}]) {{ nodes {{ id }} }} }}"))
+			.await;
+		let expected: Vec<String> = everything["data"][field]["nodes"]
+			.as_array()
+			.expect("nodes")
+			.iter()
+			.map(|n| n["id"].as_str().unwrap().to_string())
+			.collect();
+		assert!(expected.len() > 4, "{order}");
+		for backwards in [false, true] {
+			let walked = walk(&rust, field, order, size, backwards).await;
+			assert_eq!(walked, expected, "{order}, pages of {size}, backwards: {backwards}");
+		}
+	}
 }
