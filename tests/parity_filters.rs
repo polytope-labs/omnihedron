@@ -24,8 +24,8 @@
 //! while this service answers both with the same `errors` and whatever `data` its schema allows.
 //!
 //! Relation and aggregate filters name their relation fields after the foreign-key tags in
-//! `tests/fixtures/test_db.sql` and `edge.sql`; the one-to-one names (`authoredTestAuthorProfile`)
-//! and the unique-index case (`NamingCreatorFilter`) come from `edge_naming.sql`.
+//! `tests/fixtures/test_db.sql` and `edge.sql`; the one-to-one relation (`badge`) and the
+//! unique-index case (`NamingCreatorFilter`) come from `edge_naming.sql`.
 
 #[allow(unused)]
 mod common;
@@ -671,13 +671,6 @@ async fn f9_relation_filter_fields() {
 		("booksExist false", "testAuthors", "{booksExist: false}"),
 		("collections exist", "testAuthors", "{testCollectionsByOwnerIdExist: true}"),
 		("collection booksExist", "testCollections", "{booksExist: false}"),
-		(
-			"one-to-one",
-			"testAuthors",
-			r#"{authoredTestAuthorProfile: {bio: {includes: "mystery"}}}"#,
-		),
-		("one-to-one Exists", "testAuthors", "{authoredTestAuthorProfileExists: true}"),
-		("one-to-one Exists false", "testAuthors", "{authoredTestAuthorProfileExists: false}"),
 		("collectionExists", "testCollectionBooks", "{collectionExists: false}"),
 		("forward", "testBooks", r#"{creator: {name: {equalTo: "Alice"}}}"#),
 		("some", "testAuthors", r#"{books: {some: {title: {includes: "One"}}}}"#),
@@ -707,6 +700,17 @@ async fn f9_relation_filter_fields() {
 	];
 	for (name, conn, filter) in filters {
 		app.same(name, &list(conn, filter)).await;
+	}
+	// A one-to-one relation, on `edge`: those of `app` are named by `@singleForeignFieldName`,
+	// which only this service reads (see `f9_f11_f18_filter_types_match`).
+	if let Some(edge) = edge() {
+		for (name, filter) in [
+			("one-to-one", r#"{badge: {id: {startsWith: "b"}}}"#),
+			("one-to-one Exists", "{badgeExists: true}"),
+			("one-to-one Exists false", "{badgeExists: false}"),
+		] {
+			edge.same(name, &list("namingCreators", filter)).await;
+		}
 	}
 	let resp = app.same("booksExist true", &list("testAuthors", "{booksExist: true}")).await;
 	assert_eq!(resp["data"]["testAuthors"]["totalCount"], 2);
@@ -782,9 +786,28 @@ async fn f9_f11_f18_filter_types_match() {
 			.collect()
 	}
 
+	// One-to-one relations that `@singleForeignFieldName` names here. The TypeScript service does
+	// not know that spelling of the tag and names them after the table: (filter, its name, ours).
+	const TAG_NAMED: &[(&str, &str, &str)] = &[
+		("TestAuthorFilter", "authoredTestAuthorProfile", "profile"),
+		("TestOrderFilter", "testOrderReceiptByOrderId", "receipt"),
+	];
+	let renamed = |filter: &str, field: &String| -> String {
+		for (in_filter, theirs, ours) in TAG_NAMED {
+			let rest = field.strip_prefix(theirs).filter(|_| filter == *in_filter);
+			if let Some(rest) = rest.filter(|r| r.starts_with(':') || r.starts_with("Exists:")) {
+				return format!("{ours}{rest}");
+			}
+		}
+		field.clone()
+	};
+
 	for pair in [app(), edge()].into_iter().flatten() {
-		let (ts, rust) =
+		let (mut ts, rust) =
 			(filters(&pair.ts.query(QUERY).await), filters(&pair.rust.query(QUERY).await));
+		for (name, fields) in &mut ts {
+			*fields = fields.iter().map(|field| renamed(name, field)).collect();
+		}
 		for (name, ts_fields) in &ts {
 			// The `having` filters belong to grouped aggregates, not to `filter`.
 			if name.starts_with("Having") {

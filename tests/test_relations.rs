@@ -551,12 +551,8 @@ async fn test_backward_single_relation_without_history_columns() {
 	}
 	let client = TestClient::new(&rust_url());
 
-	// The field has PostGraphile's name: `@singleForeignFieldName receipt` in the table comment
-	// is not a tag PostGraphile knows, so neither service renames the field.
 	let rust = client
-		.query(
-			r#"{ testOrder(id: "test-order-1") { id receipt: testOrderReceiptByOrderId { id headline } } }"#,
-		)
+		.query(r#"{ testOrder(id: "test-order-1") { id receipt { id headline } } }"#)
 		.await;
 	assert_no_errors("backward single relation without history columns", &rust);
 	let order = rust.pointer("/data/testOrder").expect("testOrder missing");
@@ -642,11 +638,12 @@ async fn test_node_id_without_history_columns() {
 // `test_order_legs` carries the partial unique index that must NOT count —
 // the fork drops partial indexes before deciding.
 //
-// The field's *name* is PostGraphile's on both services: pg-simplify-inflector
-// honours `@foreignSingleFieldName` / `@foreignFieldName` and ignores the
-// `@singleForeignFieldName` that SubQuery writes, so the field is
-// `testOrderDispatchByOrderId`. These tests locate the field by the type it
-// returns on each service, then compare the name and the rows.
+// The two services do not agree on the field's *name*: pg-simplify-inflector
+// honours `@foreignSingleFieldName` / `@foreignFieldName` and ignores
+// `@singleForeignFieldName`, which omnihedron does honour, so the TypeScript
+// service falls back to inflection (`testOrderDispatchByOrderId`). These tests
+// therefore locate the field by the type it returns on each service and alias
+// it to a common key before comparing the rows.
 // ---------------------------------------------------------------------------
 
 /// The one field on `type_name` whose (unwrapped) type is one of `candidates`,
@@ -711,16 +708,18 @@ async fn test_unique_index_makes_backward_relation_single() {
 		"a unique index on the FK column must give a single record, not a connection \
 		 (field `{rust_field}`)"
 	);
+	// omnihedron honours `@singleForeignFieldName`, which only the single-record
+	// path consults — so the fix is what makes the tag take effect at all.
+	assert_eq!(rust_field, "dispatch");
+
 	let (ts_field, ts_type) = relation_field_by_type(&ts_client, "TestOrder", &candidates).await;
 	assert_eq!(
-		(&ts_field, &ts_type),
-		(&rust_field, &rust_type),
+		ts_type, rust_type,
 		"TestOrder exposes `{ts_field}: {ts_type}` on the TypeScript service but \
 		 `{rust_field}: {rust_type}` on omnihedron"
 	);
-	assert_eq!(rust_field, "testOrderDispatchByOrderId");
 
-	// The rows themselves must match.
+	// The rows themselves must match, so alias each service's field to one key.
 	let query = |field: &str| {
 		format!(
 			r#"{{ testOrders(orderBy: ID_ASC) {{

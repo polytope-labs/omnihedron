@@ -254,6 +254,7 @@ Here the TypeScript service has a defect that omnihedron does not copy.
 | A forward relation selected under `node(nodeId:)` or `{entity}ByNodeId`, on a historical table | `null` | The related row |
 | A full-text search field on a table without history | Gets a `blockHeight` argument and then fails in SQL | Has no such argument and works |
 | The plain variable `PLAYGROUND=false` | Turns the playground on, as any non-empty value does | Leaves it off |
+| `@singleForeignFieldName` on a one-to-one relation | Not read: PostGraphile only knows the spelling `@foreignSingleFieldName`, so the field is named after the table | Read as `@foreignSingleFieldName`: the field has the name the indexer gave it |
 | `_MetadatasEdge` type | Declared, but no field can reach it | Not in the schema |
 | Introspection meta-types (`__Type`, `__Field`, …) | GraphQL spec of graphql-js 15 | The newer spec of async-graphql |
 | `extensions.exception.stacktrace` on errors | Sent by default (Apollo Server's debug mode) | Never sent |
@@ -312,7 +313,7 @@ Check each group below against your client and your deployment.
 | `nodes` is `[Entity]!`. `Edge.cursor` and `Edge.node` are nullable. | Regenerate typed clients. |
 | Table, column, relation and enum names follow PostGraphile's inflection exactly. Most names are unchanged. Irregular plurals, acronyms and digits can differ: `cumulative_volume_u_s_ds` is `cumulativeVolumeUSDs`. | Introspect the schema and compare names. |
 | A foreign key on a unique column gives a single-record field. The connection field stays, marked deprecated. | Prefer the single-record field. |
-| One-to-one fields have PostGraphile's names, such as `testOrderReceiptByOrderId`. SubQuery's `@singleForeignFieldName` tag no longer names the field. `@foreignFieldName` and `@foreignSingleFieldName` still do. | Rename the field in queries. |
+| One-to-one fields without a naming tag have PostGraphile's names, such as `namingProfileByCreatorId`. A field named by `@singleForeignFieldName`, `@foreignSingleFieldName` or `@foreignFieldName` keeps its name. | Rename the untagged fields in queries. |
 | Many-to-many fields, their connection types and edge types have PostGraphile's names. | Rename the field in queries. |
 | Single-row lookups take the real key columns as `String!` (or the column's type), not `ID!`. Every unique constraint has a lookup, such as `testAuthorProfileByAuthorId(authorId:)`. | Change variable types from `ID!` to `String!`. |
 | A `nodeId` is built from the primary key. On a historical table that is `_id`. | Do not keep node ids across the upgrade. |

@@ -864,12 +864,14 @@ async fn f19_many_to_many() {
 }
 
 /// F14 (relations), F25 (aggregates): the deprecated connection next to a one-to-one field.
+/// The `edge` relation is used because every one-to-one relation of `app` is named by
+/// `@singleForeignFieldName`, which only this service reads.
 #[tokio::test]
 async fn f14_one_to_one_has_a_deprecated_connection() {
-	let Some(app) = Pair::app() else { return };
-	app.ok(
-		"profile",
-		"{ testAuthors(first: 1, orderBy: ID_ASC) { nodes { id authoredTestAuthorProfile { id } authoredTestAuthorProfiles { totalCount } } } }",
+	let Some(edge) = Pair::edge() else { return };
+	edge.ok(
+		"badge",
+		"{ namingCreators(orderBy: ID_ASC) { nodes { id badge { id } badges { totalCount } } } }",
 	)
 	.await;
 }

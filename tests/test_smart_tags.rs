@@ -15,10 +15,10 @@
 
 //! Integration tests for PostGraphile smart tag support.
 //!
-//! These tests verify that `@foreignFieldName` constraint comments (used by SubQuery's
-//! `@derivedFrom` directive) override the auto-generated backward relation field names.
-//! `@singleForeignFieldName`, which SubQuery also writes, is not a tag the reference service
-//! (`@graphile-contrib/pg-simplify-inflector`) reads, so it must change nothing.
+//! These tests verify that `@foreignFieldName` and `@singleForeignFieldName` comments (used by
+//! SubQuery's `@derivedFrom` directive, and by Omniplex) override the auto-generated backward
+//! relation field names. The reference service (`@graphile-contrib/pg-simplify-inflector`) only
+//! knows the second tag as `@foreignSingleFieldName`; this service reads both spellings.
 
 #[allow(unused)]
 mod common;
@@ -103,10 +103,10 @@ async fn test_smart_tag_replaces_default_name() {
 }
 
 /// `@singleForeignFieldName profile` on the one-to-one `test_author_profiles_author_id_fkey`
-/// is ignored by the reference service: the relation is named from the column (`author_id`
-/// has the opposite name `authored`), and `profile` does not exist.
+/// names the backward relation `profile`. The name the reference service gives it instead,
+/// from the column (`author_id` has the opposite name `authored`), does not exist here.
 #[tokio::test]
-async fn test_smart_tag_single_foreign_field_name_is_ignored() {
+async fn test_smart_tag_single_foreign_field_name() {
 	let rust_url = rust_url();
 	let rust_client = TestClient::new(&rust_url);
 	if rust_client.health().await.is_server_error() {
@@ -117,7 +117,7 @@ async fn test_smart_tag_single_foreign_field_name_is_ignored() {
 	let query = r#"{
         testAuthor(id: "author-alice") {
             id
-            authoredTestAuthorProfile {
+            profile {
                 id
                 bio
             }
@@ -130,21 +130,19 @@ async fn test_smart_tag_single_foreign_field_name_is_ignored() {
 			.and_then(|e| e.as_array())
 			.map(|a| a.is_empty())
 			.unwrap_or(true),
-		"'authoredTestAuthorProfile' returned errors: {resp}"
+		"smart tag field 'profile' returned errors: {resp}"
 	);
 
-	let profile = resp
-		.pointer("/data/testAuthor/authoredTestAuthorProfile")
-		.expect("'authoredTestAuthorProfile' field missing");
+	let profile = resp.pointer("/data/testAuthor/profile").expect("'profile' field missing");
 	assert_eq!(profile["id"], "profile-alice");
 	assert_eq!(profile["bio"], "Alice writes mystery novels.");
 
 	let resp = rust_client
-		.query(r#"{ testAuthor(id: "author-alice") { profile { id } } }"#)
+		.query(r#"{ testAuthor(id: "author-alice") { authoredTestAuthorProfile { id } } }"#)
 		.await;
-	assert!(has_graphql_errors(&resp), "'profile' must not exist: {resp}");
+	assert!(has_graphql_errors(&resp), "the tag replaces the default name: {resp}");
 
-	println!("smart tag @singleForeignFieldName is ignored ✓");
+	println!("smart tag @singleForeignFieldName: profile ✓");
 }
 
 /// Verify that the smart-tag-overridden `books` backward relation supports
@@ -256,12 +254,12 @@ async fn test_smart_tag_introspection() {
 		"TestAuthor should have 'books' field from @foreignFieldName: {fields:?}"
 	);
 	assert!(
-		fields.contains(&"authoredTestAuthorProfile".to_string()),
-		"TestAuthor should have 'authoredTestAuthorProfile' (named from the column): {fields:?}"
+		fields.contains(&"profile".to_string()),
+		"TestAuthor should have 'profile' field from @singleForeignFieldName: {fields:?}"
 	);
 	assert!(
-		!fields.contains(&"profile".to_string()),
-		"TestAuthor must not have 'profile': the reference ignores @singleForeignFieldName: {fields:?}"
+		!fields.contains(&"authoredTestAuthorProfile".to_string()),
+		"TestAuthor should NOT have the default 'authoredTestAuthorProfile': {fields:?}"
 	);
 	assert!(
 		!fields.contains(&"testBooksByCreatorId".to_string()),

@@ -20,8 +20,8 @@ type TestAuthor implements Node {
   name: String!
   birthYear: Int!
 
-  # Backward relation, one-to-one (the foreign key column is unique)
-  authoredTestAuthorProfile: TestAuthorProfile
+  # Backward relation, one-to-one (the foreign key column is unique), named by a tag
+  profile: TestAuthorProfile
   authoredTestAuthorProfiles(...): TestAuthorProfilesConnection! @deprecated
 
   # Backward relations, one-to-many
@@ -119,8 +119,8 @@ Every column gets a field whose type has the operators for the column's type. Re
 ```graphql
 input TestAuthorFilter {
   # Relation filters
-  authoredTestAuthorProfile: TestAuthorProfileFilter
-  authoredTestAuthorProfileExists: Boolean
+  profile: TestAuthorProfileFilter
+  profileExists: Boolean
   books: TestAuthorToManyTestBookFilter
   booksExist: Boolean
   testCollectionsByOwnerId: TestAuthorToManyTestCollectionFilter
@@ -334,6 +334,6 @@ PostGraphile reads tags from PostgreSQL comments. omnihedron reads these:
 | `@deprecated reason` | Column | Marks the field deprecated |
 | `@enumName Name` | Enum type | Names the GraphQL enum |
 
-SubQuery also writes `@singleForeignFieldName`. PostGraphile does not know that tag, so it has no effect in either service.
+SubQuery and Omniplex also write `@singleForeignFieldName`. omnihedron reads it as `@foreignSingleFieldName`. PostGraphile does not know that spelling, so it has no effect in the TypeScript service.
 
 Not supported: `@name` on a table or column, composite foreign keys, and domain types as their own scalars. omnihedron logs a warning at startup when it meets one.

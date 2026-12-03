@@ -196,8 +196,10 @@ pub struct SmartTags {
 	/// `@foreignFieldName <name>` — the backward connection (and, when the key is unique and
 	/// there is no `@foreignSingleFieldName`, the single field).
 	pub foreign_field_name: Option<String>,
-	/// `@foreignSingleFieldName <name>` — the backward field of a unique key. SubQuery writes
-	/// `@singleForeignFieldName`, which the reference service does not know and so ignores.
+	/// `@foreignSingleFieldName <name>` — the backward field of a unique key. SubQuery and
+	/// Omniplex write the tag as `@singleForeignFieldName`, which PostGraphile does not know. It
+	/// is read as the same tag here: the indexer meant to name the field, and the TypeScript
+	/// service only misses that because of the spelling.
 	pub foreign_single_field_name: Option<String>,
 }
 
@@ -206,7 +208,10 @@ impl SmartTags {
 		SmartTags {
 			field_name: tags.value("fieldName").map(str::to_string),
 			foreign_field_name: tags.value("foreignFieldName").map(str::to_string),
-			foreign_single_field_name: tags.value("foreignSingleFieldName").map(str::to_string),
+			foreign_single_field_name: tags
+				.value("foreignSingleFieldName")
+				.or_else(|| tags.value("singleForeignFieldName"))
+				.map(str::to_string),
 		}
 	}
 
@@ -454,8 +459,8 @@ mod tests {
 		assert_eq!((first.column.as_str(), first.foreign_table.as_str()), ("owner_id", "owners"));
 		assert_eq!(first.foreign_column.as_deref(), Some("id"));
 		assert_eq!(first.tags.foreign_field_name.as_deref(), Some("pets"));
-		// The reference service ignores SubQuery's `@singleForeignFieldName`.
-		assert_eq!(first.tags.foreign_single_field_name, None);
+		// SubQuery's spelling of `@foreignSingleFieldName` names the single field too.
+		assert_eq!(first.tags.foreign_single_field_name.as_deref(), Some("pet"));
 		let second = &keys.foreign_keys[1];
 		assert_eq!(second.column, "vetId");
 		assert_eq!(second.foreign_column, None);

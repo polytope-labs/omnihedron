@@ -42,10 +42,10 @@ Schema shape
 - **Breaking:** `nodes` is `[Entity]!`. `Edge.cursor` and `Edge.node` are nullable.
 - **Breaking:** table, column, relation and enum names follow PostGraphile's inflection exactly
   (`pluralize`, lodash `camelCase`, the simplify inflector).
-- **Breaking:** a foreign key on a unique column gives a single-record field with PostGraphile's
-  name (`testOrderReceiptByOrderId`), and the connection field beside it is deprecated.
-  SubQuery's `@singleForeignFieldName` tag is ignored, as the TypeScript service ignores it.
-  `@foreignFieldName` and `@foreignSingleFieldName` are honoured.
+- **Breaking:** a foreign key on a unique column gives a single-record field, and the connection
+  field beside it is deprecated. The field has PostGraphile's name unless a tag names it:
+  `@foreignFieldName`, `@foreignSingleFieldName`, or `@singleForeignFieldName`, the spelling
+  SubQuery and Omniplex write, which the TypeScript service does not read.
 - **Breaking:** many-to-many fields, their connection types and their edge types have
   PostGraphile's names.
 - **Breaking:** single-row lookups take the real key columns with the columns' types
@@ -152,7 +152,6 @@ Command line, environment and HTTP
 - **Breaking:** the 1.x cursor format.
 - **Breaking:** the 1.x-only `orderBy` spellings for related tables.
 - **Breaking:** the `edges` field of `_metadatas`, and the `_MetadatasEdge` type.
-- **Breaking:** field names taken from the `@singleForeignFieldName` tag.
 
 ## [1.0.0] - 2026-03-21
 

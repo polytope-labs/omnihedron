@@ -86,6 +86,29 @@ const ACCEPTED: &[(&str, &str, &str)] = &[
 		r"^arg \w+\.\w+\(blockHeight\): String$",
 		"`blockHeight` kept beside `timestamp` for existing clients",
 	),
+	// SubQuery and Omniplex name a one-to-one field with `@singleForeignFieldName`. PostGraphile
+	// only knows the spelling `@foreignSingleFieldName`, so the TypeScript service ignores the
+	// tag and names the field after the table. The tag is honoured here.
+	(
+		"rust",
+		r"^(field|arg|input) TestAuthor(Filter)?\.profile(Exists)?\b",
+		"named by `@singleForeignFieldName`",
+	),
+	(
+		"rust",
+		r"^(field|arg|input) TestOrder(Filter)?\.(receipt|dispatch)(Exists)?\b",
+		"named by `@singleForeignFieldName`",
+	),
+	(
+		"ts",
+		r"^(field|arg|input) TestAuthor(Filter)?\.authoredTestAuthorProfile(Exists)?\b",
+		"the name without `@singleForeignFieldName`",
+	),
+	(
+		"ts",
+		r"^(field|arg|input) TestOrder(Filter)?\.testOrder(Receipt|Dispatch)ByOrderId(Exists)?\b",
+		"the name without `@singleForeignFieldName`",
+	),
 	// A filtered row count next to the other aggregates. PostGraphile has no such field;
 	// existing omnihedron clients use it.
 	(

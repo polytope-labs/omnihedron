@@ -321,8 +321,8 @@ All naming logic lives in `src/schema/inflector.rs`. It is a port of the `plural
 **Relations:**
 - Forward: the FK column without `_id` / `_uuid` / … (`creator_id` → `creator`), else `{parent}By{Column}`.
 - Backward: `{children}By{FkColumn}` (`testCollectionsByOwnerId`). When the column is named after the parent table, just `{children}`. `author_id` / `editor_id` / `reviewer_id` give `authored…` / `edited…` / `reviewed…`. `parent_id` / `child_id` give `child…` / `parent…`.
-- One-to-one backward: the singular of the above (`authoredTestAuthorProfile`, `testOrderReceiptByOrderId`).
-- Tags: `@fieldName`, `@foreignFieldName`, `@foreignSingleFieldName` override. SubQuery's `@singleForeignFieldName` is ignored, as PostGraphile ignores it.
+- One-to-one backward: the singular of the above (`namingProfileByCreatorId`).
+- Tags: `@fieldName`, `@foreignFieldName`, `@foreignSingleFieldName` override. `@singleForeignFieldName` (the spelling SubQuery and Omniplex write) is read as `@foreignSingleFieldName`; PostGraphile ignores it, so such fields are named differently there (see `ACCEPTED` in `tests/parity_schema.rs`).
 - Many-to-many: `{others}By{Junction}{Key}And{OtherKey}`.
 
 **Enum type names:** `@enumName` if present. Otherwise `pg_enum_type_to_gql_name`: prepend `_` if the name starts with a digit, then `upperCamelCase` with digit→letter word boundaries (`869e90c211` → `_869E90C211`).

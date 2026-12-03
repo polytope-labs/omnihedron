@@ -170,27 +170,23 @@ async fn relation_names_follow_the_simplify_inflector() {
 	.await;
 }
 
-/// SubQuery's `@singleForeignFieldName` is not a tag the reference service knows: a one-to-one
-/// relation is named after the table, and `@foreignSingleFieldName` renames it.
+/// A one-to-one relation is named after the table, and `@foreignSingleFieldName` renames it.
+/// SubQuery and Omniplex write that tag as `@singleForeignFieldName`, which the reference service
+/// does not know: there the field keeps the table's name. Here the tag names the field, so the
+/// rows are compared under one alias.
 #[tokio::test]
 async fn one_to_one_relation_names() {
 	let Some((ts, rust)) = app_clients() else { return };
-	parity_all(
-		&ts,
-		&rust,
-		&[
-			(
-				"singleForeignFieldName is ignored",
-				r#"{ testAuthors(first: 1, orderBy: ID_ASC) { nodes { id authoredTestAuthorProfile { id } } } }"#
-					.to_string(),
-			),
-			(
-				"the old name is gone",
-				r#"{ testAuthors(first: 1) { nodes { profile { id } } } }"#.to_string(),
-			),
-		],
-	)
-	.await;
+	let query = |field: &str| {
+		format!(
+			"{{ testAuthors(first: 3, orderBy: ID_ASC) {{ nodes {{ id profile: {field} {{ id bio }} }} }} }}"
+		)
+	};
+	assert_same(
+		"a field named by singleForeignFieldName holds the same rows",
+		&ts.query(&query("authoredTestAuthorProfile")).await,
+		&rust.query(&query("profile")).await,
+	);
 	let Some((ts, rust)) = edge_clients() else { return };
 	parity_all(
 		&ts,

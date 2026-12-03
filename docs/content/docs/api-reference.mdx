@@ -1618,14 +1618,16 @@ A nested connection field is non-null. An error inside it fails the root field i
 
 When the foreign key column is unique, the entity gets a single-record field. The connection field exists too, marked deprecated.
 
+`receipt` and `dispatch` are named by the `@singleForeignFieldName` tag in the table comment. The TypeScript service does not read that tag and calls them `testOrderReceiptByOrderId` and `testOrderDispatchByOrderId`. The rows are the same.
+
 ```graphql
 query {
   testOrder(id: "test-order-1") {
     id
-    testOrderReceiptByOrderId {
+    receipt {
       headline
     }
-    testOrderDispatchByOrderId {
+    dispatch {
       carrier
     }
     testOrderLegsByOrderId {
@@ -1647,8 +1649,8 @@ query {
   "data": {
     "testOrder": {
       "id": "test-order-1",
-      "testOrderReceiptByOrderId": { "headline": "Receipt for the first order" },
-      "testOrderDispatchByOrderId": { "carrier": "Carrier One" },
+      "receipt": { "headline": "Receipt for the first order" },
+      "dispatch": { "carrier": "Carrier One" },
       "testOrderLegsByOrderId": {
         "totalCount": 2,
         "nodes": [{ "id": "test-order-leg-1", "hop": 1 }, { "id": "test-order-leg-2", "hop": 2 }]

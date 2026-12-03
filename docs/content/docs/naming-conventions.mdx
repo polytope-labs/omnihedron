@@ -105,8 +105,8 @@ In the test fixture:
 | Foreign key | Field on the parent |
 |---|---|
 | `test_collections.owner_id` → `test_authors` | `testCollectionsByOwnerId` |
-| `test_author_profiles.author_id` → `test_authors` (unique) | `authoredTestAuthorProfile` |
-| `test_order_receipts.order_id` → `test_orders` (unique) | `testOrderReceiptByOrderId` |
+| `naming_profiles.creator_id` → `naming_creators` (unique, in the `edge` schema) | `namingProfileByCreatorId` |
+| `test_order_receipts.order_id` → `test_orders` (unique, tagged `@singleForeignFieldName receipt`) | `receipt` |
 
 ### One-to-one
 
@@ -120,11 +120,11 @@ A tag on the foreign key overrides the generated name.
 |---|---|
 | `@fieldName` | The forward field |
 | `@foreignFieldName` | The backward connection. Also the one-to-one field, when `@foreignSingleFieldName` is absent. |
-| `@foreignSingleFieldName` | The one-to-one field |
+| `@foreignSingleFieldName`, `@singleForeignFieldName` | The one-to-one field |
 
 SubQuery's `@derivedFrom` directive writes `@foreignFieldName`. That is how `test_books.creator_id` gives `TestAuthor` the field `books`.
 
-SubQuery also writes `@singleForeignFieldName`. PostGraphile does not read that tag, so it changes nothing.
+SubQuery and Omniplex write the one-to-one tag as `@singleForeignFieldName`. PostGraphile only knows `@foreignSingleFieldName`, so the TypeScript service names such a field after the table. omnihedron reads both spellings.
 
 ### Many-to-many
 
