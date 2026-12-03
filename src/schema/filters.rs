@@ -289,7 +289,9 @@ fn table_filter_info(
 	// Columns claim their names first, so a relation that shares a column's name is the
 	// one dropped.
 	let columns: Vec<(String, FilterField)> = table
-		.public_columns()
+		.columns
+		.iter()
+		.filter(|col| !col.omit.filter)
 		.filter_map(|col| {
 			let filter = ColumnFilter::of(col, enums)?;
 			let name = column_field_name(&col.name);
@@ -300,8 +302,12 @@ fn table_filter_info(
 		.collect();
 
 	let mut backward: Vec<(String, FilterField)> = vec![];
-	for other in all_tables {
-		for fk in other.foreign_keys.iter().filter(|fk| fk.foreign_table == table.name) {
+	for other in all_tables.iter().filter(|other| !other.omit.filter) {
+		for fk in other
+			.foreign_keys
+			.iter()
+			.filter(|fk| fk.foreign_table == table.name && !fk.smart_tags.omit.filter)
+		{
 			let rel = BackwardRelInfo {
 				schema: schema.to_string(),
 				child_table: other.name.clone(),
@@ -311,9 +317,12 @@ fn table_filter_info(
 			};
 			let name = backward_relation_filter_name(table, other, fk);
 			// The filter plugin looks at unique constraints only, so a unique index that is not a
-			// constraint makes a relation field a single record and its filter a to-many one.
+			// constraint makes a relation field a single record and its filter a to-many one,
+			// which a child table that omits `many` does not have.
 			let (field, exists_suffix) = if other.is_unique_constraint(&[fk.column.as_str()]) {
 				(FilterField::BackwardSingle(rel.clone()), "Exists")
+			} else if other.omit.many {
+				continue;
 			} else {
 				(FilterField::BackwardMany(rel.clone()), "Exist")
 			};
@@ -329,6 +338,12 @@ fn table_filter_info(
 
 	let mut forward: Vec<(String, FilterField)> = vec![];
 	for fk in &table.foreign_keys {
+		// A relation to a table that omits `filter`, or through a key that does, is not filtered
+		// by.
+		let foreign = all_tables.iter().find(|t| t.name == fk.foreign_table);
+		if fk.smart_tags.omit.filter || foreign.is_some_and(|t| t.omit.filter) {
+			continue;
+		}
 		let foreign_is_historical =
 			all_tables.iter().any(|t| t.name == fk.foreign_table && t.is_historical) &&
 				!no_historical;
@@ -472,17 +487,14 @@ mod tests {
 		foreign_keys: Vec<ForeignKey>,
 		unique: &[&str],
 	) -> TableInfo {
-		TableInfo {
-			name: name.to_string(),
-			columns,
-			primary_keys: vec!["id".to_string()],
-			foreign_keys,
-			unique_constraints: unique
-				.iter()
-				.map(|c| UniqueConstraint { columns: vec![c.to_string()] })
-				.collect(),
-			is_historical: false,
-		}
+		let mut table = TableInfo::new(name, columns);
+		table.primary_keys = vec!["id".to_string()];
+		table.foreign_keys = foreign_keys;
+		table.unique_constraints = unique
+			.iter()
+			.map(|c| UniqueConstraint { columns: vec![c.to_string()] })
+			.collect();
+		table
 	}
 
 	fn field_names(ctx: &FilterContext, table: &str) -> Vec<String> {

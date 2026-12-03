@@ -278,9 +278,9 @@ mod tests {
 
 	/// A historical table: `id` repeats across versions, `_id` is the primary key.
 	fn events() -> TableInfo {
-		TableInfo {
-			name: "test_events".to_string(),
-			columns: vec![
+		let mut table = TableInfo::new(
+			"test_events",
+			vec![
 				column("id", "text", false),
 				column("amount", "numeric", false),
 				column("score", "int4", false),
@@ -289,10 +289,9 @@ mod tests {
 				column("_id", "uuid", true),
 				column("_block_range", "int8range", false),
 			],
-			primary_keys: vec!["_id".to_string()],
-			is_historical: true,
-			..Default::default()
-		}
+		);
+		table.primary_keys = vec!["_id".to_string()];
+		table
 	}
 
 	/// The SDL of a schema holding one connection with the aggregate fields of `table`.
@@ -373,10 +372,11 @@ mod tests {
 			"sum is never null, and an integer sum is a bigint"
 		);
 		assert_eq!(body(&sdl, "type TestEventMinAggregates"), ["amount: BigFloat", "score: Int"]);
-		// `distinctCount` sees every column, `_id` and `_blockRange` included.
+		// `distinctCount` sees every exposed column. The reference also lists `_id` and
+		// `_blockRange` (and the columns tagged `@omit`): a hidden column is not offered.
 		assert_eq!(
 			names(&body(&sdl, "type TestEventDistinctCountAggregates")),
-			["id", "amount", "score", "createdAt", "kind", "_id", "_blockRange"]
+			["id", "amount", "score", "createdAt", "kind"]
 		);
 	}
 
@@ -479,8 +479,10 @@ mod tests {
 	/// A table with nothing to group by has no `groupedAggregates`, as in TS.
 	#[test]
 	fn nothing_to_group_by_means_no_grouped_aggregates() {
-		let mut table = events();
-		table.columns = vec![column("id", "text", true), column("_id", "uuid", true)];
+		let table = TableInfo::new(
+			"test_events",
+			vec![column("id", "text", true), column("_id", "uuid", true)],
+		);
 		let sdl = sdl(&table, true);
 		assert_eq!(names(&body(&sdl, "type EventsConnection")), ["aggregates"]);
 		assert!(!sdl.contains("GroupBy"), "{sdl}");

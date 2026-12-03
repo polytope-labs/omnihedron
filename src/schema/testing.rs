@@ -55,3 +55,70 @@ pub async fn database_schema(
 			.expect("schema");
 	Some((schema, cfg))
 }
+
+/// A schema of the test database that a test creates and drops, for what the fixtures cannot
+/// hold: tables that the service must survive (a name that collides, a column that is not a
+/// GraphQL name) and whatever a test has to change under a running service.
+pub struct Scratch {
+	/// The schema's name: `omni_<tag>_<process id>`, so that tests running together do not meet.
+	pub name: String,
+	pub pool: Arc<Pool>,
+	admin: tokio_postgres::Client,
+}
+
+impl Scratch {
+	/// The schema `omni_<tag>_<process id>`, holding what `ddl` creates (`{s}` stands for the
+	/// schema's name), and a pool of `connections` connections to the database. `None` when the
+	/// database cannot be reached, so the test is skipped; with `CI` set it must be there.
+	pub async fn create(tag: &str, ddl: &str, connections: usize) -> Option<Scratch> {
+		let pool = Arc::new(crate::db::pool::database_pool(connections).await?);
+		let name = format!("omni_{tag}_{}", std::process::id());
+		let admin = crate::db::pool::test_admin().await;
+		admin
+			.batch_execute(&format!(
+				"DROP SCHEMA IF EXISTS {name} CASCADE; CREATE SCHEMA {name}; {}",
+				ddl.replace("{s}", &name)
+			))
+			.await
+			.expect("the scratch schema is created");
+		Some(Scratch { name, pool, admin })
+	}
+
+	/// Run more statements in the schema (`{s}` as in [`Self::create`]), as a role that may write.
+	pub async fn execute(&self, sql: &str) {
+		self.admin
+			.batch_execute(&sql.replace("{s}", &self.name))
+			.await
+			.expect("the statements ran");
+	}
+
+	/// What the service reads of the schema, as it does on start.
+	pub async fn introspect(&self) -> Introspection {
+		introspect(&self.pool, &self.name).await.expect("introspection")
+	}
+
+	/// The schema as the service builds it, with `flags` as in [`database_schema`].
+	pub async fn schema(&self, flags: &[&str]) -> (Schema, Arc<Config>) {
+		database_schema(&self.pool, &self.name, flags).await.expect("a schema")
+	}
+
+	/// Send `query` to `schema` the way a client does, and read the answer.
+	pub async fn query(&self, schema: &(Schema, Arc<Config>), query: &str) -> serde_json::Value {
+		use crate::pipeline::apollo::{ApqCache, Ctx, run_http_query};
+		let apq = ApqCache::default();
+		let ctx =
+			Ctx { schema: schema.0.clone(), cfg: &schema.1, pool: Some(&self.pool), apq: &apq };
+		let reply =
+			run_http_query(&ctx, &axum::http::Method::POST, serde_json::json!({ "query": query }))
+				.await;
+		serde_json::from_str(&reply.body).expect("a JSON answer")
+	}
+
+	/// Drop the schema, and what it holds.
+	pub async fn remove(self) {
+		self.admin
+			.batch_execute(&format!("DROP SCHEMA {} CASCADE", self.name))
+			.await
+			.expect("the scratch schema is dropped");
+	}
+}

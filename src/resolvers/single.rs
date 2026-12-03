@@ -59,8 +59,9 @@ fn from_table(cfg: &Config, table: &TableInfo) -> String {
 /// `t."column" = $n`, with the parameter (sent as text) cast to the type of the column, the way
 /// PostgreSQL would read a literal.
 fn key_condition(table: &TableInfo, column: &str, param: usize) -> async_graphql::Result<String> {
+	// The key of a `nodeId` may be a column the schema hides (`_id`).
 	let column = table
-		.column(column)
+		.column_even_if_hidden(column)
 		.ok_or_else(|| async_graphql::Error::new(format!("Unknown column: {column}")))?;
 	Ok(format!("t.{} = ${param}::text::{}", quote(&column.name), column.sql_type))
 }
@@ -180,11 +181,13 @@ pub struct NodeTables {
 }
 
 impl NodeTables {
+	/// `tables` in the order the schema is built in: of two tables that a `nodeId` cannot tell
+	/// apart, the first is the one `node(nodeId:)` finds, on every build.
 	pub fn new<'a>(tables: impl IntoIterator<Item = &'a Arc<TableInfo>>) -> Self {
 		let (mut by_alias, mut by_type) = (HashMap::new(), HashMap::new());
 		for table in tables.into_iter().filter(|t| !t.primary_keys.is_empty()) {
-			by_alias.insert(node_id_alias(&table.name), table.clone());
-			by_type.insert(table_to_type_name(&table.name), table.clone());
+			by_alias.entry(node_id_alias(&table.name)).or_insert_with(|| table.clone());
+			by_type.entry(table_to_type_name(&table.name)).or_insert_with(|| table.clone());
 		}
 		NodeTables { by_alias, by_type }
 	}

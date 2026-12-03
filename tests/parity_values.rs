@@ -365,12 +365,33 @@ async fn column_types_match_typescript() {
 
 const META_FIELDS: &str = "lastProcessedHeight lastProcessedTimestamp targetHeight chain specName genesisHash startHeight indexerHealthy indexerNodeVersion dynamicDatasources evmChainId deployments lastFinalizedVerifiedHeight unfinalizedBlocks lastCreatedPoiHeight latestSyncedPoiHeight dbSize rowCountEstimate { table estimate }";
 
+/// `rowCountEstimate` lists every table of the schema in the reference service: the metadata
+/// tables and the one tagged `@omit` (`edge.naming_hidden`) too. This service lists the tables the
+/// schema exposes, so those entries are left out of the reference's answer.
+fn only_exposed_tables(resp: &mut Value) {
+	match resp {
+		Value::Object(map) =>
+			for (key, value) in map.iter_mut() {
+				match (key.as_str(), value) {
+					("rowCountEstimate", Value::Array(estimates)) => estimates.retain(|e| {
+						let table = e["table"].as_str().unwrap_or_default();
+						!table.starts_with("_metadata") && table != "naming_hidden"
+					}),
+					(_, value) => only_exposed_tables(value),
+				}
+			},
+		Value::Array(items) => items.iter_mut().for_each(only_exposed_tables),
+		_ => {},
+	}
+}
+
 /// The same answer from both services, apart from the version of the query service.
 async fn same_metadata(pair: &Pair, name: &str, gql: &str) -> Value {
 	let (mut ts, mut rust) = (pair.ts.query(gql).await, pair.rust.query(gql).await);
 	for resp in [&mut ts, &mut rust] {
 		strip_field(resp, "queryNodeVersion");
 	}
+	only_exposed_tables(&mut ts);
 	assert_same(name, &ts, &rust);
 	rust
 }

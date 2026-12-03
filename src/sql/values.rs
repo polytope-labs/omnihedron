@@ -41,15 +41,11 @@ use tokio_postgres::types::{Format, FromSql, IsNull, ToSql, Type};
 use crate::{
 	introspection::{
 		TableInfo,
-		model::ColumnInfo,
+		model::{BLOCK_RANGE, ColumnInfo},
 		types::{RANGE_TYPES, column_shape},
 	},
 	sql::filter::FilterContext,
 };
-
-/// The internal column that holds a historical row's validity range. It is only ever
-/// read in a `WHERE`, so it is never part of a row.
-const BLOCK_RANGE: &str = "_block_range";
 
 // ── SELECT list ──────────────────────────────────────────────────────────────
 
@@ -138,18 +134,21 @@ fn quote(identifier: &str) -> String {
 /// The `SELECT` list that returns the rows of `table` (aliased `alias`) the way PostGraphile
 /// does: one expression per column, named after the column.
 ///
-/// `columns` limits and orders the list; `None` returns every column. A name the table does not
-/// have is passed through untouched so the database reports it.
+/// `columns` limits and orders the list; `None` returns what a whole row is read with
+/// ([`TableInfo::row_columns`]). A name the table does not have is passed through untouched so
+/// the database reports it.
+///
+/// A name in `columns` is read even when the schema hides its column: the callers ask for what
+/// they need (the key of a row), and no field can show a hidden column.
 pub fn select_list(table: &TableInfo, columns: Option<&[String]>, alias: &str) -> String {
-	let expr = |name: &String| match table.column(name) {
+	let expr = |name: &String| match table.column_even_if_hidden(name) {
 		Some(col) => column_expr(col, alias),
 		None => format!("{alias}.{}", quote(name)),
 	};
 	let exprs: Vec<String> = match columns {
 		Some(names) => names.iter().filter(|name| *name != BLOCK_RANGE).map(expr).collect(),
 		None => table
-			.columns
-			.iter()
+			.row_columns()
 			.filter(|col| col.name != BLOCK_RANGE)
 			.map(|col| column_expr(col, alias))
 			.collect(),
@@ -558,18 +557,14 @@ mod tests {
 
 	#[test]
 	fn select_list_covers_the_requested_columns_in_order() {
-		let table = TableInfo {
-			name: "t".into(),
-			columns: vec![
+		let table = TableInfo::new(
+			"t",
+			vec![
 				col("id", "text", "text"),
 				col("amount", "numeric", "numeric"),
 				col("_block_range", "int8range", "int8range"),
 			],
-			primary_keys: vec![],
-			foreign_keys: vec![],
-			unique_constraints: vec![],
-			is_historical: true,
-		};
+		);
 		assert_eq!(select_list(&table, None, "t"), "t.\"id\", (t.\"amount\")::text AS \"amount\"");
 		let wanted = vec!["amount".to_string(), "id".to_string(), "_block_range".to_string()];
 		assert_eq!(
@@ -579,6 +574,28 @@ mod tests {
 		// A column the table does not have is left for the database to report.
 		let unknown = vec!["nope".to_string()];
 		assert_eq!(select_list(&table, Some(&unknown), "t"), "t.\"nope\"");
+	}
+
+	/// A whole row is its exposed columns and its key. The key may be a column the schema hides
+	/// (`_id` is the key of a historical table, and `nodeId` is made of it); a column tagged
+	/// `@omit` that is not the key is not read at all.
+	#[test]
+	fn a_whole_row_has_no_hidden_column_but_its_key() {
+		let omitted = ColumnInfo {
+			omit: crate::introspection::model::Omit { read: true, ..Default::default() },
+			..col("secret", "text", "text")
+		};
+		let mut table = TableInfo::new(
+			"t",
+			vec![col("_id", "uuid", "uuid"), col("id", "text", "text"), omitted],
+		);
+		table.primary_keys = vec!["_id".to_string()];
+		let list = select_list(&table, None, "t");
+		assert!(list.contains("\"_id\"") && list.contains("\"id\""), "{list}");
+		assert!(!list.contains("secret"), "{list}");
+		// Asked for by name, a hidden column is still rendered the way its type needs.
+		let wanted = vec!["_id".to_string()];
+		assert_eq!(select_list(&table, Some(&wanted), "t"), "to_json(t.\"_id\") AS \"_id\"");
 	}
 
 	#[test]

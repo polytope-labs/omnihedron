@@ -832,6 +832,18 @@ async fn f9_f11_f18_filter_types_match() {
 			if name.starts_with("Having") {
 				continue;
 			}
+			// The reference offers the columns the schema hides in the `aggregates` filter of a
+			// relation (`ACCEPTED` in `parity_schema.rs`).
+			let ts_fields: std::collections::BTreeSet<String> = ts_fields
+				.iter()
+				.filter(|field| {
+					!["_id:", "_blockRange:", "secret"]
+						.iter()
+						.any(|hidden| field.starts_with(hidden))
+				})
+				.cloned()
+				.collect();
+			let ts_fields = &ts_fields;
 			let Some(rust_fields) = rust.get(name) else {
 				panic!("filter type {name} is missing");
 			};
@@ -1029,7 +1041,6 @@ async fn f15_relation_aggregates() {
 		("no children", r#"{books: {aggregates: {distinctCount: {id: {equalTo: "0"}}}}}"#),
 		("isNull", "{books: {aggregates: {distinctCount: {id: {isNull: false}}}}}"),
 		("in", r#"{books: {aggregates: {distinctCount: {id: {in: ["1", "2"]}}}}}"#),
-		("internal column", r#"{books: {aggregates: {distinctCount: {_id: {greaterThan: "1"}}}}}"#),
 		(
 			"with some",
 			r#"{books: {aggregates: {distinctCount: {id: {greaterThan: "1"}}}, some: {title: {includes: "One"}}}}"#,
@@ -1037,6 +1048,11 @@ async fn f15_relation_aggregates() {
 	] {
 		app.same(name, &list("testAuthors", filter)).await;
 	}
+	// The reference offers the hidden `_id` here, and compares it. This service does not.
+	let hidden =
+		list("testAuthors", r#"{books: {aggregates: {distinctCount: {_id: {greaterThan: "1"}}}}}"#);
+	assert!(!has_errors(&app.ts.query(&hidden).await), "the reference answers it");
+	assert!(has_errors(&app.rust.query(&hidden).await), "a hidden column was accepted");
 	app.same(
 		"at a height",
 		&at(
@@ -1098,10 +1114,16 @@ async fn f15_relation_aggregates() {
 			),
 			("events", r#"{events: {aggregates: {distinctCount: {id: {greaterThan: "200"}}}}}"#),
 			("sum of events", r#"{events: {aggregates: {sum: {val: {greaterThan: "3"}}}}}"#),
-			("internal range", r#"{items: {aggregates: {distinctCount: {_blockRange: {greaterThan: "0"}}}}}"#),
 		],
 	))
 	.await;
+	// The reference offers the hidden `_block_range` here, and compares it. This service does not.
+	let hidden = list(
+		"owners",
+		r#"{items: {aggregates: {distinctCount: {_blockRange: {greaterThan: "0"}}}}}"#,
+	);
+	assert!(!has_errors(&edge.ts.query(&hidden).await), "the reference answers it");
+	assert!(has_errors(&edge.rust.query(&hidden).await), "a hidden column was accepted");
 	edge.all(&cases(
 		"plainParents",
 		&[

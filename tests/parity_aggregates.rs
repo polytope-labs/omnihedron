@@ -345,7 +345,7 @@ async fn f26_edge_group_keys_of_every_type() {
 		),
 		(
 			"owners",
-			"{ owners(filter: {name: {isNull: false}}) { aggregates { sum { rank } min { rank } distinctCount { id name _id _blockRange } } groupedAggregates(groupBy: [NAME]) { keys sum { rank } } } }",
+			"{ owners(filter: {name: {isNull: false}}) { aggregates { sum { rank } min { rank } distinctCount { id name } } groupedAggregates(groupBy: [NAME]) { keys sum { rank } } } }",
 		),
 	])
 	.await;
@@ -532,17 +532,18 @@ async fn f14_only_selected_columns_are_computed() {
 	.await;
 }
 
-/// F19: `_id` / `_blockRange` under `distinctCount`, `keys` on `aggregates`, `oid` columns.
+/// F19: `keys` on `aggregates`, `oid` columns. The reference also offers `_id` and `_blockRange`
+/// under `distinctCount`, which are hidden columns: this service does not.
 #[tokio::test]
 async fn f19_fields_ts_has() {
 	let Some(p) = Pair::app() else { return };
 	let resp = p
-		.same(
-			"internal columns and keys",
-			"{ testBooks { aggregates { distinctCount { _id _blockRange id } keys } } }",
-		)
+		.same("keys", "{ testBooks { aggregates { distinctCount { id } keys } } }")
 		.await;
 	assert!(data(&resp)["testBooks"]["aggregates"]["keys"].is_null());
+	let hidden = "{ testBooks { aggregates { distinctCount { _id _blockRange id } keys } } }";
+	assert!(!has_graphql_errors(&p.ts.query(hidden).await), "the reference answers it");
+	assert!(has_graphql_errors(&p.rs.query(hidden).await), "a hidden column was accepted");
 	p.ok("oid", "{ typeCoverages { aggregates { min { colOid } max { colOid } } } }")
 		.await;
 }
@@ -632,13 +633,29 @@ fn is_aggregate_type(name: &str) -> bool {
 		(name.starts_with("Having") && name.ends_with("Filter"))
 }
 
-/// What a type looks like to a client, minus the Rust-only `aggregates { count }`.
+/// The fields the reference offers of a column the schema hides (`_id` and `_block_range` of every
+/// historical table, the columns tagged `@omit` of the fixtures), which this service does not:
+/// `ACCEPTED` in `parity_schema.rs`, and `tests/test_hidden.rs` for what is offered instead.
+const HIDDEN_FIELDS: [&str; 8] = [
+	"_id",
+	"_blockRange",
+	"secret",
+	"secretAmount",
+	"secretLevel",
+	"secretSeen",
+	"secretNote",
+	"secretWeight",
+];
+
+/// What a type looks like to a client, minus the Rust-only `aggregates { count }` and the fields of
+/// hidden columns.
 fn describe(t: &Value) -> Value {
 	let fields = |key: &str| -> Value {
 		json!(t[key].as_array().map(|fields| {
 			fields
 				.iter()
 				.filter(|f| f["name"] != "count")
+				.filter(|f| !HIDDEN_FIELDS.iter().any(|hidden| f["name"] == *hidden))
 				.map(|f| {
 					let args: Vec<Value> = f["args"]
 						.as_array()

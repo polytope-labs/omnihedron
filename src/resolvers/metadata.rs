@@ -34,6 +34,7 @@ use crate::{
 		RequestClient,
 		hash::{blake2_as_hex_64, keccak_as_hex_64},
 	},
+	sql::filter::FilterContext,
 };
 
 /// What `typeof` a stored value must be for the schema to expose it (`METADATA_TYPES`).
@@ -177,13 +178,14 @@ pub async fn default_metadata_table(
 	Ok(table)
 }
 
-/// Read the keys of one metadata table, as `fetchMetadataFromTable` does. `with_estimates` adds
-/// the row count estimate of every table of the schema.
+/// Read the keys of one metadata table, as `fetchMetadataFromTable` does. `estimates_for` adds the
+/// row count estimate of the given tables: the ones the schema exposes. The reference lists every
+/// table of the schema, `_metadata_*` and those tagged `@omit` included.
 async fn read_metadata(
 	client: &RequestClient,
 	schema: &str,
 	table: &str,
-	with_estimates: bool,
+	estimates_for: Option<&[&str]>,
 ) -> async_graphql::Result<Map<String, Value>> {
 	let keys: Vec<&str> = METADATA_TYPES.iter().map(|(key, _)| *key).collect();
 	let sql =
@@ -215,7 +217,7 @@ async fn read_metadata(
 	}
 	metadata.insert("queryNodeVersion".to_string(), json!(env!("CARGO_PKG_VERSION")));
 
-	if with_estimates {
+	if let Some(tables) = estimates_for {
 		let estimates = client
 			.query(
 				"select relname as table , reltuples::bigint as estimate from pg_class \
@@ -231,8 +233,10 @@ async fn read_metadata(
 					super::pg_error_detail(&e)
 				))
 			})?;
-		// `reltuples::bigint` reaches JavaScript as text, which the `Int` field then converts.
-		let estimates = estimates.iter().map(
+		// `reltuples::bigint` reaches JavaScript as text, which the `Int` field then converts. The
+		// rows are kept in the order PostgreSQL returns them, which the reference's are too: a
+		// condition on the table names in the statement would change its plan, and that order.
+		let estimates = estimates.iter().filter(|row| tables.contains(&row.get::<_, &str>(0))).map(
 			|row| json!({ "table": row.get::<_, String>(0), "estimate": row.get::<_, i64>(1).to_string() }),
 		);
 		metadata.insert("rowCountEstimate".to_string(), Value::Array(estimates.collect()));
@@ -248,6 +252,11 @@ async fn indexer_metadata(cfg: &Config) -> Option<Map<String, Value>> {
 	meta.insert("queryNodeVersion".to_string(), json!(env!("CARGO_PKG_VERSION")));
 	merge_indexer_metadata(&mut meta, indexer_url).await;
 	Some(meta)
+}
+
+/// The tables the schema exposes, by name.
+fn exposed_tables<'a>(ctx: &ResolverContext<'a>) -> async_graphql::Result<Vec<&'a str>> {
+	Ok(ctx.data::<Arc<FilterContext>>()?.infos.keys().map(String::as_str).collect())
 }
 
 pub async fn resolve_metadata(
@@ -276,8 +285,9 @@ pub async fn resolve_metadata(
 	};
 	debug!(table = %table, "Fetching metadata from table");
 
-	let with_estimates = ctx.look_ahead().field("rowCountEstimate").exists();
-	Ok(Some(Value::Object(read_metadata(client, schema, &table, with_estimates).await?)))
+	let exposed = exposed_tables(ctx)?;
+	let estimates_for = ctx.look_ahead().field("rowCountEstimate").exists().then_some(&exposed[..]);
+	Ok(Some(Value::Object(read_metadata(client, schema, &table, estimates_for).await?)))
 }
 
 pub async fn resolve_metadatas(
@@ -305,10 +315,16 @@ pub async fn resolve_metadatas(
 		.filter(|name| is_metadata_table(name))
 		.collect();
 
-	let with_estimates = ctx.look_ahead().field("nodes").field("rowCountEstimate").exists();
+	let exposed = exposed_tables(ctx)?;
+	let estimates_for = ctx
+		.look_ahead()
+		.field("nodes")
+		.field("rowCountEstimate")
+		.exists()
+		.then_some(&exposed[..]);
 	let mut nodes = Vec::with_capacity(tables.len());
 	for table in &tables {
-		nodes.push(Value::Object(read_metadata(client, schema, table, with_estimates).await?));
+		nodes.push(Value::Object(read_metadata(client, schema, table, estimates_for).await?));
 	}
 
 	Ok(Some(json!({ "totalCount": tables.len(), "nodes": nodes })))
@@ -356,7 +372,7 @@ pub async fn historical_arg_name(pool: &deadpool_postgres::Pool, schema: &str) -
 	let timestamp = async {
 		let client = RequestClient::new(pool);
 		let table = default_metadata_table(&client, schema).await.ok()??;
-		let metadata = read_metadata(&client, schema, &table, false).await.ok()?;
+		let metadata = read_metadata(&client, schema, &table, None).await.ok()?;
 		Some(metadata.get("historicalStateEnabled").and_then(Value::as_str) == Some("timestamp"))
 	};
 	if timestamp.await == Some(true) { "timestamp" } else { "blockHeight" }.to_string()
@@ -419,5 +435,44 @@ mod tests {
 		assert!(Kind::Object.matches(&json!({})));
 		assert!(Kind::Object.matches(&Value::Null));
 		assert!(!Kind::Object.matches(&json!("[]")));
+	}
+
+	/// `rowCountEstimate` lists the tables the schema exposes. The reference lists every table of
+	/// the schema: the metadata tables, those tagged `@omit`, and the ones that are not entities.
+	#[tokio::test]
+	async fn the_row_count_estimate_lists_the_exposed_tables_only() {
+		use crate::schema::testing::Scratch;
+		let ddl = "CREATE TABLE {s}._metadata (key varchar(255) PRIMARY KEY, value jsonb); \
+			CREATE TABLE {s}.shown (id text PRIMARY KEY); \
+			CREATE TABLE {s}.also_shown (id text PRIMARY KEY); \
+			CREATE TABLE {s}.secret (id text PRIMARY KEY); \
+			COMMENT ON TABLE {s}.secret IS '@omit'; \
+			CREATE TABLE {s}.lookup (id text PRIMARY KEY); \
+			COMMENT ON TABLE {s}.lookup IS '@enum';";
+		let Some(scratch) = Scratch::create("estimates", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+		let answer = scratch
+			.query(
+				&schema,
+				"{ _metadata { rowCountEstimate { table } } _metadatas { nodes { rowCountEstimate { table } } } }",
+			)
+			.await;
+		scratch.remove().await;
+		let tables = |value: &Value| -> Vec<String> {
+			let mut tables: Vec<String> = value
+				.as_array()
+				.unwrap_or_else(|| panic!("{answer}"))
+				.iter()
+				.map(|e| e["table"].as_str().unwrap().to_string())
+				.collect();
+			tables.sort_unstable();
+			tables
+		};
+		assert_eq!(
+			tables(&answer["data"]["_metadata"]["rowCountEstimate"]),
+			["also_shown", "shown"]
+		);
+		let nodes = &answer["data"]["_metadatas"]["nodes"][0]["rowCountEstimate"];
+		assert_eq!(tables(nodes), ["also_shown", "shown"]);
 	}
 }

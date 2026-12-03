@@ -37,7 +37,7 @@ use crate::{
 			table_to_type_name, to_camel_case, to_pascal_case,
 		},
 		metadata::register_metadata_types,
-		ordering::{OrderContext, distinct_values, order_map, order_values},
+		ordering::{OrderContext, distinct_enum, distinct_values, order_map, order_values},
 		subscriptions::register_subscriptions,
 		value_types::register_value_types,
 	},
@@ -153,7 +153,8 @@ pub fn build_schema(
 
 	// ── Root Query type ───────────────────────────────────────────────────────
 	// `node()` finds the table a nodeId belongs to by what the nodeId starts with.
-	let node_tables = Arc::new(resolvers::single::NodeTables::new(filter_ctx.infos.values()));
+	let infos: Vec<_> = tables.iter().map(|t| filter_ctx.infos[&t.name].clone()).collect();
+	let node_tables = Arc::new(resolvers::single::NodeTables::new(&infos));
 
 	let mut query = Object::new("Query").implement("Node");
 	let mut query_fields = FieldNames::new("Query");
@@ -167,7 +168,6 @@ pub fn build_schema(
 		let plural_type_name = table_to_plural_type_name(&table.name);
 		let connection_field = table_to_connection_field(&table.name);
 		let connection_type = format!("{plural_type_name}Connection");
-		let distinct_enum = format!("{}_distinct_enum", &table.name);
 		let cfg_clone = cfg.clone();
 		let is_historical = table.is_historical && !cfg.no_historical;
 		let meta = metas[&table.name].clone();
@@ -201,7 +201,8 @@ pub fn build_schema(
 		let conn_field =
 			connection_arguments(conn_field, &ConnectionArgs::of(table, &cfg, historical_arg_name));
 
-		if query_fields.claim(&connection_field) {
+		// A table that omits `all` has no root connection (`PgAllRows.js`).
+		if !table.omit.all && query_fields.claim(&connection_field) {
 			query = query.field(conn_field);
 		}
 
@@ -255,7 +256,7 @@ pub fn build_schema(
 		let by_node_id_field = table_to_node_id_field(&table.name);
 		if !table.primary_keys.is_empty() && query_fields.claim(&by_node_id_field) {
 			let (info, nodes, cfg) = (info.clone(), node_tables.clone(), cfg.clone());
-			query = query.field(
+			let mut by_node_id =
 				Field::new(&by_node_id_field, TypeRef::named(&type_name), move |ctx| {
 					let (info, nodes, cfg) = (info.clone(), nodes.clone(), cfg.clone());
 					FieldFuture::new(async move {
@@ -265,14 +266,12 @@ pub fn build_schema(
 						Ok(maybe.map(FieldValue::owned_any))
 					})
 				})
-				.argument(InputValue::new("nodeId", TypeRef::named_nn(TypeRef::ID)))
-				// Accepted for symmetry with the connections; one row has nothing to be distinct
-				// in.
-				.argument(
-					InputValue::new("distinct", TypeRef::named_list(&distinct_enum))
-						.default_value(GqlValue::Null),
-				),
-			);
+				.argument(InputValue::new("nodeId", TypeRef::named_nn(TypeRef::ID)));
+			// Accepted for symmetry with the connections; one row has nothing to be distinct in.
+			if let Some(distinct) = distinct_enum(table) {
+				by_node_id = by_node_id.argument(distinct_argument(&distinct));
+			}
+			query = query.field(by_node_id);
 		}
 	}
 
@@ -535,8 +534,8 @@ fn column_field(col: &ColumnInfo, enums: &[EnumInfo], tables: &[TableInfo]) -> (
 	if let Some(reason) = &col.deprecation {
 		field = field.deprecation(Some(reason.as_str()));
 	}
-	if tables.iter().any(|t| t.name == col.name) {
-		field = field.argument(distinct_argument(&format!("{}_distinct_enum", col.name)));
+	if let Some(distinct) = tables.iter().find(|t| t.name == col.name).and_then(distinct_enum) {
+		field = field.argument(distinct_argument(&distinct));
 	}
 	(field_name, field)
 }
@@ -556,7 +555,6 @@ fn register_table_types(
 	let type_name = table_to_type_name(&table.name);
 	let plural_type_name = table_to_plural_type_name(&table.name);
 	let orderby_enum_name = format!("{plural_type_name}OrderBy");
-	let distinct_enum_name = format!("{}_distinct_enum", &table.name);
 	let connection_type_name = format!("{plural_type_name}Connection");
 	let edge_type_name = format!("{plural_type_name}Edge");
 
@@ -578,7 +576,12 @@ fn register_table_types(
 		let keys: Vec<(String, bool)> = table
 			.primary_keys
 			.iter()
-			.map(|key| (key.clone(), table.column(key).is_some_and(|c| c.udt_name == "int8")))
+			.map(|key| {
+				(
+					key.clone(),
+					table.column_even_if_hidden(key).is_some_and(|c| c.udt_name == "int8"),
+				)
+			})
 			.collect();
 		entity_fields.claim("nodeId");
 		entity_obj =
@@ -599,7 +602,7 @@ fn register_table_types(
 			}));
 	}
 
-	for col in table.public_columns() {
+	for col in &table.columns {
 		let (field_name, field) = column_field(col, enums, all_tables);
 		if !entity_fields.claim(&field_name) {
 			continue;
@@ -622,9 +625,6 @@ fn register_table_types(
 		let foreign_info = all_tables.iter().find(|t| t.name == fk.foreign_table);
 		let foreign_is_historical =
 			foreign_info.map(|t| t.is_historical).unwrap_or(false) && !cfg.no_historical;
-		let foreign_columns: Vec<String> = foreign_info
-			.map(|t| t.columns.iter().map(|c| c.name.clone()).collect())
-			.unwrap_or_default();
 		// Relation field → FK column on the related table, so a nested forward relation
 		// still gets the column it resolves off.
 		let foreign_fk_fields: Arc<std::collections::HashMap<String, String>> = Arc::new(
@@ -643,7 +643,6 @@ fn register_table_types(
 				let fk_col = fk_col.clone();
 				let foreign_column = foreign_column.clone();
 				let foreign_table = foreign_table.clone();
-				let foreign_columns = foreign_columns.clone();
 				let foreign_fk_fields = foreign_fk_fields.clone();
 				FieldFuture::new(async move {
 					let maybe = resolvers::relations::resolve_forward_relation(
@@ -652,7 +651,6 @@ fn register_table_types(
 						&fk_col,
 						&foreign_column,
 						foreign_is_historical,
-						&foreign_columns,
 						&foreign_fk_fields,
 					)
 					.await?;
@@ -683,34 +681,36 @@ fn register_table_types(
 				connection_name = backward_relation_connection_name(table, other_table, fk);
 				if entity_fields.claim(&field_name) {
 					let relation = relation.clone();
-					let distinct = format!("{}_distinct_enum", &other_table.name);
-					entity_obj = entity_obj.field(
-						Field::new(
-							field_name.clone(),
-							TypeRef::named(table_to_type_name(&other_table.name)),
-							move |ctx| {
-								let relation = relation.clone();
-								FieldFuture::new(async move {
-									let maybe = resolvers::relations::resolve_backward_single(
-										&ctx,
-										&relation.child.name,
-										&relation.fk_column,
-										&relation.parent_column,
-										relation.child_is_historical,
-									)
-									.await
-									.map_err(lookahead)?;
-									Ok(maybe.map(FieldValue::owned_any))
-								})
-							},
-						)
-						.argument(distinct_argument(&distinct)),
+					let mut single = Field::new(
+						field_name.clone(),
+						TypeRef::named(table_to_type_name(&other_table.name)),
+						move |ctx| {
+							let relation = relation.clone();
+							FieldFuture::new(async move {
+								let maybe = resolvers::relations::resolve_backward_single(
+									&ctx,
+									&relation.child.name,
+									&relation.fk_column,
+									&relation.parent_column,
+									relation.child_is_historical,
+								)
+								.await
+								.map_err(lookahead)?;
+								Ok(maybe.map(FieldValue::owned_any))
+							})
+						},
 					);
+					if let Some(distinct) = distinct_enum(other_table) {
+						single = single.argument(distinct_argument(&distinct));
+					}
+					entity_obj = entity_obj.field(single);
 				}
 			}
 
-			// … and every foreign key gives a connection, deprecated next to a single field.
-			if entity_fields.claim(&connection_name) {
+			// … and every foreign key gives a connection, deprecated next to a single field,
+			// unless the table that holds the key or the key itself omits `many`.
+			let many = !other_table.omit.many && !fk.smart_tags.omit.many;
+			if many && entity_fields.claim(&connection_name) {
 				let mut field =
 					Field::new(&connection_name, TypeRef::named_nn(&child_args.connection), {
 						let (cfg, filter_ctx) = (cfg.clone(), filter_ctx.clone());
@@ -830,19 +830,24 @@ fn register_table_types(
 	builder = register_entity_filter(table, &filter_ctx, builder);
 
 	// ── OrderBy enum ───────────────────────────────────────────────────────
-	// The values are those the resolvers use: see `schema::ordering`.
-	let mut orderby = Enum::new(&orderby_enum_name);
-	for value in &metas[&table.name].enum_values {
-		orderby = orderby.item(EnumItem::new(value));
+	// The values are those the resolvers use: see `schema::ordering`. A table that omits `order`
+	// has none, and no field takes it.
+	if !table.omit.order {
+		let mut orderby = Enum::new(&orderby_enum_name);
+		for value in &metas[&table.name].enum_values {
+			orderby = orderby.item(EnumItem::new(value));
+		}
+		builder = builder.register(orderby);
 	}
-	builder = builder.register(orderby);
 
 	// ── Distinct enum ──────────────────────────────────────────────────────
-	let mut distinct = Enum::new(&distinct_enum_name);
-	for value in distinct_values(table) {
-		distinct = distinct.item(EnumItem::new(value));
+	if let Some(name) = distinct_enum(table) {
+		let mut distinct = Enum::new(name);
+		for value in distinct_values(table) {
+			distinct = distinct.item(EnumItem::new(value));
+		}
+		builder = builder.register(distinct);
 	}
-	builder = builder.register(distinct);
 
 	builder
 }
@@ -871,23 +876,18 @@ fn table_metas(tables: &[TableInfo], cfg: &Config) -> HashMap<String, Arc<TableM
 		.iter()
 		.map(|table| {
 			let values = order_values(table, &ctx);
-			let mut seen = HashSet::new();
-			let enum_values = values
-				.iter()
-				.map(|v| v.name.clone())
-				.filter(|n| seen.insert(n.clone()))
-				.collect();
+			let enum_values = values.iter().map(|v| v.name.clone()).collect();
 
+			// The first relation of a name is the one that has the field, as on the entity type.
 			let mut keys = HashMap::new();
 			for fk in &table.foreign_keys {
-				keys.insert(forward_relation_name(table, fk), fk.column.clone());
+				keys.entry(forward_relation_name(table, fk))
+					.or_insert_with(|| fk.column.clone());
 			}
 			for other in tables {
 				for fk in other.foreign_keys.iter().filter(|fk| fk.foreign_table == table.name) {
-					keys.insert(
-						backward_relation_name(table, other, fk),
-						fk.foreign_column.clone(),
-					);
+					keys.entry(backward_relation_name(table, other, fk))
+						.or_insert_with(|| fk.foreign_column.clone());
 				}
 			}
 
@@ -906,8 +906,10 @@ fn table_metas(tables: &[TableInfo], cfg: &Config) -> HashMap<String, Arc<TableM
 struct ConnectionArgs {
 	/// The connection type the field returns.
 	connection: String,
-	order_by: String,
-	filter: String,
+	/// The `orderBy` enum; a table that omits `order` has none.
+	order_by: Option<String>,
+	/// The filter input; a table that omits `filter` has none.
+	filter: Option<String>,
 	/// The `distinct` enum; search connections have no such argument.
 	distinct: Option<String>,
 	/// The name of the historical argument, for fields over historical tables.
@@ -923,9 +925,10 @@ impl ConnectionArgs {
 		let is_historical = table.is_historical && !cfg.no_historical;
 		ConnectionArgs {
 			connection: format!("{plural}Connection"),
-			order_by: format!("{plural}OrderBy"),
-			filter: format!("{}Filter", table_to_type_name(&table.name)),
-			distinct: Some(format!("{}_distinct_enum", table.name)),
+			order_by: (!table.omit.order).then(|| format!("{plural}OrderBy")),
+			filter: (!table.omit.filter)
+				.then(|| format!("{}Filter", table_to_type_name(&table.name))),
+			distinct: distinct_enum(table),
 			historical: is_historical.then(|| historical_arg_name.to_string()),
 			search: false,
 		}
@@ -954,10 +957,14 @@ fn connection_arguments(mut field: Field, args: &ConnectionArgs) -> Field {
 			field = field.argument(arg);
 		}
 	}
-	field = field
-		.argument(InputValue::new("orderBy", TypeRef::named_nn_list(&args.order_by)))
-		.argument(InputValue::new("orderByNull", TypeRef::named("NullOrder")))
-		.argument(InputValue::new("filter", TypeRef::named(&args.filter)));
+	if let Some(order_by) = &args.order_by {
+		field = field
+			.argument(InputValue::new("orderBy", TypeRef::named_nn_list(order_by)))
+			.argument(InputValue::new("orderByNull", TypeRef::named("NullOrder")));
+	}
+	if let Some(filter) = &args.filter {
+		field = field.argument(InputValue::new("filter", TypeRef::named(filter)));
+	}
 	if let Some(distinct) = &args.distinct {
 		field = field.argument(distinct_argument(distinct));
 	}
@@ -990,16 +997,18 @@ fn many_to_many_relations<'a>(
 	all_tables: &'a [TableInfo],
 ) -> Vec<ManyToManyRelation<'a>> {
 	let mut relations = Vec::new();
-	for junction in all_tables {
+	for junction in all_tables.iter().filter(|j| !j.omit.many_to_many) {
 		for (left_index, left) in junction.foreign_keys.iter().enumerate() {
-			if left.foreign_table != table.name {
+			if left.foreign_table != table.name || left.smart_tags.omit.many_to_many {
 				continue;
 			}
 			for (right_index, right_key) in junction.foreign_keys.iter().enumerate() {
-				if right_index == left_index {
+				if right_index == left_index || right_key.smart_tags.omit.many_to_many {
 					continue;
 				}
-				let Some(right) = all_tables.iter().find(|t| t.name == right_key.foreign_table)
+				let Some(right) = all_tables
+					.iter()
+					.find(|t| t.name == right_key.foreign_table && !t.omit.many_to_many)
 				else {
 					continue;
 				};
@@ -1104,8 +1113,7 @@ fn register_many_to_many(
 		// The columns of the one junction row, but its two keys.
 		let keys = [relation.left.column.as_str(), relation.right_key.column.as_str()];
 		let mut names = HashSet::new();
-		for column in
-			relation.junction.public_columns().filter(|c| !keys.contains(&c.name.as_str()))
+		for column in relation.junction.columns.iter().filter(|c| !keys.contains(&c.name.as_str()))
 		{
 			let (name, field) = column_field(column, enums, all_tables);
 			if names.insert(name) {
@@ -1171,7 +1179,8 @@ fn register_many_to_many(
 			let keys = [relation.left.column.as_str(), relation.right_key.column.as_str()];
 			relation
 				.junction
-				.public_columns()
+				.columns
+				.iter()
 				.filter(|c| !keys.contains(&c.name.as_str()))
 				.map(|c| (column_field_name(&c.name), c.name.clone()))
 				.collect()
@@ -1217,14 +1226,10 @@ mod tests {
 	}
 
 	fn table(name: &str, columns: Vec<ColumnInfo>, foreign_keys: Vec<ForeignKey>) -> TableInfo {
-		TableInfo {
-			name: name.to_string(),
-			columns,
-			primary_keys: vec!["id".to_string()],
-			foreign_keys,
-			unique_constraints: vec![],
-			is_historical: false,
-		}
+		let mut table = TableInfo::new(name, columns);
+		table.primary_keys = vec!["id".to_string()];
+		table.foreign_keys = foreign_keys;
+		table
 	}
 
 	fn fk(column: &str, foreign_table: &str, foreign_field_name: Option<&str>) -> ForeignKey {
@@ -1304,5 +1309,99 @@ mod tests {
 			table("balances", vec![col("id")], vec![]),
 		];
 		build(&tables).expect("schema should build");
+	}
+
+	/// The lines of the body of `type {name}` (or `input`) in the SDL.
+	fn members(sdl: &str, header: &str) -> Vec<String> {
+		let rest = sdl.split(header).nth(1).unwrap_or_default();
+		let block = rest.split("\n}").next().unwrap_or_default();
+		block.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+	}
+
+	fn has(lines: &[String], prefix: &str) -> bool {
+		lines.iter().any(|l| l.starts_with(prefix))
+	}
+
+	/// What each form of `@omit` takes away of a table, and nothing else (the table on
+	/// `introspection::model::Omit`).
+	#[test]
+	fn the_omit_forms_of_a_table_shape_the_schema() {
+		let parents = table("parents", vec![col("id"), col("n")], vec![]);
+		let kids = |name: &str| {
+			table(
+				name,
+				vec![col("id"), col("parent_id")],
+				vec![fk("parent_id", "parents", Some(name))],
+			)
+		};
+		let mut all = kids("no_all_kids");
+		all.omit.all = true;
+		let mut many = kids("no_many_kids");
+		many.omit.many = true;
+		let mut filter = kids("no_filter_kids");
+		filter.omit.filter = true;
+		let mut order = kids("no_order_kids");
+		order.omit.order = true;
+		let sdl = build(&[parents, kids("kids"), all, many, filter, order])
+			.expect("schema should build")
+			.sdl();
+
+		let query = members(&sdl, "type Query implements Node {");
+		// `all`: no root connection; the row is still there.
+		assert!(has(&query, "kids(") && !has(&query, "noAllKids("), "{query:?}");
+		assert!(has(&query, "noAllKid("), "{query:?}");
+
+		let args = |field: &str| -> String {
+			query
+				.iter()
+				.find(|l| l.starts_with(&format!("{field}(")))
+				.cloned()
+				.unwrap_or_default()
+		};
+		// `filter` and `order` take their arguments (`orderByNull` and `distinct` go with the
+		// order).
+		assert!(
+			args("noFilterKids").contains("orderBy") && !args("noFilterKids").contains("filter:")
+		);
+		assert!(args("noOrderKids").contains("filter:"));
+		for gone in ["orderBy", "orderByNull", "distinct"] {
+			assert!(!args("noOrderKids").contains(gone), "{gone}: {}", args("noOrderKids"));
+		}
+		assert!(
+			!sdl.contains("NoOrderKidsOrderBy") && !sdl.contains("no_order_kids_distinct_enum")
+		);
+
+		// `many`: the parent has no connection to the child, nor a filter on its to-many relation.
+		let parent = members(&sdl, "type Parent ");
+		// (The relation fields are named by the `@foreignFieldName` of the keys.)
+		assert!(has(&parent, "kids(") && !has(&parent, "no_many_kids("), "{parent:?}");
+		let parent_filter = members(&sdl, "input ParentFilter {");
+		assert!(!has(&parent_filter, "no_many_kids"), "{parent_filter:?}");
+		assert!(
+			has(&parent_filter, "no_all_kids:") && has(&parent_filter, "no_order_kids:"),
+			"{parent_filter:?}"
+		);
+		// `filter`: the relation to it is not filtered by, and still a field.
+		assert!(!has(&parent_filter, "no_filter_kids"), "{parent_filter:?}");
+		assert!(has(&parent, "no_filter_kids(") && has(&parent, "no_order_kids("), "{parent:?}");
+	}
+
+	/// A column that omits `filter` is not in the filter, one that omits `order` is not in the
+	/// orderings, and both stay fields of the type.
+	#[test]
+	fn the_omit_forms_of_a_column_shape_the_schema() {
+		let mut no_filter = col("no_filter");
+		no_filter.omit.filter = true;
+		let mut no_order = col("no_order");
+		no_order.omit.order = true;
+		let things = table("things", vec![col("id"), no_filter, no_order], vec![]);
+		let sdl = build(&[things]).expect("schema should build").sdl();
+		let entity = members(&sdl, "type Thing ");
+		assert!(has(&entity, "noFilter:") && has(&entity, "noOrder:"), "{entity:?}");
+		let filter = members(&sdl, "input ThingFilter {");
+		assert!(!has(&filter, "noFilter:") && has(&filter, "noOrder:"), "{filter:?}");
+		let order_by = members(&sdl, "enum ThingsOrderBy {");
+		assert!(order_by.contains(&"NO_FILTER_ASC".to_string()), "{order_by:?}");
+		assert!(!order_by.contains(&"NO_ORDER_ASC".to_string()), "{order_by:?}");
 	}
 }

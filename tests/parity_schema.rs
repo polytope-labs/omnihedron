@@ -57,12 +57,75 @@ fragment T on __Type {
 }
 "#;
 
+/// The columns of the fixtures that the schema hides, as a regular expression over their names in
+/// camel case and in upper case (where a leading `_` is gone, and `_id` is left out: the fork of
+/// the plugin that builds those values skips it): `_id` and `_block_range` of every historical
+/// table, and the ones tagged `@omit` (`naming_creators.secret`, `hidden_things.secret_*`,
+/// `hidden_parts.secret_weight`).
+macro_rules! hidden {
+	(camel) => {
+		"(?:_id|_blockRange|secret|secretAmount|secretLevel|secretSeen|secretNote|secretWeight)"
+	};
+	(upper) => {
+		"(?:BLOCK_RANGE|SECRET|SECRET_AMOUNT|SECRET_LEVEL|SECRET_SEEN|SECRET_NOTE|SECRET_WEIGHT)"
+	};
+}
+
+/// The aggregates, as the names of their types and of their `orderBy` values spell them.
+macro_rules! aggregate {
+	(type) => {
+		"(?:Sum|DistinctCount|Min|Max|Average|StddevSample|StddevPopulation|VarianceSample|VariancePopulation)"
+	};
+	(value) => {
+		"(?:SUM|DISTINCT_COUNT|MIN|MAX|AVERAGE|STDDEV_SAMPLE|STDDEV_POPULATION|VARIANCE_SAMPLE|VARIANCE_POPULATION)"
+	};
+}
+
 /// Differences that are intended, as `(side, pattern, reason)`.
 ///
 /// `side` is `"rust"` for a fact only the Rust schema has and `"ts"` for one only the
 /// TypeScript schema has. `pattern` is a regular expression matched against the whole
 /// fact (see [`facts`] for the fact syntax).
 const ACCEPTED: &[(&str, &str, &str)] = &[
+	// The reference lists a column in every place a column goes, without asking whether the
+	// schema shows it: `AddAggregateTypesPlugin` walks `table.attributes` and never looks at
+	// `@omit`, `PgDistinctPlugin` only skips names that start with `_`, and the fork of
+	// `OrderByAggregatesPlugin` leaves out `_id` but not `_block_range`. So a client can read the
+	// value of a column tagged `@omit` (`aggregates { max { secret } }` under a filter on `id`,
+	// `orderBy: PARTS_MAX_SECRET_WEIGHT_ASC` and the cursor, `distinct: [SECRET]`), and compare it
+	// (`having`, the `aggregates` filter of a relation). This service offers none of them for a
+	// column it hides: see the migration guide, section 5.2.
+	(
+		"ts",
+		concat!(r"^field \w+", aggregate!(type), r"Aggregates\.", hidden!(camel), r": \w+!?$"),
+		"aggregate types do not offer a column the schema hides",
+	),
+	(
+		"ts",
+		concat!(r"^input \w+", aggregate!(type), r"AggregateFilter\.", hidden!(camel), r": \w+$"),
+		"the aggregates filter of a relation does not offer a column the schema hides",
+	),
+	(
+		"ts",
+		concat!(r"^input \w+Having", aggregate!(type), r"Input\.", hidden!(camel), r": \w+$"),
+		"`having` does not compare an aggregate of a column the schema hides",
+	),
+	(
+		"ts",
+		concat!(
+			r"^enum \w+OrderBy\.\w+_",
+			aggregate!(value),
+			"_",
+			hidden!(upper),
+			r"_(?:ASC|DESC)$"
+		),
+		"no `orderBy` value for an aggregate of a column the schema hides",
+	),
+	(
+		"ts",
+		concat!(r"^enum \w+_distinct_enum\.", hidden!(upper), "$"),
+		"`distinct` does not name a column the schema hides",
+	),
 	// GraphQL introspection meta-types follow the spec version of each engine
 	// (`specifiedByURL` vs `specifiedByUrl`, `isOneOf`, `includeDeprecated` nullability).
 	(

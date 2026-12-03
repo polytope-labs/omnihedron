@@ -744,14 +744,11 @@ mod tests {
 		if historical {
 			columns.push(column("_block_range", "int8range"));
 		}
-		TableInfo {
-			name: name.to_string(),
-			columns,
-			primary_keys: vec!["id".to_string()],
-			foreign_keys,
-			unique_constraints: vec![],
-			is_historical: historical,
-		}
+		let mut table = TableInfo::new(name, columns);
+		table.primary_keys = vec!["id".to_string()];
+		table.foreign_keys = foreign_keys;
+		table.is_historical = historical;
+		table
 	}
 
 	/// `fills` reference `orders` twice: by a required `order_id` (the `fills` of an order)

@@ -16,8 +16,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::model::{
-	ColumnInfo, EnumInfo, ForeignKey, SearchFunction, SmartTags, TableInfo, TableKeyTags, Tags,
-	UniqueConstraint, is_internal_column, is_internal_table,
+	ColumnInfo, EnumInfo, ForeignKey, Omit, SearchFunction, SmartTags, TableInfo, TableKeyTags,
+	Tags, UniqueConstraint, is_internal_table,
 };
 use crate::schema::inflector::{pg_enum_type_to_gql_name, search_field_name};
 use anyhow::Result;
@@ -55,41 +55,65 @@ const CLASSES: &str = r#"
 struct ListedTable {
 	name: String,
 	tags: Tags,
+	omit: Omit,
 	comment: Option<String>,
 }
 
 /// List the tables of `schema` that the GraphQL schema exposes: everything except SubQuery's
-/// internal tables, tables tagged `@omit` and `@enum` tables.
+/// internal tables, tables tagged `@omit`, `@enum` tables and tables the role cannot `SELECT`.
+///
+/// A materialized view, a foreign table and a partitioned table are exposed as a table is, as in
+/// the reference service. A table the role cannot read is not: the reference publishes its
+/// structure and then fails every query with `permission denied`, which is a schema that offers
+/// what it cannot serve.
 ///
 /// This is the one definition of "the schema's tables". [`introspect_schema`]
 /// builds from it and [`count_tables`] counts it, so a count taken later can be
 /// compared with the number of tables the live schema was built from.
-async fn list_tables(client: &tokio_postgres::Client, schema: &str) -> Result<Vec<ListedTable>> {
+///
+/// `log` says whether to warn about what is left out or odd about it: the build does, a health
+/// check that counts the tables does not.
+async fn list_tables(
+	client: &tokio_postgres::Client,
+	schema: &str,
+	log: bool,
+) -> Result<Vec<ListedTable>> {
 	let rows = client
 		.query(
 			&format!(
-				"WITH {CLASSES} SELECT class.relname, obj_description(class.oid, 'pg_class') AS comment \
+				"WITH {CLASSES} SELECT class.relname, obj_description(class.oid, 'pg_class') AS comment, \
+				 has_table_privilege(class.oid, 'SELECT') AS readable \
 				 FROM class ORDER BY class.relname"
 			),
 			&[&schema],
 		)
 		.await?;
 
-	Ok(rows
-		.iter()
-		.map(|r| {
-			let comment: Option<String> = r.get("comment");
-			let tags = comment.as_deref().map(Tags::parse).unwrap_or_default();
-			ListedTable { name: r.get("relname"), tags, comment }
-		})
-		.filter(|t| !is_internal_table(&t.name) && !t.tags.omits("read") && !t.tags.has("enum"))
-		.collect())
+	let mut listed = Vec::new();
+	for r in &rows {
+		let comment: Option<String> = r.get("comment");
+		let name: String = r.get("relname");
+		let tags = comment.as_deref().map(Tags::parse).unwrap_or_default();
+		let omit =
+			if log { Omit::of(&tags, format_args!("table {name}")) } else { Omit::parse(&tags) };
+		if is_internal_table(&name) || omit.read || tags.has("enum") {
+			continue;
+		}
+		if !r.get::<_, bool>("readable") {
+			if log {
+				warn!(table = %name, "The database role cannot SELECT from the table — it is not exposed");
+			}
+			continue;
+		}
+		listed.push(ListedTable { name, tags, omit, comment });
+	}
+	Ok(listed)
 }
 
 /// Count the tables [`introspect_schema`] returns for `schema`, without
 /// introspecting them.
 pub async fn count_tables(client: &tokio_postgres::Client, schema: &str) -> Result<usize> {
-	Ok(list_tables(client, schema).await?.len())
+	Ok(list_tables(client, schema, false).await?.len())
 }
 
 /// What a GraphQL schema is built from.
@@ -122,7 +146,7 @@ async fn introspect_schema(
 		enums.iter().map(|e| (e.pg_type_name.clone(), e.display_name.clone())).collect();
 
 	// ── 1. List tables (with table comments for smart tags) ─────────────────
-	let listed = list_tables(client, schema).await?;
+	let listed = list_tables(client, schema, true).await?;
 	debug!(schema, table_count = listed.len(), "Introspecting tables");
 	for table in listed.iter().filter(|t| t.tags.has("name")) {
 		warn!(
@@ -140,10 +164,9 @@ async fn introspect_schema(
 	for table in &listed {
 		let mut cols = columns.remove(&table.name).unwrap_or_default();
 		let table_constraints = constraints.remove(&table.name).unwrap_or_default();
-		let keys = table
-			.comment
-			.as_deref()
-			.map_or_else(TableKeyTags::default, |comment| TableKeyTags::parse(comment, schema));
+		let keys = table.comment.as_deref().map_or_else(TableKeyTags::default, |comment| {
+			TableKeyTags::parse(comment, schema, &table.name)
+		});
 
 		for col in &mut cols {
 			col.is_unique = unique_columns.contains(&(table.name.clone(), col.name.clone()));
@@ -199,7 +222,7 @@ async fn introspect_schema(
 
 		// SubQuery declares the relations of historical tables in the table comment (such a
 		// table has no foreign key constraint).
-		for declared in keys.foreign_keys {
+		for declared in keys.foreign_keys.into_iter().filter(|fk| !fk.tags.omit.read) {
 			if let Some(fk) = foreign_keys.iter_mut().find(|fk| fk.column == declared.column) {
 				// A real constraint exists — the comment only adds its tags.
 				fk.smart_tags.field_name =
@@ -211,6 +234,12 @@ async fn introspect_schema(
 					.foreign_single_field_name
 					.take()
 					.or(declared.tags.foreign_single_field_name);
+				// What the comment omits, the constraint omits too.
+				fk.smart_tags.omit = Omit {
+					many: fk.smart_tags.omit.many || declared.tags.omit.many,
+					filter: fk.smart_tags.omit.filter || declared.tags.omit.filter,
+					..fk.smart_tags.omit
+				};
 			} else {
 				foreign_keys.push(ForeignKey {
 					constraint_name: format!("{}_{}_fkey_virtual", table.name, declared.column),
@@ -232,15 +261,12 @@ async fn introspect_schema(
 			foreign_keys.retain(|fk| seen.insert((fk.column.clone(), fk.foreign_table.clone())));
 		}
 
-		let is_historical = cols.iter().any(|c| c.name == "_block_range");
-		tables.push(TableInfo {
-			name: table.name.clone(),
-			columns: cols,
-			primary_keys,
-			foreign_keys,
-			unique_constraints,
-			is_historical,
-		});
+		let mut info = TableInfo::new(&table.name, cols);
+		info.primary_keys = primary_keys;
+		info.foreign_keys = foreign_keys;
+		info.unique_constraints = unique_constraints;
+		info.omit = table.omit;
+		tables.push(info);
 	}
 
 	resolve_declared_foreign_columns(&mut tables);
@@ -272,9 +298,7 @@ fn resolve_declared_foreign_columns(tables: &mut [TableInfo]) {
 fn drop_unusable_foreign_keys(tables: &mut [TableInfo]) {
 	let known: HashMap<String, TableInfo> =
 		tables.iter().map(|t| (t.name.clone(), t.clone())).collect();
-	let usable = |table: &TableInfo, column: &str| {
-		table.column(column).is_some_and(|c| !c.omitted) && !is_internal_column(column)
-	};
+	let usable = |table: &TableInfo, column: &str| table.column(column).is_some();
 	for table in tables.iter_mut() {
 		let own = table.clone();
 		table.foreign_keys.retain(|fk| {
@@ -283,9 +307,10 @@ fn drop_unusable_foreign_keys(tables: &mut [TableInfo]) {
 					table = %own.name,
 					column = %fk.column,
 					foreign_table = %fk.foreign_table,
-					"Foreign key references a table that does not exist in this schema — \
-					 skipping the relation. Check for a stale @foreignKey smart tag left behind \
-					 by an entity rename or removal."
+					"Foreign key references a table that is not exposed (it does not exist in \
+					 this schema, is omitted, or cannot be read) — skipping the relation. Check \
+					 for a stale @foreignKey smart tag left behind by an entity rename or \
+					 removal."
 				);
 				return false;
 			};
@@ -309,7 +334,10 @@ fn drop_unusable_foreign_keys(tables: &mut [TableInfo]) {
 ///
 /// These are PostgreSQL functions matching the pattern:
 /// `search_{hash}(search text) RETURNS SETOF table`
-/// with a `@name search_{table}` comment.
+/// with a `@name search_{table}` comment. Like PostGraphile, which only serves stable functions as
+/// queries, a function is left out when it is volatile (it may write), takes anything but one text
+/// argument (the one thing the search field passes), returns the table of another schema, or
+/// omits `execute`.
 async fn introspect_search_functions(
 	client: &tokio_postgres::Client,
 	schema: &str,
@@ -327,8 +355,13 @@ async fn introspect_search_functions(
             LEFT JOIN pg_class c ON rt.typrelid = c.oid
             WHERE n.nspname = $1
               AND p.proretset = true
+              AND p.provolatile <> 'v'
+              AND p.pronargs = 1
+              AND p.proargtypes[0] IN ('text'::regtype, 'varchar'::regtype)
               AND c.relname IS NOT NULL
+              AND c.relnamespace = p.pronamespace
               AND obj_description(p.oid, 'pg_proc') LIKE '@name search_%'
+            ORDER BY p.proname, pg_get_function_identity_arguments(p.oid)
             "#,
 			&[&schema],
 		)
@@ -343,6 +376,9 @@ async fn introspect_search_functions(
 
 			// The function is exposed under the camel-cased `@name`.
 			let tags = Tags::parse(comment.as_deref()?);
+			if Omit::of(&tags, format_args!("function {pg_name}")).execute {
+				return None;
+			}
 			let graphql_name = search_field_name(tags.value("name")?.trim());
 
 			Some(SearchFunction { pg_name, graphql_name, returns_table })
@@ -456,10 +492,11 @@ async fn fetch_columns(
 		let comment: Option<String> = r.get("comment");
 		let tags = comment.as_deref().map(Tags::parse).unwrap_or_default();
 		let table_name: String = r.get("table_name");
+		let column_name: String = r.get("column_name");
 		if tags.has("name") {
 			warn!(
 				table = %table_name,
-				column = %r.get::<_, String>("column_name"),
+				column = %column_name,
 				"@name on a column is not supported — its GraphQL names are made from the \
 				 database name, so they differ from the reference service's"
 			);
@@ -467,7 +504,7 @@ async fn fetch_columns(
 		if r.get::<_, bool>("is_domain") {
 			warn!(
 				table = %table_name,
-				column = %r.get::<_, String>("column_name"),
+				column = %column_name,
 				domain = %r.get::<_, String>("type_name"),
 				"Domain type — exposed as the type it is based on; the reference service names a \
 				 scalar after the domain"
@@ -481,8 +518,9 @@ async fn fetch_columns(
 			let reasons: Vec<&str> = tags.values("deprecated").collect();
 			(tags.has("deprecated")).then(|| reasons.join("\n"))
 		};
+		let omit = Omit::of(&tags, format_args!("column {table_name}.{column_name}"));
 		by_table.entry(table_name).or_default().push(ColumnInfo {
-			name: r.get("column_name"),
+			name: column_name,
 			pg_type,
 			udt_name,
 			sql_type: r.get("sql_type"),
@@ -490,7 +528,7 @@ async fn fetch_columns(
 			ordinal_position: r.get("position"),
 			enum_display_name,
 			is_unique: false,
-			omitted: tags.omits("read"),
+			omit,
 			deprecation,
 		});
 	}
@@ -556,8 +594,12 @@ async fn fetch_constraints(
 	let mut by_table: HashMap<String, Vec<Constraint>> = HashMap::new();
 	for r in &rows {
 		let comment: Option<String> = r.get("comment");
-		let tags = comment.as_deref().map(Tags::parse).unwrap_or_default();
-		if tags.omits("read") {
+		let name: String = r.get("name");
+		let smart_tags = comment
+			.as_deref()
+			.map(|comment| SmartTags::from_comment(comment, &name))
+			.unwrap_or_default();
+		if smart_tags.omit.read {
 			continue;
 		}
 		let kind = match r.get::<_, String>("kind").as_str() {
@@ -569,10 +611,10 @@ async fn fetch_constraints(
 			},
 		};
 		by_table.entry(r.get("table_name")).or_default().push(Constraint {
-			name: r.get("name"),
+			name,
 			kind,
 			columns: r.get("columns"),
-			tags: comment.as_deref().map(SmartTags::from_comment).unwrap_or_default(),
+			tags: smart_tags,
 		});
 	}
 	Ok(by_table)
@@ -616,25 +658,24 @@ mod tests {
 
 	fn table(name: &str, fks: &[(&str, &str)]) -> TableInfo {
 		let column = |name: &str| ColumnInfo { name: name.to_string(), ..Default::default() };
-		TableInfo {
-			name: name.to_string(),
-			columns: std::iter::once(column("id"))
+		let mut table = TableInfo::new(
+			name,
+			std::iter::once(column("id"))
 				.chain(fks.iter().map(|(col, _)| column(col)))
 				.collect(),
-			primary_keys: vec!["id".to_string()],
-			foreign_keys: fks
-				.iter()
-				.map(|(col, foreign)| ForeignKey {
-					constraint_name: format!("{name}_{col}_fkey_virtual"),
-					column: col.to_string(),
-					foreign_table: foreign.to_string(),
-					foreign_column: "id".to_string(),
-					smart_tags: SmartTags::default(),
-				})
-				.collect(),
-			unique_constraints: vec![],
-			is_historical: true,
-		}
+		);
+		table.primary_keys = vec!["id".to_string()];
+		table.foreign_keys = fks
+			.iter()
+			.map(|(col, foreign)| ForeignKey {
+				constraint_name: format!("{name}_{col}_fkey_virtual"),
+				column: col.to_string(),
+				foreign_table: foreign.to_string(),
+				foreign_column: "id".to_string(),
+				smart_tags: SmartTags::default(),
+			})
+			.collect();
+		table
 	}
 
 	#[test]
@@ -652,11 +693,33 @@ mod tests {
 		assert_eq!(tables[1].foreign_keys[0].foreign_table, "request_v2s");
 	}
 
+	/// A key through a column the schema hides is no relation: neither side could name the column.
 	#[test]
 	fn drops_foreign_keys_on_omitted_columns() {
-		let mut tables =
-			vec![table("children", &[("parent_id", "parents")]), table("parents", &[])];
-		tables[0].columns[1].omitted = true;
+		let omitted = |mut column: ColumnInfo| {
+			column.omit.read = true;
+			column
+		};
+		let mut children = table("children", &[("parent_id", "parents")]);
+		let foreign_keys = children.foreign_keys.clone();
+		let columns = children
+			.columns
+			.iter()
+			.cloned()
+			.map(|c| if c.name == "parent_id" { omitted(c) } else { c });
+		children = TableInfo::new("children", columns.collect());
+		children.foreign_keys = foreign_keys;
+		let mut tables = vec![children, table("parents", &[])];
+		drop_unusable_foreign_keys(&mut tables);
+		assert!(tables[0].foreign_keys.is_empty());
+
+		// The same on the referenced side.
+		let mut parents = table("parents", &[]);
+		parents = TableInfo::new(
+			"parents",
+			parents.columns.iter().cloned().map(|c| omitted(c)).collect(),
+		);
+		let mut tables = vec![table("children", &[("parent_id", "parents")]), parents];
 		drop_unusable_foreign_keys(&mut tables);
 		assert!(tables[0].foreign_keys.is_empty());
 	}
@@ -669,6 +732,103 @@ mod tests {
 		tables[1].primary_keys = vec!["code".to_string()];
 		resolve_declared_foreign_columns(&mut tables);
 		assert_eq!(tables[0].foreign_keys[0].foreign_column, "code");
+	}
+
+	use crate::schema::testing::Scratch;
+
+	/// Which tables a scratch schema exposes, by name.
+	fn names(read: &Introspection) -> Vec<&str> {
+		read.tables.iter().map(|t| t.name.as_str()).collect()
+	}
+
+	/// Materialized views and partitioned tables are exposed as tables are, as in the reference
+	/// service; a partition is not (its parent is). The tables come in the order of their names.
+	#[tokio::test]
+	async fn the_relations_the_reference_exposes_are_exposed() {
+		let ddl = "CREATE TABLE {s}.plain (id text PRIMARY KEY, n int); \
+			CREATE VIEW {s}.a_view AS SELECT id, n FROM {s}.plain; \
+			CREATE MATERIALIZED VIEW {s}.a_matview AS SELECT id, n FROM {s}.plain; \
+			CREATE TABLE {s}.parted (id int, v int) PARTITION BY RANGE (id); \
+			CREATE TABLE {s}.parted_1 PARTITION OF {s}.parted FOR VALUES FROM (0) TO (10); \
+			CREATE UNLOGGED TABLE {s}.unlogged (id int); \
+			CREATE TABLE {s}.__hidden (id int);";
+		let Some(scratch) = Scratch::create("kinds", ddl, 1).await else { return };
+		let read = scratch.introspect().await;
+		scratch.remove().await;
+		assert_eq!(names(&read), ["a_matview", "a_view", "parted", "plain"]);
+	}
+
+	/// A table the role cannot read is not exposed: the reference publishes its structure and then
+	/// fails every query on it.
+	#[tokio::test]
+	async fn a_table_the_role_cannot_read_is_not_exposed() {
+		let ddl = "CREATE TABLE {s}.open (id text PRIMARY KEY); \
+			CREATE TABLE {s}.closed (id text PRIMARY KEY, open_id text REFERENCES {s}.open (id)); \
+			CREATE TABLE {s}.child (id text PRIMARY KEY, closed_id text REFERENCES {s}.closed (id), \
+			  open_id text REFERENCES {s}.open (id));";
+		let Some(scratch) = Scratch::create("grants", ddl, 1).await else { return };
+		let role = format!("omni_reader_{}", std::process::id());
+		scratch
+			.execute(&format!(
+				"DROP ROLE IF EXISTS {role}; CREATE ROLE {role} LOGIN PASSWORD 'pw'; \
+				 GRANT USAGE ON SCHEMA {{s}} TO {role}; \
+				 GRANT SELECT ON {{s}}.open, {{s}}.child TO {role};"
+			))
+			.await;
+		let db = crate::config::DbConfig {
+			user: role.clone(),
+			password: "pw".into(),
+			..crate::db::pool::test_database()
+		};
+		let cfg = crate::db::pool::test_config(1);
+		let pool = crate::db::create_pool(&db, &cfg, false).unwrap();
+		let read = introspect(&pool, &scratch.name).await.unwrap();
+		let all = scratch.introspect().await;
+		drop(pool);
+		scratch.remove().await;
+		crate::db::pool::test_admin()
+			.await
+			.batch_execute(&format!("DROP ROLE {role}"))
+			.await
+			.unwrap();
+
+		assert_eq!(names(&all), ["child", "closed", "open"]);
+		assert_eq!(names(&read), ["child", "open"]);
+		// A relation to the table it cannot read is gone with it.
+		let child = read.tables.iter().find(|t| t.name == "child").unwrap();
+		let keys: Vec<_> = child.foreign_keys.iter().map(|fk| fk.foreign_table.as_str()).collect();
+		assert_eq!(keys, ["open"]);
+	}
+
+	/// Only a function the reference serves as a query, and the search field can call, is a search
+	/// function: stable, one text argument, a table of its own schema, not omitted.
+	#[tokio::test]
+	async fn only_a_function_that_can_be_a_search_field_is_one() {
+		let ddl = "CREATE TABLE {s}.books (id text PRIMARY KEY, title text); \
+			CREATE FUNCTION {s}.search_good(search text) RETURNS SETOF {s}.books \
+			  LANGUAGE sql STABLE AS $$ SELECT * FROM {s}.books $$; \
+			COMMENT ON FUNCTION {s}.search_good(text) IS '@name search_books'; \
+			CREATE FUNCTION {s}.search_volatile(search text) RETURNS SETOF {s}.books \
+			  LANGUAGE sql VOLATILE AS $$ SELECT * FROM {s}.books $$; \
+			COMMENT ON FUNCTION {s}.search_volatile(text) IS '@name search_volatile'; \
+			CREATE FUNCTION {s}.search_two(search text, more int) RETURNS SETOF {s}.books \
+			  LANGUAGE sql STABLE AS $$ SELECT * FROM {s}.books $$; \
+			COMMENT ON FUNCTION {s}.search_two(text, int) IS '@name search_two'; \
+			CREATE FUNCTION {s}.search_number(search int) RETURNS SETOF {s}.books \
+			  LANGUAGE sql STABLE AS $$ SELECT * FROM {s}.books $$; \
+			COMMENT ON FUNCTION {s}.search_number(int) IS '@name search_number'; \
+			CREATE FUNCTION {s}.search_omitted(search text) RETURNS SETOF {s}.books \
+			  LANGUAGE sql STABLE AS $$ SELECT * FROM {s}.books $$; \
+			COMMENT ON FUNCTION {s}.search_omitted(text) IS E'@name search_omitted\\n@omit'; \
+			CREATE FUNCTION {s}.search_plain(search text) RETURNS SETOF {s}.books \
+			  LANGUAGE sql STABLE AS $$ SELECT * FROM {s}.books $$;";
+		let Some(scratch) = Scratch::create("search", ddl, 1).await else { return };
+		let read = scratch.introspect().await;
+		scratch.remove().await;
+		let found: Vec<_> = read.search_functions.iter().map(|f| f.pg_name.as_str()).collect();
+		assert_eq!(found, ["search_good"]);
+		assert_eq!(read.search_functions[0].graphql_name, "searchBooks");
+		assert_eq!(read.search_functions[0].returns_table, "books");
 	}
 
 	/// Introspection used to hold one connection and ask the pool for a second: with a pool of one

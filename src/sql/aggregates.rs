@@ -32,7 +32,7 @@ use serde_json::Value;
 
 use crate::{
 	introspection::{
-		model::{ColumnInfo, TableInfo, is_internal_column},
+		model::{ColumnInfo, TableInfo},
 		types::pg_type_to_graphql,
 	},
 	schema::inflector::{column_enum_name, column_field_name},
@@ -374,16 +374,15 @@ pub struct AggregateTable {
 	/// The database table name.
 	pub table: String,
 	pub specs: &'static Specs,
-	/// Every column, `_id` and `_block_range` included: `AddAggregateTypesPlugin.js` walks
-	/// `table.attributes` and never looks at `omit`. Columns whose field name collides with
-	/// an earlier one are dropped, as `async-graphql` panics on a duplicate field.
+	/// The columns the schema exposes. `AddAggregateTypesPlugin.js` walks `table.attributes` and
+	/// never looks at `omit`, so the reference also aggregates `@omit` columns, `_id` and
+	/// `_block_range`: a leak, which is not copied (see `tests/parity_schema.rs`).
 	pub columns: Vec<AggColumn>,
 	pub group_by: Vec<GroupBy>,
 }
 
 impl AggregateTable {
 	pub fn new(table: &TableInfo, specs: &'static Specs) -> Self {
-		let mut fields = HashSet::new();
 		let columns = table
 			.columns
 			.iter()
@@ -393,20 +392,17 @@ impl AggregateTable {
 				kind: PgKind::of(c),
 				deprecation: c.deprecation.clone(),
 			})
-			.filter(|c| fields.insert(c.field.clone()))
 			.collect();
 
-		// `AddGroupByAggregateEnumValuesForColumnsPlugin.js`: no omitted column ("grouping
-		// requires ordering") and no unique one ("no point grouping by something unique").
+		// `AddGroupByAggregateEnumsPlugin.js` makes no enum for a table that omits `order`, and
+		// `AddGroupByAggregateEnumValuesForColumnsPlugin.js` no value for a column that does
+		// ("grouping requires ordering") or for a unique one ("no point grouping by something
+		// unique").
 		let mut values = HashSet::new();
 		let mut group_by = Vec::new();
-		for column in &table.columns {
+		for column in table.columns.iter().filter(|_| !table.omit.order) {
 			let value = column_enum_name(&column.name);
-			if is_internal_column(&column.name) ||
-				column.omitted ||
-				column.is_unique ||
-				!values.insert(value.clone())
-			{
+			if column.omit.order || column.is_unique || !values.insert(value.clone()) {
 				continue;
 			}
 			group_by.push(GroupBy {
@@ -639,12 +635,9 @@ mod tests {
 			.into_iter()
 			.map(|c| ColumnInfo { is_unique: unique.contains(&c.name.as_str()), ..c })
 			.collect();
-		TableInfo {
-			name: "events".to_string(),
-			columns,
-			primary_keys: primary_keys.iter().map(|c| c.to_string()).collect(),
-			..Default::default()
-		}
+		let mut table = TableInfo::new("events", columns);
+		table.primary_keys = primary_keys.iter().map(|c| c.to_string()).collect();
+		table
 	}
 
 	fn spec(id: &str) -> &'static AggregateSpec {
@@ -875,17 +868,45 @@ mod tests {
 	}
 
 	#[test]
-	fn distinct_count_sees_internal_columns() {
+	fn aggregates_see_only_the_exposed_columns() {
+		let omitted = ColumnInfo {
+			omit: crate::introspection::model::Omit { read: true, ..Default::default() },
+			..column("secret", "int4")
+		};
 		let t = table(
-			vec![column("id", "text"), column("_id", "uuid"), column("_block_range", "int8range")],
+			vec![
+				column("id", "text"),
+				column("_id", "uuid"),
+				column("_block_range", "int8range"),
+				column("score", "int4"),
+				omitted,
+			],
 			&["_id"],
 			&[],
 		);
 		let at = AggregateTable::new(&t, Specs::new(true));
-		let fields: Vec<_> =
-			at.columns_of(spec("distinctCount")).map(|c| c.field.as_str()).collect();
-		assert_eq!(fields, ["id", "_id", "_blockRange"]);
-		assert_eq!(at.columns_of(spec("sum")).count(), 0);
+		// The reference aggregates `_id`, `_block_range` and the `@omit` column too, and so lets
+		// a client read a value the schema hides: `max { secret }`.
+		let fields =
+			|id: &str| -> Vec<_> { at.columns_of(spec(id)).map(|c| c.field.as_str()).collect() };
+		assert_eq!(fields("distinctCount"), ["id", "score"]);
+		assert_eq!(fields("max"), ["score"]);
+		assert!(at.column("secret").is_none() && at.column("blockRange").is_none());
+	}
+
+	/// A column that omits `order` is not grouped by, and a table that omits it has no `groupBy`
+	/// at all; what a column or table omits otherwise changes nothing here.
+	#[test]
+	fn omitting_order_removes_group_by_values() {
+		let mut columns =
+			vec![column("id", "text"), column("kind", "text"), column("note", "text")];
+		columns[1].omit.order = true;
+		columns[2].omit.filter = true;
+		let mut t = table(columns, &["id"], &["id"]);
+		let at = AggregateTable::new(&t, Specs::new(true));
+		assert_eq!(at.group_by.iter().map(|g| g.value.as_str()).collect::<Vec<_>>(), ["NOTE"]);
+		t.omit.order = true;
+		assert!(AggregateTable::new(&t, Specs::new(true)).group_by.is_empty());
 	}
 
 	/// `having_sql` nests a pair of parentheses at every level, as TS does; they do not change

@@ -272,6 +272,11 @@ Here the TypeScript service has a defect that omnihedron does not copy.
 | `--query-timeout 0` (or an empty value), `--max-connection 0` | Accepted. PostgreSQL reads a statement timeout of 0 as no timeout, and a pool of no connections never answers. | Refused at startup: both must be at least 1 |
 | A full-text `search` that is very long or nests groups deeply | No limit (`pg-tsquery`) | At most 500 characters and 16 levels of `(…)` or `[…]`, with an error that names the limit |
 | `--query-depth-limit` and an operation named `IntrospectionQuery` | Skips every operation with that name, whatever it selects | Skips it only when it selects nothing but `__schema`, `__type` and `__typename` |
+| A column the schema hides: tagged `@omit`, or the internal `_id` and `_block_range` | Still offered in the aggregate types (`aggregates { max { secret } }`, `distinctCount { _id }`), in `having`, in `distinct` (an `@omit` column that does not start with `_`), in the `aggregates` filter of a relation and in the `orderBy` values that aggregate a related table's columns. A client can read the value of a hidden column: `aggregates { max { secret } }` under a filter on `id`, or the cursor of `orderBy: PARTS_MAX_SECRET_WEIGHT_ASC`. | Offered nowhere. A hidden column is in no type, field, argument or value of the schema. `tests/test_hidden.rs` checks the whole introspected schema. |
+| `@omit update, read` (a space after the comma) | Reads ` read`: hides nothing | Trims the words of the list: hides the column. A word that is not a permission is ignored, with a warning. |
+| `rowCountEstimate` | Every table of the schema: `_metadata_*`, tables tagged `@omit` and `@enum` included | The tables the schema exposes |
+| A table the database role cannot `SELECT` | In the schema, and every query on it fails with `permission denied` | Not in the schema, as in 1.0.16. A warning at start names the table. |
+| A function with a `@name search_…` comment | A volatile one is a mutation (this service has none). One with other arguments is a field with those arguments. One that returns the table of another schema is matched by the table's name alone. | A search field only when the function is stable, takes one `text` argument, returns a table of its own schema and does not omit `execute`. Any other is left out. |
 
 ### 5.3 Known remaining differences
 
@@ -290,7 +295,7 @@ SubQuery never generates these. omnihedron logs a warning at startup when it mee
 
 | Feature | What happens |
 |---|---|
-| Composite foreign keys | The relation is skipped |
+| Composite foreign keys | The relation is skipped, with a warning |
 | The `@name` smart tag on a table or column | Ignored. Names are made from the database name. |
 | PostgreSQL domain types | Exposed as the type the domain is based on |
 

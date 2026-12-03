@@ -152,23 +152,18 @@ fn relation_names_match_the_reference() {
 				field_name: tag("fieldName"),
 				foreign_field_name: tag("foreignFieldName"),
 				foreign_single_field_name: tag("foreignSingleFieldName"),
+				..Default::default()
 			},
 			..Default::default()
 		};
-		let parent_table = TableInfo { name: parent.to_string(), ..Default::default() };
+		let parent_table = TableInfo::new(parent, vec![]);
 		// A unique key gives the single field, any other the connection.
-		let unique_child = TableInfo {
-			name: child.to_string(),
-			columns: vec![column(fk_column, true)],
-			foreign_keys: vec![fk.clone()],
-			..Default::default()
+		let child_table = |unique| {
+			let mut table = TableInfo::new(child, vec![column(fk_column, unique)]);
+			table.foreign_keys = vec![fk.clone()];
+			table
 		};
-		let many_child = TableInfo {
-			name: child.to_string(),
-			columns: vec![column(fk_column, false)],
-			foreign_keys: vec![fk.clone()],
-			..Default::default()
-		};
+		let (unique_child, many_child) = (child_table(true), child_table(false));
 		let id = format!("{child}.{fk_column} -> {parent} {tags}");
 		[
 			diff("forward", &id, forward, forward_relation_name(&many_child, &fk)),
@@ -204,23 +199,17 @@ fn the_filter_and_the_field_agree_unless_the_key_is_only_an_index() {
 		foreign_table: "test_authors".to_string(),
 		..Default::default()
 	};
-	let parent = TableInfo { name: "test_authors".to_string(), ..Default::default() };
+	let parent = TableInfo::new("test_authors", vec![]);
 	// A unique index, no constraint: the relation field is the single one, the filter the
 	// "many" one (that is what the reference service does).
-	let child = TableInfo {
-		name: "test_author_profiles".to_string(),
-		columns: vec![column("author_id", true)],
-		..Default::default()
-	};
+	let child = TableInfo::new("test_author_profiles", vec![column("author_id", true)]);
 	assert_eq!(backward_relation_name(&parent, &child, &fk), "authoredTestAuthorProfile");
 	assert_eq!(backward_relation_filter_name(&parent, &child, &fk), "authoredTestAuthorProfiles");
 	// A unique constraint: both are the single one.
-	let child = TableInfo {
-		unique_constraints: vec![crate::introspection::model::UniqueConstraint {
-			columns: vec!["author_id".to_string()],
-		}],
-		..child
-	};
+	let mut child = child;
+	child.unique_constraints = vec![crate::introspection::model::UniqueConstraint {
+		columns: vec!["author_id".to_string()],
+	}];
 	assert_eq!(backward_relation_filter_name(&parent, &child, &fk), "authoredTestAuthorProfile");
 }
 

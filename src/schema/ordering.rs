@@ -30,6 +30,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use tracing::warn;
+
 use crate::{
 	introspection::model::{ColumnInfo, ForeignKey, TableInfo},
 	schema::inflector::{
@@ -66,7 +68,7 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 		item: OrderItem { alias: None, specs: vec![], unique: false },
 	}];
 
-	for column in table.public_columns() {
+	for column in table.columns.iter().filter(|c| !c.omit.order) {
 		let base = column_enum_name(&column.name);
 		let spec = |ascending| OrderSpec {
 			expr: column_expr(&column.name),
@@ -97,7 +99,7 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 						.map(|key| OrderSpec {
 							expr: column_expr(key),
 							ascending,
-							wide: table.column(key).is_some_and(is_wide),
+							wide: table.column_even_if_hidden(key).is_some_and(is_wide),
 						})
 						.collect(),
 					unique: true,
@@ -148,11 +150,25 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 		}
 	}
 
+	// Two values with one name (relations that inflect alike, columns whose enum names are the
+	// same) are one value of the enum, and the first is the one that means something: the enum
+	// and the resolvers read this list and no other.
+	let mut seen = HashSet::new();
+	let before = values.len();
+	values.retain(|v| seen.insert(v.name.clone()));
+	if values.len() < before {
+		warn!(
+			table = %table.name,
+			dropped = before - values.len(),
+			"orderBy values share a name with an earlier one — only the first of each is kept"
+		);
+	}
 	values
 }
 
-/// The `distinct` enum of `table`: `COLUMN` for every column whose name does not start
-/// with `_` (`PgDistinctPlugin.ts`), upper-cased like the plugin does it.
+/// The `distinct` enum of `table`: `COLUMN` for every exposed column whose name does not start
+/// with `_` (`PgDistinctPlugin.ts`), upper-cased like the plugin does it. The plugin does not
+/// look at `@omit`, so it lists the columns the schema hides; those are left out here.
 pub fn distinct_values(table: &TableInfo) -> Vec<String> {
 	let mut seen = HashSet::new();
 	table
@@ -162,6 +178,15 @@ pub fn distinct_values(table: &TableInfo) -> Vec<String> {
 		.map(|c| to_screaming_snake(&c.name))
 		.filter(|name| seen.insert(name.clone()))
 		.collect()
+}
+
+/// The name of the `distinct` enum of `table`, which PostGraphile makes from the table's name in
+/// the database. A table that omits `order` has none (`PgDistinctPlugin.ts`), and neither has one
+/// with no column to list: an enum without values is not valid GraphQL. Nothing then takes a
+/// `distinct` argument.
+pub fn distinct_enum(table: &TableInfo) -> Option<String> {
+	(!table.omit.order && !distinct_values(table).is_empty())
+		.then(|| format!("{}_distinct_enum", table.name))
 }
 
 /// The column a `distinct` value stands for. The plugin lower-cases the value and
@@ -198,7 +223,7 @@ fn aggregate_values(
 	);
 	// `--aggregate=false` empties the specs but keeps the count.
 	for spec in Specs::new(ctx.aggregates).aggregates {
-		for column in child.columns.iter().filter(|c| c.name != "_id") {
+		for column in &child.columns {
 			let aggregate = spec.expression(&format!("_agg.\"{}\"", column.name));
 			values.extend(directed(
 				&constant_case(&format!("{relation}-{}-{}", spec.id, column.name)),
@@ -211,7 +236,7 @@ fn aggregate_values(
 	values
 }
 
-/// `{PREFIX}__{COLUMN}_ASC/DESC` for every public column of `related`
+/// `{PREFIX}__{COLUMN}_ASC/DESC` for every exposed column of `related` that may be ordered by
 /// (`pg-order-by-related`): the value of the column in the one related row.
 fn related_column_values(
 	prefix: &str,
@@ -220,7 +245,7 @@ fn related_column_values(
 	schema: &str,
 ) -> Vec<OrderValue> {
 	let mut values = Vec::new();
-	for column in related.public_columns() {
+	for column in related.columns.iter().filter(|c| !c.omit.order) {
 		let expr = format!(
 			"(SELECT \"{}\" FROM {} WHERE {matches})",
 			column.name,
@@ -274,7 +299,7 @@ fn qualified(schema: &str, table: &str) -> String {
 	format!("\"{}\".\"{}\"", schema.replace('"', "\"\""), table.replace('"', "\"\""))
 }
 
-/// `orderBy` values by name, for the resolvers.
+/// `orderBy` values by name, for the resolvers. [`order_values`] has already left out the repeats.
 pub fn order_map(values: Vec<OrderValue>) -> HashMap<String, OrderItem> {
 	values.into_iter().map(|v| (v.name, v.item)).collect()
 }
@@ -295,14 +320,11 @@ mod tests {
 	}
 
 	fn table(name: &str, columns: &[(&str, &str)], pk: &str, fks: Vec<ForeignKey>) -> TableInfo {
-		TableInfo {
-			name: name.to_string(),
-			columns: columns.iter().map(|(n, t)| column(n, t)).collect(),
-			primary_keys: vec![pk.to_string()],
-			foreign_keys: fks,
-			is_historical: true,
-			..Default::default()
-		}
+		let mut table = TableInfo::new(name, columns.iter().map(|(n, t)| column(n, t)).collect());
+		table.primary_keys = vec![pk.to_string()];
+		table.foreign_keys = fks;
+		table.is_historical = true;
+		table
 	}
 
 	fn fk(column: &str, foreign_table: &str, tag: Option<&str>) -> ForeignKey {
@@ -411,7 +433,9 @@ mod tests {
 		assert!(names.contains(&"BOOKS_COUNT_ASC"), "{names:?}");
 		assert!(names.contains(&"BOOKS_DISTINCT_COUNT_CREATOR_ID_DESC"));
 		assert!(names.contains(&"BOOKS_STDDEV_SAMPLE_PAGES_ASC"));
-		assert!(names.contains(&"BOOKS_SUM_BLOCK_RANGE_ASC"));
+		// The reference also orders by an aggregate of `_block_range`, and of a column tagged
+		// `@omit`: what is hidden is not offered.
+		assert!(!names.iter().any(|n| n.contains("BLOCK_RANGE")), "{names:?}");
 		assert!(names.contains(&"TEST_BOOKS_BY_CREATOR_ID__COUNT_DESC"));
 		assert!(!names.contains(&"BOOKS_SUM__ID_ASC"));
 		let count = values.iter().find(|v| v.name == "BOOKS_COUNT_ASC").unwrap();

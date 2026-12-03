@@ -147,9 +147,11 @@ pub async fn resolve_connection(
 		order_by.iter().filter_map(|name| src.orders.get(name.as_str())).collect();
 	let distinct = distinct_columns(ctx, table);
 	// The rows of a search function are not ordered by their key: PostGraphile only adds the
-	// key to the order of a table's own connections.
+	// key to the order of a table's own connections. A table with no primary key (a view, say) is
+	// not ordered by anything it happens to have called `id`: nothing makes that unique, and
+	// its cursors are row numbers, as PostGraphile's are.
 	let primary_keys = match src.rows {
-		RowSource::Table => key_columns(table),
+		RowSource::Table => table.primary_keys.clone(),
 		RowSource::Search { .. } => vec![],
 	};
 	let mut ordering = build_ordering(&OrderingInput {
@@ -443,19 +445,6 @@ fn nulls_first(ctx: &ResolverContext<'_>) -> Option<bool> {
 	}
 }
 
-/// The columns that identify a row. A table without a primary key falls back to the
-/// historical surrogate `_id`, or `id`.
-pub fn key_columns(table: &TableInfo) -> Vec<String> {
-	if !table.primary_keys.is_empty() {
-		return table.primary_keys.clone();
-	}
-	["_id", "id"]
-		.iter()
-		.find(|name| table.column(name).is_some())
-		.map(|name| vec![name.to_string()])
-		.unwrap_or_default()
-}
-
 pub fn qualified(schema: &str, name: &str) -> String {
 	format!("\"{}\".\"{}\"", schema.replace('"', "\"\""), name.replace('"', "\"\""))
 }
@@ -513,11 +502,13 @@ pub fn select_columns(
 		}
 	};
 
-	for key in key_columns(table) {
-		add(&key);
+	for key in &table.primary_keys {
+		add(key);
 	}
+	// `id` and `_id` are carried whatever the schema shows of them: relations and `nodeId`
+	// are made of them.
 	for always in ["id", "_id"] {
-		if let Some(column) = table.column(always) {
+		if let Some(column) = table.column_even_if_hidden(always) {
 			add(&column.name);
 		}
 	}
@@ -575,14 +566,12 @@ mod tests {
 			is_nullable: true,
 			..Default::default()
 		};
-		TableInfo {
-			name: "t".to_string(),
-			columns: vec![column("id"), column("block_number"), column("_id"), column("chainId")],
-			primary_keys: vec!["_id".to_string()],
-			foreign_keys: vec![],
-			unique_constraints: vec![],
-			is_historical: true,
-		}
+		let mut table = TableInfo::new(
+			"t",
+			vec![column("id"), column("block_number"), column("_id"), column("chainId")],
+		);
+		table.primary_keys = vec!["_id".to_string()];
+		table
 	}
 
 	fn requested(names: &[&str]) -> HashSet<String> {
@@ -653,5 +642,48 @@ mod tests {
 			cursor_from_pg(r#"["x_asc",[2.0]]"#),
 			crate::schema::cursor::encode_cursor(&["x_asc".to_string()], &[json!(2)])
 		);
+	}
+
+	/// A table or view with no primary key is paged by row number, as PostGraphile does. Ordering
+	/// by an `id` column that is not unique made a cursor skip the rows that shared its value.
+	#[tokio::test]
+	async fn a_table_without_a_key_is_paged_by_row_number() {
+		use crate::schema::testing::Scratch;
+		let ddl = "CREATE TABLE {s}.logs (id text, n int); \
+			INSERT INTO {s}.logs VALUES ('a', 1), ('a', 2), ('a', 3), ('b', 4), ('b', 5); \
+			CREATE VIEW {s}.log_view AS SELECT id, n FROM {s}.logs;";
+		let Some(scratch) = Scratch::create("nokey", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+		let page = |field: &str, after: Option<&str>| {
+			let after = after.map_or(String::new(), |c| format!(", after: \"{c}\""));
+			format!(
+				"{{ {field}(first: 2{after}) {{ nodes {{ n }} pageInfo {{ endCursor hasNextPage }} }} }}"
+			)
+		};
+		for field in ["logs", "logViews"] {
+			let mut seen = Vec::new();
+			let mut after: Option<String> = None;
+			loop {
+				let answer = scratch.query(&schema, &page(field, after.as_deref())).await;
+				let connection = &answer["data"][field];
+				seen.extend(
+					connection["nodes"]
+						.as_array()
+						.expect("nodes")
+						.iter()
+						.map(|n| n["n"].as_i64().unwrap()),
+				);
+				if connection["pageInfo"]["hasNextPage"] != true {
+					break;
+				}
+				after = connection["pageInfo"]["endCursor"].as_str().map(str::to_string);
+				// The cursor is a row number.
+				let decoded =
+					crate::schema::cursor::decode_cursor(after.as_deref().unwrap()).unwrap();
+				assert_eq!(decoded.get(0).and_then(Value::as_str), Some("natural"), "{decoded}");
+			}
+			assert_eq!(seen, [1, 2, 3, 4, 5], "{field}");
+		}
+		scratch.remove().await;
 	}
 }

@@ -57,7 +57,6 @@ pub async fn resolve_forward_relation(
 	fk_column: &str,
 	foreign_column: &str,
 	foreign_is_historical: bool,
-	foreign_columns: &[String],
 	foreign_fk_fields: &HashMap<String, String>,
 ) -> async_graphql::Result<Option<Value>> {
 	let parent = ctx.parent_value.try_downcast_ref::<Value>()?;
@@ -76,8 +75,8 @@ pub async fn resolve_forward_relation(
 		.map_err(|_| async_graphql::Error::new("Missing DataLoader in context"))?;
 
 	// Collect requested columns from the GraphQL selection set, ensuring `id` is always
-	// included.  The selection set yields GraphQL field names while `foreign_columns` holds SQL
-	// column names, so each field is turned into its column the way the connection resolvers do:
+	// included.  The selection set yields GraphQL field names while the table's columns are SQL
+	// names, so each field is turned into its column the way the connection resolvers do:
 	// comparing the two directly would silently drop every multi-word column from the SELECT and
 	// resolve its field to null, and so would inflecting the column name here, which leaves out
 	// the underscore that a column starting with a digit gets in its field name.
@@ -98,7 +97,7 @@ pub async fn resolve_forward_relation(
 	}
 	// The column the foreign key references identifies the row; `_id` is what `nodeId` is made of.
 	for col in [foreign_column, "id", "_id"] {
-		if foreign_columns.iter().any(|c| c == col) && !columns.iter().any(|c| c == col) {
+		if foreign.column_even_if_hidden(col).is_some() && !columns.iter().any(|c| c == col) {
 			columns.push(col.to_string());
 		}
 	}

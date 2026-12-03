@@ -980,6 +980,58 @@ async fn f38_f39_f40_search() {
 	.await;
 }
 
+/// The JSON inside a cursor.
+fn decode(cursor: &str) -> Value {
+	use base64::Engine as _;
+	let bytes = base64::engine::general_purpose::STANDARD.decode(cursor).unwrap();
+	serde_json::from_slice(&bytes).unwrap()
+}
+
+/// A table or view with no key is paged by row number: the cursor of a row is its place in the
+/// whole set, whatever `first`, `offset` and `after` skipped. The ordering is not by any column it
+/// has, `id` included: nothing makes one unique.
+#[tokio::test]
+async fn a_set_without_a_key_numbers_its_rows_from_the_first() {
+	let Some(edge) = Pair::edge() else { return };
+	let connection = "namingPlainViews";
+	let edges = |args: &str| {
+		format!(
+			"{{ {connection}{args} {{ totalCount edges {{ cursor node {{ name }} }} pageInfo {{ hasNextPage hasPreviousPage startCursor endCursor }} }} }}"
+		)
+	};
+	edge.ok_all(&[
+		("everything", &edges("")),
+		("first", &edges("(first: 1)")),
+		("offset", &edges("(first: 2, offset: 1)")),
+		("offset alone", &edges("(offset: 2)")),
+	])
+	.await;
+	// Every page of a walk, by the cursor of the page before.
+	let mut after = String::new();
+	for page in 0..3 {
+		let args = format!("(first: 1{after})");
+		let answer = edge.ok(&format!("page {page}"), &edges(&args)).await;
+		let cursor = answer["data"][connection]["pageInfo"]["endCursor"].as_str().unwrap();
+		after = format!(r#", after: "{cursor}""#);
+		assert_eq!(decode(cursor), json!(["natural", page + 1]), "page {page}");
+	}
+	// `before` and the two together, from the cursors the reference service made.
+	let cursor = |n: i64| {
+		use base64::Engine as _;
+		base64::engine::general_purpose::STANDARD.encode(json!(["natural", n]).to_string())
+	};
+	edge.ok_all(&[
+		("before", &edges(&format!(r#"(before: "{}")"#, cursor(3)))),
+		("after", &edges(&format!(r#"(first: 2, after: "{}")"#, cursor(1)))),
+		("after and offset", &edges(&format!(r#"(first: 2, offset: 1, after: "{}")"#, cursor(1)))),
+		(
+			"after and before",
+			&edges(&format!(r#"(after: "{}", before: "{}")"#, cursor(1), cursor(3))),
+		),
+	])
+	.await;
+}
+
 // ── Schema ────────────────────────────────────────────────────────────────────────────────
 
 /// F22 (pagination), F5 (aggregates): the `orderBy` enums list the same values (the whole schema
@@ -999,7 +1051,12 @@ async fn f22_order_by_values() {
 	};
 	let query = r#"{ __type(name: "TestAuthorsOrderBy") { enumValues { name } } }"#;
 	let (ts, rs) = (app.ts.query(query).await, app.rs.query(query).await);
-	assert_eq!(values(&ts), values(&rs));
+	// The reference also orders by an aggregate of the hidden `_block_range`
+	// (`BOOKS_SUM_BLOCK_RANGE_ASC`), which this service does not offer (see `ACCEPTED` in
+	// `parity_schema.rs`).
+	let mut ts_values = values(&ts);
+	ts_values.retain(|name| !name.contains("_BLOCK_RANGE_"));
+	assert_eq!(ts_values, values(&rs));
 	assert!(values(&rs).contains(&"PRIMARY_KEY_ASC".to_string()));
 	assert!(values(&rs).contains(&"BOOKS_COUNT_ASC".to_string()));
 }

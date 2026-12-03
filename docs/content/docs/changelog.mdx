@@ -227,6 +227,23 @@ Limits on one request
 - `--log-path` and `--log-rotate` take effect. The log goes to the file instead of stdout.
 - `--query-explain` logs every GraphQL query and every SQL statement.
 - A numeric command-line value is read as JavaScript reads it (`1e3`, `0x10`).
+- A column the schema hides (tagged `@omit`, or the internal `_id` and `_block_range`) is hidden
+  everywhere. It was offered in the aggregate types, in `having`, in `distinct`, in the `aggregates`
+  filter of a relation and in the aggregate values of `orderBy`, so that a client could read its
+  value (`aggregates { max { secret } }`). The TypeScript service shares the defect; this is an
+  intended difference. One rule in one place decides what a table exposes
+  (`introspection::model::TableInfo::new`), and the code that builds the schema cannot reach a
+  hidden column.
+- `@omit filter`, `@omit order`, `@omit many`, `@omit all` and `@omit manyToMany` are honoured on
+  tables, columns and foreign keys, as in the TypeScript service. Only `@omit` (`read`) hides data.
+  The words of an `@omit` list are trimmed (`@omit update, read` hides).
+- `rowCountEstimate` lists the tables the schema exposes, not `_metadata_*` and omitted tables.
+- A table the database role cannot `SELECT` is not in the schema (it was published, and every query
+  on it failed). A search function is served only when it is stable, takes one `text` argument,
+  returns a table of its own schema and does not omit `execute`.
+- A table or view without a primary key is paged by row number, as PostGraphile does. It was paged
+  by its `id` column, as if that were unique, which skipped rows that shared the value at a page
+  boundary.
 - The default of an `Int` variable is checked like a literal: a value outside 32 bits is a
   validation error, as in the TypeScript service. Page arguments that cannot be added are an
   error instead of an overflow.

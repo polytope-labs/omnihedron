@@ -701,8 +701,9 @@ impl AggregateSpec {
 	}
 
 	/// The columns of `table` the aggregate applies to, by the name of their field, with
-	/// the family of the aggregate over each. Internal columns are included: PostGraphile
-	/// takes every attribute of the table here, not only those it exposes.
+	/// the family of the aggregate over each. PostGraphile takes every attribute of the table
+	/// here, hidden ones included; a column the schema hides is not offered, or its value could
+	/// be read digit by digit through a comparison.
 	pub fn columns<'a>(&self, table: &'a TableInfo) -> Vec<(String, &'a ColumnInfo, Family)> {
 		table
 			.columns
