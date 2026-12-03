@@ -49,12 +49,13 @@ use crate::{
 /// connection serves many events over a long time, so the client takes a pooled connection for
 /// one statement at a time and the loader keeps nothing between events.
 pub fn session_data(cfg: &Config, pool: &Pool) -> Data {
-	let loader = DataLoader::new(RelationLoader::new(pool.clone()), tokio::spawn);
+	let client = Arc::new(RequestClient::pooled(pool.clone()));
+	let loader = DataLoader::new(RelationLoader::new(client.clone()), tokio::spawn);
 	loader.enable_all_cache(false);
 	let mut data = Data::default();
 	data.insert(cfg.name.clone());
 	data.insert(loader);
-	data.insert(Arc::new(RequestClient::pooled(pool.clone())));
+	data.insert(client);
 	data
 }
 

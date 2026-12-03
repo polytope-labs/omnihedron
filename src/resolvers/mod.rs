@@ -30,29 +30,48 @@ pub mod relations;
 pub mod search;
 pub mod single;
 
-/// Extract the actual PostgreSQL error message from a `tokio_postgres::Error`.
+use crate::db::Error;
+
+/// Extract the actual PostgreSQL error message from a statement's error.
 ///
 /// `tokio_postgres::Error`'s `Display` just shows "db error" for server-side
 /// errors.  The real message (e.g. "canceling statement due to statement timeout")
 /// is inside the `DbError` accessible via `.as_db_error()`.
-pub fn pg_error_detail(e: &tokio_postgres::Error) -> String {
-	if let Some(db) = e.as_db_error() {
-		let mut msg = db.message().to_string();
-		if let Some(detail) = db.detail() {
-			msg.push_str(": ");
-			msg.push_str(detail);
-		}
-		msg
-	} else {
-		e.to_string()
+pub fn pg_error_detail(e: &Error) -> String {
+	match e {
+		Error::Postgres(e) => match e.as_db_error() {
+			Some(db) => {
+				let mut msg = db.message().to_string();
+				if let Some(detail) = db.detail() {
+					msg.push_str(": ");
+					msg.push_str(detail);
+				}
+				msg
+			},
+			None => e.to_string(),
+		},
+		other => other.to_string(),
 	}
 }
 
-/// Convert a `tokio_postgres::Error` into an `async_graphql::Error`. The message is PostgreSQL's
+/// Convert the error of a statement into an `async_graphql::Error`. The message is PostgreSQL's
 /// own, with nothing added, which is what the TypeScript service sends.
-pub fn pg_to_gql_error(e: tokio_postgres::Error) -> async_graphql::Error {
-	async_graphql::Error::new(match e.as_db_error() {
-		Some(db) => db.message().to_string(),
-		None => e.to_string(),
+pub fn pg_to_gql_error(e: impl Into<Error>) -> async_graphql::Error {
+	async_graphql::Error::new(match e.into() {
+		Error::Postgres(e) => match e.as_db_error() {
+			Some(db) => db.message().to_string(),
+			None => e.to_string(),
+		},
+		other => other.to_string(),
 	})
+}
+
+/// The error of a statement a resolver ran: the client gets PostgreSQL's message, and the log the
+/// statement that failed (its placeholders, never its values). A request that ran out of
+/// statements is the client's doing and is not logged once for each statement it asked for.
+pub fn statement_failed(sql: &str, error: Error) -> async_graphql::Error {
+	if matches!(error, Error::Postgres(_)) {
+		tracing::error!(sql = %sql, error = %pg_error_detail(&error), "Statement failed");
+	}
+	pg_to_gql_error(error)
 }

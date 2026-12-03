@@ -21,8 +21,8 @@
 //! enum types.
 //!
 //! Entry points:
-//! - [`queries::introspect_schema`] — returns a [`Vec<model::TableInfo>`]
-//! - [`queries::introspect_enums`]  — returns a [`Vec<model::EnumInfo>`]
+//! - [`queries::introspect`] — the tables, enum types and search functions of a schema, read on one
+//!   connection
 
 pub mod model;
 pub mod queries;
@@ -31,4 +31,4 @@ pub mod types;
 pub use model::TableInfo;
 #[allow(unused_imports)]
 pub use model::{ColumnInfo, EnumInfo, ForeignKey, SearchFunction};
-pub use queries::{count_tables, introspect_enums, introspect_schema, introspect_search_functions};
+pub use queries::{Introspection, count_tables, introspect};

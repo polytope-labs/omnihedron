@@ -26,6 +26,8 @@ pub mod pool;
 pub mod schema_discovery;
 pub mod stmt_cache;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 pub use pool::create_pool;
 #[cfg(test)]
 pub use pool::unreachable_pool;
@@ -49,11 +51,42 @@ pub async fn checkout(
 	result
 }
 
+/// Most statements one request may run. The heaviest document a client application sends (a page
+/// of 100 orders, each with four nested connections and two more for each of its fills) runs
+/// about 530; this is twenty times that, and what a page of 1,000 of them would take.
+pub const MAX_STATEMENTS: usize = 10_000;
+
+/// Why a statement did not return rows.
+#[derive(Debug)]
+pub enum Error {
+	/// PostgreSQL, or the connection to it, failed.
+	Postgres(tokio_postgres::Error),
+	/// The request has run [`MAX_STATEMENTS`] statements already.
+	TooManyStatements,
+}
+
+impl From<tokio_postgres::Error> for Error {
+	fn from(error: tokio_postgres::Error) -> Self {
+		Self::Postgres(error)
+	}
+}
+
+impl std::fmt::Display for Error {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			Self::Postgres(error) => error.fmt(f),
+			Self::TooManyStatements =>
+				write!(f, "The request ran more than {MAX_STATEMENTS} statements."),
+		}
+	}
+}
+
 /// A per-request database client that shares a single connection and prepared
-/// statement cache across all resolvers in a GraphQL request.
+/// statement cache across all resolvers in a GraphQL request, the relation loader included.
 ///
-/// This avoids the N+1 connection checkout problem and enables prepared
-/// statement reuse across resolvers, improving cache hit rates.
+/// A request holds one pooled connection and nothing it runs asks the pool for another. A request
+/// that waited for a second connection while it held its first would, with enough of them at
+/// once, leave every connection held by a request that waits for one.
 pub struct RequestClient {
 	source: Source,
 	/// `--query-explain`: log every statement before it runs.
@@ -62,26 +95,128 @@ pub struct RequestClient {
 
 enum Source {
 	/// One connection for the whole request, with its statement cache. The first statement takes
-	/// it from the pool, so a request that is refused before it runs, or that asks for nothing
-	/// from the database, never waits for a connection.
-	Held { pool: deadpool_postgres::Pool, held: tokio::sync::OnceCell<Held> },
+	/// it from the pool, so a request that is refused before it runs, or that asks nothing
+	/// from the database, never waits for a connection. A request may run `limit` statements:
+	/// every nested connection costs one per parent row, and the timeout of a statement does
+	/// not bound their sum.
+	Held {
+		pool: deadpool_postgres::Pool,
+		held: tokio::sync::OnceCell<Lease>,
+		statements: AtomicUsize,
+		limit: usize,
+	},
 	/// A connection for as long as one statement runs, for clients that outlive a request.
 	Pooled(deadpool_postgres::Pool),
 }
 
-/// The connection of a [`Source::Held`] client, and the statements prepared on it.
-struct Held {
-	client: deadpool_postgres::Client,
-	cache: tokio::sync::Mutex<StmtCache>,
+/// How long a connection whose statement was abandoned is given to finish it before it is closed.
+/// The server ends the statement by itself at `--query-timeout`, so this is only reached when the
+/// connection is dead or the timeout is much longer than the default of ten seconds.
+const ABANDONED_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A connection taken from the pool for one request, and the statements prepared on it.
+///
+/// It goes back to the pool only when it is idle. A caller that goes away while its statement
+/// runs (the client hangs up, the request's deadline passes) leaves the statement running on the
+/// server, and the next request to get the connection would wait behind it. [`Drop`] hands such
+/// a connection to [`settle`] instead of returning it.
+struct Lease {
+	/// Taken out only while the lease is dropped.
+	client: Option<deadpool_postgres::Client>,
+	session: tokio::sync::Mutex<Session>,
+}
+
+struct Session {
+	cache: StmtCache,
+	/// A statement was sent and has not finished. It still is when the lease is dropped if the
+	/// future that ran it was dropped.
+	busy: bool,
+}
+
+impl Lease {
+	fn new(client: deadpool_postgres::Client) -> Self {
+		let session = Session { cache: StmtCache::new(), busy: false };
+		Self { client: Some(client), session: tokio::sync::Mutex::new(session) }
+	}
+
+	fn client(&self) -> &deadpool_postgres::Client {
+		self.client.as_ref().expect("a lease holds its connection until it is dropped")
+	}
+
+	async fn query(
+		&self,
+		sql: &str,
+		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+	) -> Result<Vec<tokio_postgres::Row>, tokio_postgres::Error> {
+		let mut session = self.session.lock().await;
+		session.busy = true;
+		let rows = session.cache.query(self.client(), sql, params).await;
+		session.busy = false;
+		rows
+	}
+
+	async fn query_one(
+		&self,
+		sql: &str,
+		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+	) -> Result<tokio_postgres::Row, tokio_postgres::Error> {
+		let mut session = self.session.lock().await;
+		session.busy = true;
+		let row = session.cache.query_one(self.client(), sql, params).await;
+		session.busy = false;
+		row
+	}
+
+	async fn query_opt(
+		&self,
+		sql: &str,
+		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+	) -> Result<Option<tokio_postgres::Row>, tokio_postgres::Error> {
+		let mut session = self.session.lock().await;
+		session.busy = true;
+		let row = session.cache.query_opt(self.client(), sql, params).await;
+		session.busy = false;
+		row
+	}
+}
+
+impl Drop for Lease {
+	fn drop(&mut self) {
+		if self.session.get_mut().busy &&
+			let Some(client) = self.client.take()
+		{
+			settle(client);
+		}
+	}
+}
+
+/// Give a connection with an abandoned statement back to the pool once the statement is over.
+///
+/// Statements on one connection run in order, so the one sent here answers when the abandoned
+/// one has ended. It also deallocates every prepared statement: the abandoned one may have been
+/// half way through being prepared, which leaves a statement on the server that nothing names.
+/// A connection that does not answer in time, or fails, is closed instead.
+fn settle(client: deadpool_postgres::Client) {
+	let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+		drop(deadpool_postgres::Object::take(client));
+		return;
+	};
+	runtime.spawn(async move {
+		client.statement_cache.clear();
+		let idle = tokio::time::timeout(ABANDONED_WAIT, client.batch_execute("DEALLOCATE ALL"));
+		if !matches!(idle.await, Ok(Ok(()))) {
+			drop(deadpool_postgres::Object::take(client));
+		}
+	});
 }
 
 /// A pool error as the statement error callers handle. Only a failing connection carries a
 /// database error; the rest (the pool is closed, a wait timed out) are timeouts to a caller.
-fn pool_error(error: deadpool_postgres::PoolError) -> tokio_postgres::Error {
-	match error {
+fn pool_error(error: deadpool_postgres::PoolError) -> Error {
+	Error::Postgres(match error {
 		deadpool_postgres::PoolError::Backend(e) => e,
 		_ => tokio_postgres::Error::__private_api_timeout(),
-	}
+	})
 }
 
 impl RequestClient {
@@ -92,7 +227,12 @@ impl RequestClient {
 
 	/// [`Self::new`], logging each statement at info level when `explain` is set.
 	pub fn with_explain(pool: &deadpool_postgres::Pool, explain: bool) -> Self {
-		let source = Source::Held { pool: pool.clone(), held: tokio::sync::OnceCell::new() };
+		let source = Source::Held {
+			pool: pool.clone(),
+			held: tokio::sync::OnceCell::new(),
+			statements: AtomicUsize::new(0),
+			limit: MAX_STATEMENTS,
+		};
 		Self { source, explain }
 	}
 
@@ -103,24 +243,32 @@ impl RequestClient {
 		Self { source: Source::Pooled(pool), explain: false }
 	}
 
-	fn explain(&self, sql: &str, params: &[&(dyn tokio_postgres::types::ToSql + Sync)]) {
+	/// Count a statement against the request's bound, and log it when `--query-explain` asks.
+	fn begin(
+		&self,
+		sql: &str,
+		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+	) -> Result<(), Error> {
+		if let Source::Held { statements, limit, .. } = &self.source &&
+			statements.fetch_add(1, Ordering::Relaxed) >= *limit
+		{
+			return Err(Error::TooManyStatements);
+		}
 		if self.explain {
 			tracing::info!("SQL query: {sql} ({} parameters)", params.len());
 		}
+		Ok(())
 	}
 
 	/// The connection of a request, taken from the pool by the first statement that needs it.
 	/// Statements that run at the same time wait for that one checkout.
 	async fn connection<'a>(
 		pool: &deadpool_postgres::Pool,
-		held: &'a tokio::sync::OnceCell<Held>,
-	) -> Result<&'a Held, tokio_postgres::Error> {
-		held.get_or_try_init(|| async {
-			let client = checkout(pool).await?;
-			Ok(Held { client, cache: tokio::sync::Mutex::new(StmtCache::new()) })
-		})
-		.await
-		.map_err(pool_error)
+		held: &'a tokio::sync::OnceCell<Lease>,
+	) -> Result<&'a Lease, Error> {
+		held.get_or_try_init(|| async { Ok(Lease::new(checkout(pool).await?)) })
+			.await
+			.map_err(pool_error)
 	}
 
 	/// Execute a query using the shared connection and statement cache.
@@ -128,18 +276,14 @@ impl RequestClient {
 		&self,
 		sql: &str,
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-	) -> Result<Vec<tokio_postgres::Row>, tokio_postgres::Error> {
-		self.explain(sql, params);
-		match &self.source {
-			Source::Held { pool, held } => {
-				let Held { client, cache } = Self::connection(pool, held).await?;
-				cache.lock().await.query(client, sql, params).await
-			},
-			Source::Pooled(pool) => {
-				let client = checkout(pool).await.map_err(pool_error)?;
-				StmtCache::new().query(&client, sql, params).await
-			},
-		}
+	) -> Result<Vec<tokio_postgres::Row>, Error> {
+		self.begin(sql, params)?;
+		Ok(match &self.source {
+			Source::Held { pool, held, .. } =>
+				Self::connection(pool, held).await?.query(sql, params).await?,
+			Source::Pooled(pool) =>
+				Lease::new(checkout(pool).await.map_err(pool_error)?).query(sql, params).await?,
+		})
 	}
 
 	/// Execute a query expecting exactly one row.
@@ -147,18 +291,16 @@ impl RequestClient {
 		&self,
 		sql: &str,
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-	) -> Result<tokio_postgres::Row, tokio_postgres::Error> {
-		self.explain(sql, params);
-		match &self.source {
-			Source::Held { pool, held } => {
-				let Held { client, cache } = Self::connection(pool, held).await?;
-				cache.lock().await.query_one(client, sql, params).await
-			},
-			Source::Pooled(pool) => {
-				let client = checkout(pool).await.map_err(pool_error)?;
-				StmtCache::new().query_one(&client, sql, params).await
-			},
-		}
+	) -> Result<tokio_postgres::Row, Error> {
+		self.begin(sql, params)?;
+		Ok(match &self.source {
+			Source::Held { pool, held, .. } =>
+				Self::connection(pool, held).await?.query_one(sql, params).await?,
+			Source::Pooled(pool) =>
+				Lease::new(checkout(pool).await.map_err(pool_error)?)
+					.query_one(sql, params)
+					.await?,
+		})
 	}
 
 	/// Execute a query expecting zero or one row.
@@ -167,17 +309,90 @@ impl RequestClient {
 		&self,
 		sql: &str,
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-	) -> Result<Option<tokio_postgres::Row>, tokio_postgres::Error> {
-		self.explain(sql, params);
-		match &self.source {
-			Source::Held { pool, held } => {
-				let Held { client, cache } = Self::connection(pool, held).await?;
-				cache.lock().await.query_opt(client, sql, params).await
-			},
-			Source::Pooled(pool) => {
-				let client = checkout(pool).await.map_err(pool_error)?;
-				StmtCache::new().query_opt(&client, sql, params).await
-			},
+	) -> Result<Option<tokio_postgres::Row>, Error> {
+		self.begin(sql, params)?;
+		Ok(match &self.source {
+			Source::Held { pool, held, .. } =>
+				Self::connection(pool, held).await?.query_opt(sql, params).await?,
+			Source::Pooled(pool) =>
+				Lease::new(checkout(pool).await.map_err(pool_error)?)
+					.query_opt(sql, params)
+					.await?,
+		})
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::time::{Duration, Instant};
+
+	use super::*;
+
+	impl RequestClient {
+		/// A client that may run `limit` statements.
+		fn with_limit(mut self, new: usize) -> Self {
+			if let Source::Held { limit, .. } = &mut self.source {
+				*limit = new;
+			}
+			self
 		}
+	}
+
+	/// The bound is on the statements of a request, whether they run or fail, and a client that
+	/// outlives requests has none.
+	#[tokio::test]
+	async fn a_request_runs_a_bounded_number_of_statements() {
+		let pool = unreachable_pool(1);
+		let client = RequestClient::new(&pool).with_limit(3);
+		for _ in 0..3 {
+			assert!(matches!(client.query("SELECT 1", &[]).await, Err(Error::Postgres(_))));
+		}
+		for _ in 0..2 {
+			let error = client.query_one("SELECT 1", &[]).await.unwrap_err();
+			assert!(matches!(error, Error::TooManyStatements), "{error}");
+			assert_eq!(error.to_string(), "The request ran more than 10000 statements.");
+		}
+		let pooled = RequestClient::pooled(pool).with_limit(3);
+		for _ in 0..5 {
+			assert!(matches!(pooled.query("SELECT 1", &[]).await, Err(Error::Postgres(_))));
+		}
+	}
+
+	/// A statement whose caller went away is still running. Its connection is not idle, so it is
+	/// not given back to the pool until the statement is over, and then it serves the next request
+	/// at once.
+	#[tokio::test]
+	async fn a_connection_with_a_statement_still_running_is_not_given_back() {
+		let Some(pool) = pool::database_pool(1).await else { return };
+		let client = RequestClient::new(&pool);
+		let slow = client.query("SELECT pg_sleep(1)", &[]);
+		// The statement is sent, and then its caller is dropped, as when a client hangs up.
+		assert!(tokio::time::timeout(Duration::from_millis(300), slow).await.is_err());
+		drop(client);
+		assert_eq!(pool.status().available, 0, "a busy connection went back to the pool");
+
+		let started = Instant::now();
+		let next = RequestClient::new(&pool);
+		next.query_one("SELECT 1", &[]).await.unwrap();
+		// It waited for the connection to be idle, and was not queued behind the statement on it.
+		assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+		drop(next);
+		let again = Instant::now();
+		RequestClient::new(&pool).query_one("SELECT 1", &[]).await.unwrap();
+		assert!(again.elapsed() < Duration::from_millis(500), "{:?}", again.elapsed());
+		// One connection: the settled one is the one that came back, not a second.
+		assert_eq!(pool.status().size, 1);
+	}
+
+	/// A request that finishes its statements, or fails them, gives its connection back at once.
+	#[tokio::test]
+	async fn an_idle_connection_goes_back_to_the_pool_at_once() {
+		let Some(pool) = pool::database_pool(1).await else { return };
+		let client = RequestClient::new(&pool);
+		client.query_one("SELECT 1", &[]).await.unwrap();
+		assert!(client.query("SELECT * FROM no_such_table", &[]).await.is_err());
+		assert_eq!(pool.status().available, 0);
+		drop(client);
+		assert_eq!(pool.status().available, 1);
 	}
 }

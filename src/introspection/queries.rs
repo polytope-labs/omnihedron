@@ -16,8 +16,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::model::{
-	ColumnInfo, EnumInfo, ForeignKey, SmartTags, TableInfo, TableKeyTags, Tags, UniqueConstraint,
-	is_internal_column, is_internal_table,
+	ColumnInfo, EnumInfo, ForeignKey, SearchFunction, SmartTags, TableInfo, TableKeyTags, Tags,
+	UniqueConstraint, is_internal_column, is_internal_table,
 };
 use crate::schema::inflector::{pg_enum_type_to_gql_name, search_field_name};
 use anyhow::Result;
@@ -64,7 +64,7 @@ struct ListedTable {
 /// This is the one definition of "the schema's tables". [`introspect_schema`]
 /// builds from it and [`count_tables`] counts it, so a count taken later can be
 /// compared with the number of tables the live schema was built from.
-async fn list_tables(client: &deadpool_postgres::Object, schema: &str) -> Result<Vec<ListedTable>> {
+async fn list_tables(client: &tokio_postgres::Client, schema: &str) -> Result<Vec<ListedTable>> {
 	let rows = client
 		.query(
 			&format!(
@@ -88,22 +88,41 @@ async fn list_tables(client: &deadpool_postgres::Object, schema: &str) -> Result
 
 /// Count the tables [`introspect_schema`] returns for `schema`, without
 /// introspecting them.
-pub async fn count_tables(client: &deadpool_postgres::Object, schema: &str) -> Result<usize> {
+pub async fn count_tables(client: &tokio_postgres::Client, schema: &str) -> Result<usize> {
 	Ok(list_tables(client, schema).await?.len())
+}
+
+/// What a GraphQL schema is built from.
+pub struct Introspection {
+	pub tables: Vec<TableInfo>,
+	pub enums: Vec<EnumInfo>,
+	pub search_functions: Vec<SearchFunction>,
+}
+
+/// Introspect `schema` on one connection of `pool`. Taking a second one while the first is held
+/// would leave a pool of one connection waiting for itself, and the three reads should see the same
+/// connection's database anyway.
+pub async fn introspect(pool: &Pool, schema: &str) -> Result<Introspection> {
+	let client = pool.get().await?;
+	let enums = introspect_enums(&client, schema).await?;
+	let tables = introspect_schema(&client, schema, &enums).await?;
+	let search_functions = introspect_search_functions(&client, schema).await?;
+	Ok(Introspection { tables, enums, search_functions })
 }
 
 /// Introspect every user-defined table in `schema` and return their full
 /// metadata: columns, primary keys, foreign keys, and unique constraints.
-pub async fn introspect_schema(pool: &Pool, schema: &str) -> Result<Vec<TableInfo>> {
-	let client = pool.get().await?;
-
+async fn introspect_schema(
+	client: &tokio_postgres::Client,
+	schema: &str,
+	enums: &[EnumInfo],
+) -> Result<Vec<TableInfo>> {
 	// ── 0. Build enum map (pg_type_name → display_name) ─────────────────────
-	let enums = introspect_enums(pool, schema).await?;
 	let enum_map: HashMap<String, String> =
-		enums.into_iter().map(|e| (e.pg_type_name, e.display_name)).collect();
+		enums.iter().map(|e| (e.pg_type_name.clone(), e.display_name.clone())).collect();
 
 	// ── 1. List tables (with table comments for smart tags) ─────────────────
-	let listed = list_tables(&client, schema).await?;
+	let listed = list_tables(client, schema).await?;
 	debug!(schema, table_count = listed.len(), "Introspecting tables");
 	for table in listed.iter().filter(|t| t.tags.has("name")) {
 		warn!(
@@ -113,9 +132,9 @@ pub async fn introspect_schema(pool: &Pool, schema: &str) -> Result<Vec<TableInf
 		);
 	}
 
-	let mut columns = fetch_columns(&client, schema, &enum_map).await?;
-	let mut constraints = fetch_constraints(&client, schema).await?;
-	let unique_columns = fetch_unique_columns(&client, schema).await?;
+	let mut columns = fetch_columns(client, schema, &enum_map).await?;
+	let mut constraints = fetch_constraints(client, schema).await?;
+	let unique_columns = fetch_unique_columns(client, schema).await?;
 
 	let mut tables: Vec<TableInfo> = Vec::with_capacity(listed.len());
 	for table in &listed {
@@ -291,12 +310,10 @@ fn drop_unusable_foreign_keys(tables: &mut [TableInfo]) {
 /// These are PostgreSQL functions matching the pattern:
 /// `search_{hash}(search text) RETURNS SETOF table`
 /// with a `@name search_{table}` comment.
-pub async fn introspect_search_functions(
-	pool: &Pool,
+async fn introspect_search_functions(
+	client: &tokio_postgres::Client,
 	schema: &str,
-) -> Result<Vec<super::model::SearchFunction>> {
-	let client = pool.get().await?;
-
+) -> Result<Vec<SearchFunction>> {
 	let rows = client
 		.query(
 			r#"
@@ -328,7 +345,7 @@ pub async fn introspect_search_functions(
 			let tags = Tags::parse(comment.as_deref()?);
 			let graphql_name = search_field_name(tags.value("name")?.trim());
 
-			Some(super::model::SearchFunction { pg_name, graphql_name, returns_table })
+			Some(SearchFunction { pg_name, graphql_name, returns_table })
 		})
 		.collect();
 
@@ -340,9 +357,7 @@ pub async fn introspect_search_functions(
 /// The display name is extracted from the `@enumName <Name>` tag stored in
 /// `pg_description` for the type. If no such tag exists, the raw pg type name
 /// is used as the display name.
-pub async fn introspect_enums(pool: &Pool, schema: &str) -> Result<Vec<EnumInfo>> {
-	let client = pool.get().await?;
-
+async fn introspect_enums(client: &tokio_postgres::Client, schema: &str) -> Result<Vec<EnumInfo>> {
 	let rows = client
 		.query(
 			r#"
@@ -391,7 +406,7 @@ pub async fn introspect_enums(pool: &Pool, schema: &str) -> Result<Vec<EnumInfo>
 /// [`super::types::pg_type_to_graphql`] maps; unlike it, materialized views and tables the role
 /// has no other privilege on are included.
 async fn fetch_columns(
-	client: &deadpool_postgres::Object,
+	client: &tokio_postgres::Client,
 	schema: &str,
 	enum_map: &HashMap<String, String>,
 ) -> Result<HashMap<String, Vec<ColumnInfo>>> {
@@ -502,7 +517,7 @@ struct Constraint {
 /// one: the first by name is kept. Foreign keys to a table that is not exposed, and constraints
 /// tagged `@omit`, are left out.
 async fn fetch_constraints(
-	client: &deadpool_postgres::Object,
+	client: &tokio_postgres::Client,
 	schema: &str,
 ) -> Result<HashMap<String, Vec<Constraint>>> {
 	let rows = client
@@ -567,7 +582,7 @@ async fn fetch_constraints(
 /// column, a unique constraint of one column, or a plain `CREATE UNIQUE INDEX`. Partial indexes,
 /// and indexes that are not usable yet, do not count — PostGraphile skips them too.
 async fn fetch_unique_columns(
-	client: &deadpool_postgres::Object,
+	client: &tokio_postgres::Client,
 	schema: &str,
 ) -> Result<HashSet<(String, String)>> {
 	let rows = client
@@ -654,5 +669,17 @@ mod tests {
 		tables[1].primary_keys = vec!["code".to_string()];
 		resolve_declared_foreign_columns(&mut tables);
 		assert_eq!(tables[0].foreign_keys[0].foreign_column, "code");
+	}
+
+	/// Introspection used to hold one connection and ask the pool for a second: with a pool of one
+	/// the service never started.
+	#[tokio::test]
+	async fn a_pool_of_one_connection_is_enough_to_introspect() {
+		let Some(pool) = crate::db::pool::database_pool(1).await else { return };
+		let read =
+			tokio::time::timeout(std::time::Duration::from_secs(20), introspect(&pool, "app"));
+		let read = read.await.expect("introspection waited for a second connection");
+		assert!(!read.expect("introspection").tables.is_empty());
+		assert_eq!(pool.status().available, 1);
 	}
 }

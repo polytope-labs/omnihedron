@@ -107,3 +107,33 @@ pub fn unreachable_pool(max_connection: usize) -> Pool {
 	};
 	create_pool(&db, &cfg, false).expect("a pool is built without connecting")
 }
+
+/// A pool of `max_connection` connections to the database the integration tests read: `DB_HOST`,
+/// `DB_PORT`, `DB_DATABASE`, `DB_USER` and `DB_PASS`, as the CI job and the local setup give them.
+/// `None` when it cannot be reached, so a test that needs it is skipped; with `CI` set it must be
+/// there.
+#[cfg(test)]
+pub async fn database_pool(max_connection: usize) -> Option<Pool> {
+	let var = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
+	let args = ["omnihedron", "--name", "app", "--max-connection", &max_connection.to_string()];
+	let crate::config::Cli::Serve(cfg) = crate::config::Cli::try_parse_from(args).expect("flags")
+	else {
+		panic!("a server command line");
+	};
+	let db = DbConfig {
+		host: var("DB_HOST", "localhost"),
+		host_read: None,
+		port: var("DB_PORT", "5432").parse().expect("DB_PORT"),
+		user: var("DB_USER", "postgres"),
+		password: var("DB_PASS", "postgres"),
+		database: var("DB_DATABASE", "indexer"),
+	};
+	let pool = create_pool(&db, &cfg, false).expect("a pool is built without connecting");
+	let reached = tokio::time::timeout(std::time::Duration::from_secs(3), pool.get()).await;
+	if reached.is_ok_and(|connection| connection.is_ok()) {
+		return Some(pool);
+	}
+	assert!(std::env::var("CI").is_err(), "the database is not reachable and CI is set");
+	eprintln!("SKIP: no database at {}:{}", db.host, db.port);
+	None
+}

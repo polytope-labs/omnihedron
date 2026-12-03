@@ -40,7 +40,7 @@ use crate::{
 		hash::{hash_name, schema_channel_1x},
 		pool::build_tls_connector,
 	},
-	introspection::{introspect_enums, introspect_schema, introspect_search_functions},
+	introspection::{Introspection, introspect},
 	schema::build_schema,
 	server::SchemaState,
 };
@@ -166,9 +166,8 @@ async fn listen_for_changes(
 /// Introspect the database and build a schema from it. Returns the schema and
 /// the number of tables it was built from.
 async fn try_build_schema(pool: &Arc<Pool>, cfg: &Arc<Config>) -> anyhow::Result<(Schema, usize)> {
-	let tables = introspect_schema(pool, &cfg.name).await?;
-	let enums = introspect_enums(pool, &cfg.name).await?;
-	let search_fns = introspect_search_functions(pool, &cfg.name).await?;
+	let Introspection { tables, enums, search_functions: search_fns } =
+		introspect(pool, &cfg.name).await?;
 	// Detect historical mode on every rebuild (it may have changed).
 	let hist_arg = crate::resolvers::metadata::historical_arg_name(pool, &cfg.name).await;
 	let schema = build_schema(&tables, &enums, pool.clone(), cfg.clone(), &hist_arg, &search_fns)?;

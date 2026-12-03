@@ -30,7 +30,7 @@ use async_graphql::dynamic::ResolverContext;
 use serde_json::{Value, json};
 use tokio_postgres::types::ToSql;
 
-use super::pg_to_gql_error;
+use super::statement_failed;
 use crate::{
 	config::Config,
 	introspection::model::TableInfo,
@@ -350,7 +350,7 @@ async fn run(
 	let params = json_to_pg_params(params);
 	let refs: Vec<&(dyn ToSql + Sync)> =
 		params.iter().map(|p| p.as_ref() as &(dyn ToSql + Sync)).collect();
-	client.query(sql, &refs).await.map_err(|e| failed(sql, e))
+	client.query(sql, &refs).await.map_err(|e| statement_failed(sql, e))
 }
 
 /// [`run`] for a statement that returns exactly one row (a count, a flag).
@@ -363,12 +363,7 @@ async fn run_one(
 	let params = json_to_pg_params(params);
 	let refs: Vec<&(dyn ToSql + Sync)> =
 		params.iter().map(|p| p.as_ref() as &(dyn ToSql + Sync)).collect();
-	client.query_one(sql, &refs).await.map_err(|e| failed(sql, e))
-}
-
-fn failed(sql: &str, error: tokio_postgres::Error) -> async_graphql::Error {
-	tracing::error!(sql = %sql, error = %super::pg_error_detail(&error), "Connection statement failed");
-	pg_to_gql_error(error)
+	client.query_one(sql, &refs).await.map_err(|e| statement_failed(sql, e))
 }
 
 // ── Arguments ─────────────────────────────────────────────────────────────────

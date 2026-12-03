@@ -42,7 +42,7 @@ use tracing_subscriber::{EnvFilter, fmt, fmt::writer::BoxMakeWriter, prelude::*}
 use config::{Cli, Command, Config, DEFAULT_PORT, DbConfig, requested_port};
 use db::{create_pool, discover_schema};
 use hot_reload::start_schema_listener;
-use introspection::{introspect_enums, introspect_schema, introspect_search_functions};
+use introspection::{Introspection, introspect};
 use schema::build_schema;
 use server::{AppState, SchemaState, SharedSchema, build_router};
 
@@ -92,9 +92,8 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 	let cfg = Arc::new(cfg);
 
 	// ── Introspection ─────────────────────────────────────────────────────────
-	let tables = introspect_schema(&pool, &schema_name).await?;
-	let enums = introspect_enums(&pool, &schema_name).await?;
-	let search_fns = introspect_search_functions(&pool, &schema_name).await?;
+	let Introspection { tables, enums, search_functions: search_fns } =
+		introspect(&pool, &schema_name).await?;
 
 	// ── Detect historical mode ────────────────────────────────────────────────
 	let historical_arg = resolvers::metadata::historical_arg_name(&pool, &schema_name).await;

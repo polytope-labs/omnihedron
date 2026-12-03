@@ -38,7 +38,6 @@ use crate::{
 		connection::{ConnectionSource, Fixed, RowSource, qualified, resolve_connection},
 		dataloader::{RelationKey, RelationLoader},
 	},
-	schema::inflector::to_camel_case,
 	sql::{
 		filter::FilterContext,
 		height::Height,
@@ -77,16 +76,18 @@ pub async fn resolve_forward_relation(
 		.map_err(|_| async_graphql::Error::new("Missing DataLoader in context"))?;
 
 	// Collect requested columns from the GraphQL selection set, ensuring `id` is always
-	// included.  The selection set yields camelCase GraphQL field names while
-	// `foreign_columns` holds snake_case SQL column names, so match on the inflected
-	// form — comparing the two directly would silently drop every multi-word column
-	// from the SELECT and resolve its field to null.
+	// included.  The selection set yields GraphQL field names while `foreign_columns` holds SQL
+	// column names, so each field is turned into its column the way the connection resolvers do:
+	// comparing the two directly would silently drop every multi-word column from the SELECT and
+	// resolve its field to null, and so would inflecting the column name here, which leaves out
+	// the underscore that a column starting with a digit gets in its field name.
+	let foreign = table_info(ctx, foreign_table)?;
 	let requested: std::collections::HashSet<String> =
 		ctx.field().selection_set().map(|field| field.name().to_string()).collect();
-	let mut columns: Vec<String> = foreign_columns
+	let mut columns: Vec<String> = requested
 		.iter()
-		.filter(|col| requested.contains(&to_camel_case(col)) || requested.contains(col.as_str()))
-		.cloned()
+		.filter_map(|field| foreign.column_for_field(field))
+		.map(|col| col.name.clone())
 		.collect();
 	// A nested forward relation resolves off the FK column, not the relation field name,
 	// so pull in the column backing any requested relation.
@@ -108,7 +109,7 @@ pub async fn resolve_forward_relation(
 		schema,
 		table: foreign_table.to_string(),
 		key_column: foreign_column.to_string(),
-		select: select_list(table_info(ctx, foreign_table)?, Some(&columns), "t"),
+		select: select_list(foreign, Some(&columns), "t"),
 		is_historical: foreign_is_historical,
 		block_height: Height::of_entity(parent),
 	};
@@ -138,7 +139,7 @@ pub async fn resolve_backward_single(
 		.clone();
 
 	let mut params: Vec<Value> = vec![Value::String(value_text(&parent_id))];
-	let mut where_parts = vec![format!("t.\"{fk_column}\" = $1")];
+	let mut where_parts = vec![format!("t.{} = $1", quote(fk_column))];
 	if child_is_historical {
 		let height = inherited.clone().unwrap_or_else(Height::latest);
 		let at = height.sql(|raw| {
@@ -152,7 +153,8 @@ pub async fn resolve_backward_single(
 	let order = if child_is_historical { "ORDER BY t._id ASC" } else { "" };
 	let select = select_list(table_info(ctx, child_table)?, None, "t");
 	let sql = format!(
-		r#"SELECT {select} FROM "{schema}"."{child_table}" AS t {where_clause} {order} LIMIT 1"#
+		"SELECT {select} FROM {} AS t {where_clause} {order} LIMIT 1",
+		qualified(&schema, child_table)
 	);
 
 	let req_client = ctx
@@ -350,7 +352,7 @@ async fn add_junction_columns(
 }
 
 /// A JSON array as the text of a PostgreSQL array of text.
-fn array_param(values: &Value) -> Value {
+pub(super) fn array_param(values: &Value) -> Value {
 	let items = values.as_array().map(Vec::as_slice).unwrap_or(&[]);
 	let escaped: Vec<String> = items
 		.iter()
@@ -420,6 +422,6 @@ fn value_param(value: &Value) -> Value {
 	}
 }
 
-fn quote(name: &str) -> String {
+pub(super) fn quote(name: &str) -> String {
 	format!("\"{}\"", name.replace('"', "\"\""))
 }

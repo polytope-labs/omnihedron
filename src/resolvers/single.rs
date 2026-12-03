@@ -226,7 +226,13 @@ async fn fetch_node(
 		conditions.join(" AND "),
 	);
 	trace!(sql = %sql, "Executing nodeId query");
-	fetch(ctx, &sql, params).await.ok().flatten()
+	match fetch(ctx, &sql, params).await {
+		Ok(row) => row,
+		Err(error) => {
+			tracing::warn!(table = %table.name, error = %error.message, "A nodeId lookup failed and found nothing");
+			None
+		},
+	}
 }
 
 fn node_id_argument(ctx: &ResolverContext<'_>) -> Option<String> {

@@ -65,6 +65,7 @@ These bound the cost of one request. They apply in `--unsafe` mode too. Each is 
 | Characters in a full-text `search` | 500 | `The search is longer than 500 characters.` |
 | Nesting of groups, `(…)` and `[…]`, in a full-text `search` | 16 | `The search nests groups more than 16 deep.` |
 | Time a request may take, whatever it waits for: a pool connection, a statement, or several statements one after the other | 3 × `--query-timeout` (30 s by default) | HTTP 500, ``The request did not finish within 30000 ms, 3 times --query-timeout, and was cancelled.`` The operations of a batch share it. |
+| Statements one request runs. A nested connection runs one for each parent row, so the timeout of a statement does not bound their sum. | 10,000 (the heaviest client document runs about 530) | The field that asks for the 10,001st fails with `The request ran more than 10000 statements.` The fields before it answer. |
 | Bytes read of a compressed request body (`Content-Encoding: gzip` or `deflate`), before it is inflated | 101,376 (the 100 kB limit and 1 kB) | HTTP 413, `request entity too large` |
 | Errors reported for the variables of one operation | 50 | `Too many errors processing variables, error limit reached. Execution aborted.` is the 51st. |
 | Characters of a value that a variable error quotes | 200 | The value ends in `…`. |

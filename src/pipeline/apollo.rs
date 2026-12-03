@@ -565,11 +565,12 @@ async fn process_inner(
 	// Resolvers share one pooled connection per request, which the first statement takes. Without
 	// a pool (tests with a schema that never touches the database) there is nothing to hand them.
 	if let Some(pool) = ctx.pool {
+		// The relation loader runs its statements on the request's connection too.
+		let client = Arc::new(crate::db::RequestClient::with_explain(pool, ctx.cfg.query_explain));
 		let loader = async_graphql::dataloader::DataLoader::new(
-			RelationLoader::new(pool.clone()),
+			RelationLoader::new(client.clone()),
 			tokio::spawn,
 		);
-		let client = Arc::new(crate::db::RequestClient::with_explain(pool, ctx.cfg.query_explain));
 		request = request.data(loader).data(client);
 	}
 	// Past the deadline the operation is dropped, wherever it is: waiting for a connection or for
