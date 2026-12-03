@@ -364,7 +364,7 @@ mod tests {
 
 	use super::*;
 	use crate::{
-		schema::cursor::encode_cursor,
+		schema::cursor::{encode_cursor, encode_value},
 		sql::{
 			ordering::{OrderTerm, Ordering},
 			pagination::{Page, RawArgs},
@@ -385,15 +385,20 @@ mod tests {
 	}
 
 	fn query(args: RawArgs) -> ConnectionQuery {
-		ConnectionQuery {
-			from: "\"app\".\"books\"".to_string(),
-			base: vec!["t._block_range @> $1::bigint".to_string()],
-			base_params: vec![json!("9223372036854775807")],
-			select: "t.\"id\"".to_string(),
-			ordering: ordering(),
-			distinct: vec![],
-			page: Page::new(args, true, 100).unwrap(),
-		}
+		query_over(args, ordering())
+	}
+
+	fn query_over(args: RawArgs, ordering: Ordering) -> ConnectionQuery {
+		ConnectionQuery::new(
+			"\"app\".\"books\"".to_string(),
+			vec!["t._block_range @> $1::bigint".to_string()],
+			vec![json!("9223372036854775807")],
+			"t.\"id\"".to_string(),
+			ordering,
+			vec![],
+			Page::new(args, true, 100).unwrap(),
+		)
+		.unwrap()
 	}
 
 	fn args() -> RawArgs {
@@ -498,5 +503,59 @@ mod tests {
 			wide: true,
 		};
 		assert!(cursor_value(&term).starts_with("CASE WHEN abs((t.\"amount\")::numeric)"));
+	}
+
+	fn unordered() -> Ordering {
+		Ordering { prefix: vec!["natural".to_string()], terms: vec![], unique: false }
+	}
+
+	#[test]
+	fn an_unordered_set_numbers_its_rows() {
+		let mut a = args();
+		a.first = Some(2);
+		a.offset = Some(1);
+		let (sql, _) = query_over(a, unordered()).rows(true).unwrap();
+		assert!(
+			sql.contains(
+				"json_build_array('natural', (1 + row_number() OVER (PARTITION BY 1)))::text"
+			),
+			"{sql}"
+		);
+		assert!(sql.ends_with("LIMIT 2 OFFSET 1"), "{sql}");
+		assert!(!sql.contains("ORDER BY"), "{sql}");
+	}
+
+	#[test]
+	fn natural_cursors_become_offset_and_limit() {
+		let mut a = args();
+		a.after = Some(encode_value(&json!(["natural", 3])));
+		a.before = Some(encode_value(&json!(["natural", 7])));
+		let (sql, params) = query_over(a, unordered()).rows(false).unwrap();
+		assert!(sql.ends_with("LIMIT 3 OFFSET 3"), "{sql}");
+		assert_eq!(params.len(), 1);
+	}
+
+	#[test]
+	fn an_unordered_set_has_a_next_page_when_it_is_longer_than_the_window() {
+		let mut a = args();
+		a.first = Some(2);
+		let Flag::Query(sql, _) = query_over(a, unordered()).has_next_page(2).unwrap() else {
+			panic!()
+		};
+		assert!(sql.ends_with("OFFSET 2)"), "{sql}");
+		let mut a = args();
+		a.first = Some(2);
+		a.offset = Some(1);
+		let query = query_over(a, unordered());
+		assert!(matches!(query.has_previous_page(2).unwrap(), Flag::Known(true)));
+	}
+
+	#[test]
+	fn cursors_need_a_unique_order() {
+		let mut ordering = ordering();
+		ordering.unique = false;
+		let mut a = args();
+		a.after = Some(cursor("a"));
+		assert!(query_over(a, ordering).rows(false).is_err());
 	}
 }
