@@ -177,6 +177,18 @@ impl ConnectionQuery {
 		Ok((where_sql(&conditions), params))
 	}
 
+	/// The rows a cursor condition does not keep, which are the rows beyond it in the other
+	/// direction. A row the condition cannot tell about (it is `NULL` for a `NULL` in a column
+	/// that can hold one) is not kept either, so it is `IS NOT TRUE` and not `NOT`; the plain
+	/// `NOT` of a key lets PostgreSQL turn the condition into a range.
+	fn beyond(&self, condition: &str) -> String {
+		if self.ordering.terms.iter().any(|term| term.nullable) {
+			format!("({condition}) IS NOT TRUE")
+		} else {
+			format!("NOT ({condition})")
+		}
+	}
+
 	/// The condition of one cursor alone, for the "is there anything beyond it" checks.
 	fn bound(&self, is_after: bool) -> Result<(String, Params)> {
 		let cursor = if is_after { &self.page.after } else { &self.page.before };
@@ -315,9 +327,10 @@ impl ConnectionQuery {
 		if has_before && !has_first {
 			let (bound, params) = self.bound(false)?;
 			let sql = format!(
-				"SELECT EXISTS (SELECT 1 FROM {} AS t {} AND NOT ({bound}))",
+				"SELECT EXISTS (SELECT 1 FROM {} AS t {} AND {})",
 				self.from,
-				where_prefix(&self.base)
+				where_prefix(&self.base),
+				self.beyond(&bound)
 			);
 			return Ok(Flag::Query(sql, params.into_vec()));
 		}
@@ -349,9 +362,10 @@ impl ConnectionQuery {
 		if has_after && !has_last {
 			let (bound, params) = self.bound(true)?;
 			let sql = format!(
-				"SELECT EXISTS (SELECT 1 FROM {} AS t {} AND NOT ({bound}))",
+				"SELECT EXISTS (SELECT 1 FROM {} AS t {} AND {})",
 				self.from,
-				where_prefix(&self.base)
+				where_prefix(&self.base),
+				self.beyond(&bound)
 			);
 			return Ok(Flag::Query(sql, params.into_vec()));
 		}
@@ -577,6 +591,19 @@ mod tests {
 		ordering.terms[0].expr = "t.\"amount\"".to_string();
 		ordering.terms[0].wide = true;
 		ordering
+	}
+
+	/// What lies beyond a cursor includes the rows it cannot tell about, when a term can be `NULL`.
+	#[test]
+	fn the_rows_beyond_a_cursor_include_those_it_cannot_tell_about() {
+		let mut ordering = ordering();
+		ordering.terms[0].nullable = true;
+		let mut a = args();
+		a.before = Some(cursor("b"));
+		let Flag::Query(sql, _) = query_over(a, ordering).has_next_page(2).unwrap() else {
+			panic!()
+		};
+		assert!(sql.contains(") IS NOT TRUE)") && !sql.contains("AND NOT ("), "{sql}");
 	}
 
 	#[test]

@@ -659,13 +659,15 @@ mod tests {
 	}
 
 	/// Every page of `items(<args>)`, followed with `first`/`after` or, backwards, `last`/`before`,
-	/// as the ids in the order of the connection.
+	/// as the ids in the order of the connection. Each page must be that many consecutive rows of
+	/// `expected`, the whole connection, and say whether there are rows before it and after it.
 	async fn walk(
 		scratch: &crate::schema::testing::Scratch,
 		schema: &(async_graphql::dynamic::Schema, std::sync::Arc<Config>),
 		args: &str,
 		size: usize,
 		backwards: bool,
+		expected: &[String],
 	) -> Vec<String> {
 		let mut pages: Vec<Vec<String>> = Vec::new();
 		let mut cursor: Option<String> = None;
@@ -684,12 +686,22 @@ mod tests {
 			let connection = &answer["data"]["items"];
 			assert!(connection.is_object(), "{query}: {answer}");
 			let nodes = connection["nodes"].as_array().expect("nodes");
-			pages.push(nodes.iter().map(|n| n["id"].as_str().unwrap().to_string()).collect());
+			let ids: Vec<String> =
+				nodes.iter().map(|n| n["id"].as_str().unwrap().to_string()).collect();
+			let info = &connection["pageInfo"];
+			if let Some(first) = ids.first() {
+				let at =
+					expected.iter().position(|id| id == first).expect("a row of the connection");
+				assert_eq!(ids, expected[at..at + ids.len()], "{query}: not consecutive rows");
+				assert_eq!(info["hasNextPage"], at + ids.len() < expected.len(), "{query}: {info}");
+				assert_eq!(info["hasPreviousPage"], at > 0, "{query}: {info}");
+			}
 			let (more, next) = if backwards {
-				(&connection["pageInfo"]["hasPreviousPage"], &connection["pageInfo"]["startCursor"])
+				(&info["hasPreviousPage"], &info["startCursor"])
 			} else {
-				(&connection["pageInfo"]["hasNextPage"], &connection["pageInfo"]["endCursor"])
+				(&info["hasNextPage"], &info["endCursor"])
 			};
+			pages.push(ids);
 			if more != true || nodes.is_empty() {
 				// The last page says so.
 				assert_ne!(more, true, "{query}: an empty page with a page beyond it");
@@ -739,7 +751,8 @@ mod tests {
 				assert_eq!(expected.len(), 13, "{args}");
 				for size in [1, 2, 5, 13] {
 					for backwards in [false, true] {
-						let walked = walk(&scratch, &schema, &args, size, backwards).await;
+						let walked =
+							walk(&scratch, &schema, &args, size, backwards, &expected).await;
 						assert_eq!(
 							walked, expected,
 							"{args}, pages of {size}, backwards: {backwards}"
@@ -788,7 +801,7 @@ mod tests {
 			assert_eq!(expected.len(), 11, "{args}");
 			for size in [1, 3] {
 				for backwards in [false, true] {
-					let walked = walk(&scratch, &schema, &args, size, backwards).await;
+					let walked = walk(&scratch, &schema, &args, size, backwards, &expected).await;
 					assert_eq!(walked, expected, "{args}, pages of {size}, backwards: {backwards}");
 				}
 			}
