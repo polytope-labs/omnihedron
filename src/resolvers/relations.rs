@@ -425,3 +425,73 @@ fn value_param(value: &Value) -> Value {
 pub(super) fn quote(name: &str) -> String {
 	format!("\"{}\"", name.replace('"', "\"\""))
 }
+
+#[cfg(test)]
+mod tests {
+	use std::sync::Arc;
+
+	use axum::http::Method;
+	use serde_json::{Value, json};
+
+	use crate::{
+		db::pool::{database_pool, test_admin},
+		pipeline::apollo::{ApqCache, Ctx, run_http_query},
+		schema::testing::database_schema,
+	};
+
+	/// A column whose name starts with a digit has a field with an underscore in front. A forward
+	/// relation looked its columns up by inflecting their names, left that one out of the
+	/// statement, and answered `null` for it (an error when it is not nullable).
+	#[tokio::test]
+	async fn a_forward_relation_reads_a_column_whose_name_starts_with_a_digit() {
+		let Some(pool) = database_pool(2).await else { return };
+		let pool = Arc::new(pool);
+		let name = format!("omni_digits_{}", std::process::id());
+		let admin = test_admin().await;
+		admin
+			.batch_execute(&format!(
+				"DROP SCHEMA IF EXISTS {name} CASCADE; CREATE SCHEMA {name}; \
+				 CREATE TABLE {name}.owners (id text PRIMARY KEY, \"2nd_name\" text NOT NULL); \
+				 CREATE TABLE {name}.pets (id text PRIMARY KEY, \
+				   owner_id text NOT NULL REFERENCES {name}.owners (id)); \
+				 INSERT INTO {name}.owners VALUES ('o1', 'Second'); \
+				 INSERT INTO {name}.pets VALUES ('p1', 'o1');"
+			))
+			.await
+			.unwrap();
+		let result = async {
+			let (schema, cfg) = database_schema(&pool, &name, &[]).await?;
+			let apq = ApqCache::default();
+			let ctx = Ctx { schema, cfg: &cfg, pool: Some(&pool), apq: &apq };
+			let run = |query: &str| {
+				let body = json!({ "query": query });
+				let ctx = &ctx;
+				async move {
+					let reply = run_http_query(ctx, &Method::POST, body).await;
+					serde_json::from_str::<Value>(&reply.body).unwrap()
+				}
+			};
+			let fields = run(r#"{ __type(name: "Owner") { fields { name } } }"#).await;
+			let field = fields["data"]["__type"]["fields"]
+				.as_array()
+				.unwrap()
+				.iter()
+				.filter_map(|f| f["name"].as_str())
+				.find(|name| name.starts_with('_'))
+				.expect("a field for the column that starts with a digit")
+				.to_string();
+			Some((
+				field.clone(),
+				run(&format!("{{ pets {{ nodes {{ owner {{ id {field} }} }} }} }}")).await,
+			))
+		}
+		.await;
+		admin.batch_execute(&format!("DROP SCHEMA {name} CASCADE")).await.unwrap();
+		let Some((field, answer)) = result else { return };
+		assert_eq!(
+			answer["data"]["pets"]["nodes"][0]["owner"],
+			json!({ "id": "o1", field: "Second" }),
+			"{answer}"
+		);
+	}
+}
