@@ -141,8 +141,11 @@ pub async fn resolve_backward_single(
 	let mut where_parts = vec![format!("t.\"{fk_column}\" = $1")];
 	if child_is_historical {
 		let height = inherited.clone().unwrap_or_else(Height::latest);
-		params.push(height.param());
-		where_parts.push(format!("t._block_range @> ${}::bigint", params.len()));
+		let at = height.sql(|raw| {
+			params.push(raw);
+			format!("${}", params.len())
+		});
+		where_parts.push(format!("t._block_range @> {at}"));
 	}
 
 	let where_clause = format!("WHERE {}", where_parts.join(" AND "));

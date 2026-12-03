@@ -108,12 +108,57 @@ impl Page {
 	}
 
 	/// `getFinalLimitAndOffset` of `QueryBuilder.js`.
-	pub fn window(&self) -> Window {
-		match self.last {
-			Some(last) => Window { limit: Some(last), offset: 0, flip: true },
-			None => Window { limit: self.first, offset: self.offset, flip: false },
+	///
+	/// Without an order to compare cursors by (a set with no unique key, such as the result
+	/// of a search function) a cursor is a row number — `["natural", n]` — and `after` and
+	/// `before` become part of the offset and the limit.
+	pub fn window(&self, ordering: &Ordering) -> Result<Window> {
+		let natural = ordering.terms.is_empty();
+		let mut offset = self.offset;
+		let mut limit: Option<i64> = None;
+		if natural {
+			if let Some(after) = &self.after {
+				offset += natural_position(after)?;
+			}
+			if let Some(before) = &self.before {
+				limit = Some((natural_position(before)? - offset - 1).max(0));
+			}
 		}
+		if let Some(first) = self.first {
+			limit = Some(limit.map_or(first, |l| l.min(first)));
+		}
+
+		let mut flip = false;
+		if let Some(last) = self.last {
+			match limit {
+				Some(_) if offset > 0 =>
+					bail!("Issue within pagination, please report your query to graphile-build"),
+				Some(l) =>
+					if last < l {
+						offset = l - last;
+						limit = Some(last);
+					},
+				None if offset > 0 => bail!("Cannot combine 'last' and 'offset'"),
+				None if natural => bail!("Cannot do last of an unordered set"),
+				None => {
+					flip = true;
+					limit = Some(last);
+				},
+			}
+		}
+		Ok(Window { limit, offset, flip })
 	}
+}
+
+/// The row number a `["natural", n]` cursor stands for.
+fn natural_position(cursor: &Value) -> Result<i64> {
+	cursor
+		.as_array()
+		.filter(|parts| parts.first().and_then(Value::as_str) == Some("natural"))
+		.and_then(|parts| parts.get(1))
+		.and_then(Value::as_i64)
+		.filter(|n| (0..=9_007_199_254_740_991).contains(n))
+		.ok_or_else(|| anyhow::anyhow!("Cannot use 'before'/'after' without unique 'orderBy'"))
 }
 
 fn parse_cursor(cursor: Option<String>) -> Result<Option<Value>> {
@@ -140,9 +185,6 @@ pub fn cursor_condition(
 	is_after: bool,
 	params: &mut Params,
 ) -> Result<String> {
-	if ordering.terms.is_empty() {
-		bail!("Cannot use 'before'/'after' without unique 'orderBy'");
-	}
 	if !ordering.unique {
 		bail!(
 			"The order supplied is not unique, so before/after cursors cannot be used. Please \
@@ -260,7 +302,8 @@ mod tests {
 	#[test]
 	fn last_flips_the_window() {
 		let page = Page::new(raw(None, Some(3), None), true, 100).unwrap();
-		assert_eq!(page.window(), Window { limit: Some(3), offset: 0, flip: true });
+		let ordering = ord(&[("t.a", true)]);
+		assert_eq!(page.window(&ordering).unwrap(), Window { limit: Some(3), offset: 0, flip: true });
 	}
 
 	#[test]
@@ -330,11 +373,44 @@ mod tests {
 		assert_eq!(params.into_vec(), vec![json!("2"), json!("x_asc")]);
 	}
 
-	#[test]
-	fn an_unordered_set_cannot_use_cursors() {
+	fn unordered() -> Ordering {
 		let mut unordered = ord(&[("t.a", true)]);
 		unordered.terms.clear();
-		let mut params = Params::default();
-		assert!(cursor_condition(&unordered, &json!(["x_asc", []]), true, &mut params).is_err());
+		unordered
+	}
+
+	fn page_with(first: Option<i64>, after: Option<Value>, before: Option<Value>) -> Page {
+		Page { first, last: None, offset: 0, after, before }
+	}
+
+	#[test]
+	fn natural_cursors_move_the_window() {
+		let unordered = unordered();
+		let window = page_with(Some(5), Some(json!(["natural", 3])), None).window(&unordered).unwrap();
+		assert_eq!(window, Window { limit: Some(5), offset: 3, flip: false });
+		// `before` ends the page before the row it names.
+		let window = page_with(None, Some(json!(["natural", 2])), Some(json!(["natural", 9])))
+			.window(&unordered)
+			.unwrap();
+		assert_eq!(window, Window { limit: Some(6), offset: 2, flip: false });
+		let window = page_with(Some(3), None, Some(json!(["natural", 9]))).window(&unordered).unwrap();
+		assert_eq!(window.limit, Some(3));
+	}
+
+	#[test]
+	fn a_natural_cursor_must_be_a_row_number() {
+		let unordered = unordered();
+		for cursor in [json!(["id_asc", [1]]), json!(["natural", -1]), json!(["natural"])] {
+			let page = page_with(None, Some(cursor), None);
+			assert!(page.window(&unordered).is_err());
+		}
+	}
+
+	#[test]
+	fn last_needs_an_order() {
+		let page = Page { first: None, last: Some(2), offset: 0, after: None, before: None };
+		assert!(page.window(&unordered()).is_err());
+		let page = Page { first: None, last: Some(2), offset: 0, after: Some(json!(["natural", 1])), before: None };
+		assert!(page.window(&unordered()).is_err());
 	}
 }

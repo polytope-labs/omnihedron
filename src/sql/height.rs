@@ -43,11 +43,21 @@ impl Height {
 		Height::At(LATEST.to_string())
 	}
 
-	/// The parameter that binds this height.
+	/// The parameter that binds this height, as an entity remembers it.
 	pub fn param(&self) -> Value {
 		match self {
 			Height::At(raw) => Value::String(raw.clone()),
 			Height::Null => Value::Null,
+		}
+	}
+
+	/// The SQL for this height as a `bigint`. `bind` binds the client's string and returns its
+	/// placeholder; PostgreSQL casts it, so an invalid value is an error. A `null` is written
+	/// as such: a bound one would have the type of text, which `bigint` does not accept.
+	pub fn sql(&self, bind: impl FnOnce(Value) -> String) -> String {
+		match self {
+			Height::At(raw) => format!("{}::bigint", bind(Value::String(raw.clone()))),
+			Height::Null => "NULL::bigint".to_string(),
 		}
 	}
 

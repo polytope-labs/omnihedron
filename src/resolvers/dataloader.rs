@@ -114,11 +114,19 @@ impl Loader<RelationKey> for RelationLoader {
 
 				let mut where_parts =
 					vec![format!("t.\"{}\" IN ({in_clause})", key_column.replace('"', "\"\""))];
-				let mut param_count = ids.len();
+				let mut values: Vec<Value> =
+					ids.iter().map(|id| Value::String(id.to_string())).collect();
 
+				// The row is read at the height of its parent, the latest one when the parent
+				// has none. The value reaches PostgreSQL as the client sent it, so an invalid
+				// one is a database error, as in PostGraphile.
 				if *is_historical {
-					param_count += 1;
-					where_parts.push(format!("t._block_range @> ${param_count}::bigint"));
+					let height = block_height.clone().unwrap_or_else(Height::latest);
+					let at = height.sql(|raw| {
+						values.push(raw);
+						format!("${}", values.len())
+					});
+					where_parts.push(format!("t._block_range @> {at}"));
 				}
 
 				let where_clause = format!("WHERE {}", where_parts.join(" AND "));
@@ -130,14 +138,6 @@ impl Loader<RelationKey> for RelationLoader {
 
 				trace!(sql = %sql, count = ids.len(), "Executing batched relation query");
 
-				// The row is read at the height of its parent, the latest one when the parent
-				// has none. The value reaches PostgreSQL as the client sent it, so an invalid
-				// one is a database error, as in PostGraphile.
-				let mut values: Vec<Value> =
-					ids.iter().map(|id| Value::String(id.to_string())).collect();
-				if *is_historical {
-					values.push(block_height.clone().unwrap_or_else(Height::latest).param());
-				}
 				let params = json_to_pg_params(&values);
 
 				let pg_refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = params

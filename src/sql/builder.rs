@@ -30,7 +30,7 @@ use serde_json::Value;
 
 use crate::sql::{
 	ordering::{OrderTerm, Ordering},
-	pagination::{Page, cursor_condition},
+	pagination::{Page, Window, cursor_condition},
 };
 
 /// The bound parameters of one statement, in `$n` order.
@@ -106,31 +106,68 @@ pub const CURSOR_COLUMN: &str = "__cursor";
 
 /// Everything needed to write the statements of one connection request.
 pub struct ConnectionQuery {
+	/// `LIMIT`, `OFFSET` and the direction, from the page arguments.
+	window: Window,
 	/// Row source without alias: `"schema"."table"` or `"schema"."function"($1)`.
-	pub from: String,
+	from: String,
 	/// Conditions that select the connection's rows, with `$n` placeholders numbered from
 	/// 1 in `base_params`. They exclude cursors and pagination.
-	pub base: Vec<String>,
-	pub base_params: Vec<Value>,
+	base: Vec<String>,
+	base_params: Vec<Value>,
 	/// The columns to read, as `t."a", t."b"`.
-	pub select: String,
-	pub ordering: Ordering,
+	select: String,
+	ordering: Ordering,
 	/// `distinct` columns, unquoted.
-	pub distinct: Vec<String>,
-	pub page: Page,
+	distinct: Vec<String>,
+	page: Page,
 }
 
 impl ConnectionQuery {
+	pub fn new(
+		from: String,
+		base: Vec<String>,
+		base_params: Vec<Value>,
+		select: String,
+		ordering: Ordering,
+		distinct: Vec<String>,
+		page: Page,
+	) -> Result<Self> {
+		let window = page.window(&ordering)?;
+		Ok(Self { window, from, base, base_params, select, ordering, distinct, page })
+	}
+
+	/// The rows come back in the opposite order of the connection's (`last`).
+	pub fn flipped(&self) -> bool {
+		self.window.flip
+	}
+
+	/// The `WHERE` of the rows, without cursors: what `totalCount` and the aggregates
+	/// count.
+	pub fn base_where(&self) -> String {
+		where_sql(&self.base)
+	}
+
+	pub fn base_params(&self) -> &[Value] {
+		&self.base_params
+	}
+
+	/// Cursors compare the values of a unique ordering. Without one they are row numbers.
+	fn keyset(&self) -> bool {
+		!self.ordering.terms.is_empty() && self.ordering.unique
+	}
+
 	/// `WHERE …` over the base conditions and, optionally, the `after` (`lower`) and
 	/// `before` (`upper`) cursor conditions. Parameters continue the base numbering.
 	fn where_clause(&self, lower: bool, upper: bool) -> Result<(String, Vec<Value>)> {
 		let mut params = Params::from_values(self.base_params.clone());
 		let mut conditions = self.base.clone();
-		if lower && let Some(cursor) = &self.page.after {
-			conditions.push(cursor_condition(&self.ordering, cursor, true, &mut params)?);
-		}
-		if upper && let Some(cursor) = &self.page.before {
-			conditions.push(cursor_condition(&self.ordering, cursor, false, &mut params)?);
+		if !self.ordering.terms.is_empty() {
+			if lower && let Some(cursor) = &self.page.after {
+				conditions.push(cursor_condition(&self.ordering, cursor, true, &mut params)?);
+			}
+			if upper && let Some(cursor) = &self.page.before {
+				conditions.push(cursor_condition(&self.ordering, cursor, false, &mut params)?);
+			}
 		}
 		Ok((where_sql(&conditions), params.into_vec()))
 	}
@@ -147,16 +184,16 @@ impl ConnectionQuery {
 	}
 
 	/// The expression PostGraphile selects as `__cursor`:
-	/// `json_build_array('prefix', json_build_array(expr, …))`.
+	/// `json_build_array('prefix', json_build_array(expr, …))`, or, when the order does not
+	/// identify a row, the row's number: `json_build_array('prefix', n)`.
 	fn cursor_expression(&self) -> String {
 		let prefix: Vec<String> =
 			self.ordering.prefix.iter().map(|p| format!("'{}'", p.replace('\'', "''"))).collect();
-		if self.ordering.terms.is_empty() {
-			// No primary key, no unique order: the cursor is the row number.
-			let offset = self.page.window().offset;
+		if !self.keyset() {
 			return format!(
-				"json_build_array({}, ({offset} + row_number() OVER (PARTITION BY 1)))::text",
-				prefix.join(", ")
+				"json_build_array({}, ({} + row_number() OVER (PARTITION BY 1)))::text",
+				prefix.join(", "),
+				self.window.offset
 			);
 		}
 		let values: Vec<String> = self.ordering.terms.iter().map(cursor_value).collect();
@@ -170,7 +207,7 @@ impl ConnectionQuery {
 	/// The page of rows. With `cursors`, each row also carries its cursor in
 	/// [`CURSOR_COLUMN`]. A `last` request is returned in reverse order.
 	pub fn rows(&self, cursors: bool) -> Result<(String, Vec<Value>)> {
-		let window = self.page.window();
+		let window = &self.window;
 		let (where_clause, params) = self.where_clause(true, true)?;
 
 		let distinct = if self.distinct.is_empty() {
@@ -193,7 +230,8 @@ impl ConnectionQuery {
 			format!("ORDER BY {}", terms.join(", "))
 		};
 		let limit = window.limit.map(|n| format!("LIMIT {n}")).unwrap_or_default();
-		let offset = if window.offset != 0 { format!("OFFSET {}", window.offset) } else { String::new() };
+		let offset =
+			if window.offset != 0 { format!("OFFSET {}", window.offset) } else { String::new() };
 
 		let sql = format!(
 			"SELECT {distinct}{select}{cursor} FROM {from} AS t {where_clause} {order} {limit} {offset}",
@@ -206,11 +244,8 @@ impl ConnectionQuery {
 	/// `totalCount`: every row of the connection, without cursors, pagination and
 	/// `distinct`.
 	pub fn count(&self) -> (String, Vec<Value>) {
-		let sql = format!(
-			"SELECT COUNT(*) FROM {} AS t {}",
-			self.from,
-			where_sql(&self.base)
-		);
+		let sql =
+			format!("SELECT COUNT(*) FROM {} AS t {}", self.from, where_sql(&self.base));
 		(sql, self.base_params.clone())
 	}
 
@@ -219,8 +254,22 @@ impl ConnectionQuery {
 	/// Port of `generateNextPrevPageSql`: a `before` cursor without `first` asks whether
 	/// any row lies at or beyond it; with `first` (explicit, or the default in safe mode)
 	/// it asks whether more rows follow the page — counted from `after`, and not bounded
-	/// by `before`, exactly as PostGraphile does.
+	/// by `before`, exactly as PostGraphile does. Without a unique order it asks whether
+	/// the set is longer than the window.
 	pub fn has_next_page(&self, page_len: usize) -> Result<Flag> {
+		if self.window.limit == Some(0) {
+			return Ok(Flag::Known(false));
+		}
+		if !self.keyset() {
+			let Some(limit) = self.window.limit else { return Ok(Flag::Known(false)) };
+			let skip = limit + self.window.offset;
+			let sql = format!(
+				"SELECT EXISTS (SELECT 1 FROM {} AS t {} OFFSET {skip})",
+				self.from,
+				where_sql(&self.base)
+			);
+			return Ok(Flag::Query(sql, self.base_params.clone()));
+		}
 		let (has_first, has_before) = (self.page.first.is_some(), self.page.before.is_some());
 		if !has_before && !has_first {
 			return Ok(Flag::Known(false));
@@ -235,7 +284,7 @@ impl ConnectionQuery {
 			return Ok(Flag::Query(sql, params));
 		}
 		let (where_clause, params) = self.where_clause(true, false)?;
-		let skip = self.page.window().offset + page_len as i64;
+		let skip = self.window.offset + page_len as i64;
 		let sql =
 			format!("SELECT EXISTS (SELECT 1 FROM {} AS t {where_clause} OFFSET {skip})", self.from);
 		Ok(Flag::Query(sql, params))
@@ -244,8 +293,14 @@ impl ConnectionQuery {
 	/// `pageInfo.hasPreviousPage`, the mirror image of [`Self::has_next_page`]. An
 	/// `offset` always means there is something before the page.
 	pub fn has_previous_page(&self, page_len: usize) -> Result<Flag> {
-		if self.page.window().offset > 0 {
+		if self.window.limit == Some(0) {
+			return Ok(Flag::Known(false));
+		}
+		if self.window.offset > 0 {
 			return Ok(Flag::Known(true));
+		}
+		if !self.keyset() {
+			return Ok(Flag::Known(false));
 		}
 		let (has_last, has_after) = (self.page.last.is_some(), self.page.after.is_some());
 		if !has_after && !has_last {

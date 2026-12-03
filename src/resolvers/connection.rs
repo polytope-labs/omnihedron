@@ -36,7 +36,7 @@ use crate::{
 	introspection::model::TableInfo,
 	schema::{cursor::encode_value, filters::filter_argument, ordering::distinct_column},
 	sql::{
-		builder::{CURSOR_COLUMN, ConnectionQuery, Flag, Params, where_sql},
+		builder::{CURSOR_COLUMN, ConnectionQuery, Flag, Params},
 		filter::{FilterContext, build_filter_sql_at},
 		height::Height,
 		ordering::{OrderItem, OrderingInput, build_ordering},
@@ -147,7 +147,12 @@ pub async fn resolve_connection(
 		.filter_map(|name| src.orders.get(name.as_str()))
 		.collect();
 	let distinct = distinct_columns(ctx, table);
-	let primary_keys = key_columns(table);
+	// The rows of a search function are not ordered by their key: PostGraphile only adds the
+	// key to the order of a table's own connections.
+	let primary_keys = match src.rows {
+		RowSource::Table => key_columns(table),
+		RowSource::Search { .. } => vec![],
+	};
 	let mut ordering = build_ordering(&OrderingInput {
 		items,
 		nulls_first: nulls_first(ctx),
@@ -162,7 +167,7 @@ pub async fn resolve_connection(
 
 	let height = if src.is_historical {
 		let height = src.inherited.clone().or_else(|| height_arg(ctx)).unwrap_or_else(Height::latest);
-		let placeholder = format!("{}::bigint", params.push(height.param()));
+		let placeholder = height.sql(|raw| params.push(raw));
 		base.push(format!("t._block_range @> {placeholder}"));
 		for term in &mut ordering.terms {
 			term.expr = term.expr.replace("{H}", &placeholder);
@@ -184,7 +189,12 @@ pub async fn resolve_connection(
 	for fixed in &src.fixed {
 		let mut sql = fixed.sql.clone();
 		for value in &fixed.params {
-			sql = sql.replacen("{}", &params.push(value.clone()), 1);
+			// A `NULL` key is written as such: bound, it would have the type of text.
+			let placeholder = match value {
+				Value::Null => "NULL".to_string(),
+				value => params.push(value.clone()),
+			};
+			sql = sql.replacen("{}", &placeholder, 1);
 		}
 		base.push(sql);
 	}
@@ -204,15 +214,16 @@ pub async fn resolve_connection(
 	}
 
 	let wants = Wants::read(ctx);
-	let query = ConnectionQuery {
-		from: from.clone(),
+	let query = ConnectionQuery::new(
+		from.clone(),
 		base,
-		base_params: params.into_vec(),
-		select: select_list(ctx, table, src.relation_keys, &src.extra_columns),
+		params.into_vec(),
+		select_list(ctx, table, src.relation_keys, &src.extra_columns),
 		ordering,
 		distinct,
 		page,
-	};
+	)
+	.map_err(|e| async_graphql::Error::new(e.to_string()))?;
 
 	// ── Statements ───────────────────────────────────────────────────────────
 	let client = ctx
@@ -256,7 +267,7 @@ pub async fn resolve_connection(
 	let (has_next, has_previous) = (has_next?, has_previous?);
 
 	// ── The value ────────────────────────────────────────────────────────────
-	let flip = query.page.window().flip;
+	let flip = query.flipped();
 	let mut entries: Vec<(Value, Option<String>)> = rows
 		.iter()
 		.map(|row| {
@@ -311,8 +322,8 @@ pub async fn resolve_connection(
 			"schema": schema,
 			"table": table.name,
 			"from": from,
-			"where_clause": where_sql(&query.base),
-			"params": query.base_params,
+			"where_clause": query.base_where(),
+			"params": query.base_params(),
 		},
 	}))
 }

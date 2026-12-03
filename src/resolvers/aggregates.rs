@@ -20,7 +20,8 @@
 //! connection's filter, and decode every value from the text PostgreSQL renders. The
 //! aggregates themselves are described once, in [`crate::sql::aggregates`].
 //!
-//! The connection value must carry `_agg_ctx` (`schema`, `table`, `where_clause`, `params`):
+//! The connection value must carry `_agg_ctx` (`schema`, `table`, `where_clause`, `params`, and
+//! `from` when the rows do not come from the table itself):
 //! a WHERE clause without cursors and pagination, so the aggregates always cover the whole
 //! filtered set. Nothing else is read from the parent.
 
@@ -47,13 +48,13 @@ impl Source {
 			async_graphql::Error::new("internal: the connection carries no `_agg_ctx`")
 		})?;
 		let text = |key: &str| agg_ctx.get(key).and_then(Value::as_str).unwrap_or("");
+		// The rows of a search connection come from a function, not from the table itself.
+		let rows = match agg_ctx.get("from").and_then(Value::as_str) {
+			Some(from) => from.to_string(),
+			None => format!("{}.{}", quote(text("schema")), quote(text("table"))),
+		};
 		Ok(Self {
-			from: format!(
-				"FROM {}.{} AS t {}",
-				quote(text("schema")),
-				quote(text("table")),
-				text("where_clause")
-			),
+			from: format!("FROM {rows} AS t {}", text("where_clause")),
 			params: agg_ctx.get("params").and_then(Value::as_array).cloned().unwrap_or_default(),
 		})
 	}
