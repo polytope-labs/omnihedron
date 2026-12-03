@@ -147,6 +147,7 @@ omnihedron reads the command line the way yargs does in the TypeScript service.
 |---|---|---|---|
 | `--unsafe-mode` | | off | Alias of `--unsafe` |
 | `--metrics` | `OMNIHEDRON_METRICS` | on | Serve Prometheus metrics at `/metrics` |
+| `--metrics-address` | `OMNIHEDRON_METRICS_ADDRESS` | | Serve `/metrics` on this address instead of the public port |
 | `--shutdown-timeout` | `OMNIHEDRON_SHUTDOWN_TIMEOUT` | `30` | Seconds to wait for running requests on shutdown |
 | `--no-historical` | `OMNIHEDRON_NO_HISTORICAL` | off | Skip the `_block_range` condition and the historical argument |
 | `healthcheck` (subcommand) | | | Probe `/health` and exit `0` or `1` |
@@ -234,7 +235,7 @@ These are additions. A client or deployment written for the TypeScript service n
 | `/ws` | Subscriptions are served on `/`, as in the TypeScript service, and also on `/ws` |
 | `blockHeight` beside `timestamp` | On a project with timestamp history the argument is `timestamp`, and `blockHeight` is accepted too |
 | `aggregates { count }` | A filtered row count next to the other aggregates |
-| `--no-historical`, `--shutdown-timeout` | See the flag table above |
+| `--no-historical`, `--shutdown-timeout`, `--metrics-address` | See the flag table above |
 
 omnihedron also serves databases written by [Omniplex](https://github.com/polytope-labs/hyperbridge/tree/main/omniplex), the indexer it runs behind in production. Omniplex writes SubQuery's tables, with three things of its own, which the TypeScript service does not read. SubQuery writes none of them, so they change nothing for a SubQuery database.
 

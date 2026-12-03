@@ -44,7 +44,7 @@ use tracing_subscriber::{EnvFilter, fmt, fmt::writer::BoxMakeWriter, prelude::*}
 use config::{Cli, Command, Config, DEFAULT_PORT, DbConfig, requested_port};
 use db::{create_pool, discover_schema};
 use hot_reload::{Reloader, SchemaState, Timing, listen_for_changes, load_schema};
-use server::{AppState, SharedSchema, build_router};
+use server::{AppState, SharedSchema, build_metrics_router, build_router};
 use websocket::Sockets;
 
 /// Stack of each runtime worker thread. The default 2 MiB leaves little room for the recursion of
@@ -149,7 +149,11 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 			pool_status.available as f64,
 			pool_status.max_size as f64,
 		);
-		info!("Prometheus metrics enabled at /metrics");
+		match cfg.metrics_address {
+			Some(address) =>
+				info!(%address, "Prometheus metrics enabled at /metrics of the address"),
+			None => info!("Prometheus metrics enabled at /metrics"),
+		}
 		Some(handle)
 	} else {
 		None
@@ -161,9 +165,9 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 	let shutdown_timeout = cfg.shutdown_timeout;
 
 	let sockets = Arc::new(Sockets::new(&cfg));
-	let app = build_router(AppState {
+	let state = AppState {
 		schema: shared_schema,
-		cfg,
+		cfg: cfg.clone(),
 		pool: pool.clone(),
 		metrics_handle,
 		schema_state,
@@ -172,7 +176,24 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 		apq: Default::default(),
 		database_check: Default::default(),
 		sockets: sockets.clone(),
-	});
+	};
+	// `/metrics` on an address of its own, bound before anything is served so that an address that
+	// cannot be used is an error at start, not a service without the metrics it was asked for.
+	let metrics_server = match cfg.metrics_address.filter(|_| cfg.metrics) {
+		Some(address) => {
+			let listener = tokio::net::TcpListener::bind(address)
+				.await
+				.map_err(|e| anyhow::anyhow!("Cannot serve /metrics on {address}: {e}"))?;
+			Some((listener, build_metrics_router(state.clone())))
+		},
+		None => {
+			if cfg.metrics_address.is_some() {
+				tracing::warn!("--metrics-address is ignored: --metrics is off");
+			}
+			None
+		},
+	};
+	let app = build_router(state);
 
 	let shutdown_signal = {
 		let shutting_down = shutting_down.clone();
@@ -231,7 +252,18 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 		}
 	};
 
-	accept::serve(listener, app, shutdown_signal, accept::Timeouts::DEFAULT).await;
+	// The metrics are served until the server is done, so that they can be read while it drains.
+	let done = tokio_util::sync::CancellationToken::new();
+	let serve_graphql = async {
+		accept::serve(listener, app, shutdown_signal, accept::Timeouts::DEFAULT).await;
+		done.cancel();
+	};
+	let serve_metrics = async {
+		if let Some((listener, router)) = metrics_server {
+			accept::serve(listener, router, done.cancelled(), accept::Timeouts::DEFAULT).await;
+		}
+	};
+	tokio::join!(serve_graphql, serve_metrics);
 
 	info!("Server shut down");
 	Ok(())

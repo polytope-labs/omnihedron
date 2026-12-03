@@ -47,7 +47,7 @@ use axum::{
 	http::{HeaderMap, HeaderValue, Method, StatusCode, header},
 	middleware,
 	response::{Html, IntoResponse, Json, Response},
-	routing::any,
+	routing::{any, get},
 };
 use tokio::sync::{OnceCell, RwLock};
 use tower_http::{
@@ -158,8 +158,8 @@ impl Predicate for CompressWhat {
 }
 
 /// Whether a request is one of the operational endpoints: a `GET` of `/health`, or of `/metrics`
-/// when they are on. They are not GraphQL, so what is counted and limited for GraphQL leaves them
-/// out, as does the request log, which keeps them at trace level.
+/// when it is served on this port. They are not GraphQL, so what is counted and limited for GraphQL
+/// leaves them out, as does the request log, which keeps them at trace level.
 fn is_operational(req: &axum::http::Request<impl Sized>, metrics: bool) -> bool {
 	*req.method() == Method::GET &&
 		(req.uri().path() == "/health" || (metrics && req.uri().path() == "/metrics"))
@@ -168,7 +168,7 @@ fn is_operational(req: &axum::http::Request<impl Sized>, metrics: bool) -> bool 
 /// Construct the axum [`Router`] with all routes, middleware, and CORS headers.
 pub fn build_router(state: AppState) -> Router {
 	let cfg = state.cfg.clone();
-	let metrics = cfg.metrics;
+	let metrics = cfg.metrics_on_public_port();
 
 	// `/` and `/ws` are named so that metrics get a route label; everything else falls through to
 	// GraphQL. `/health` and `/metrics` answer `GET` themselves and hand every other method to
@@ -189,7 +189,7 @@ pub fn build_router(state: AppState) -> Router {
 	// Metrics middleware — records request count and duration per method/path/status.
 	// Must stay a `Router::layer` on the routes themselves: `MatchedPath` is only in
 	// the request extensions once routing has happened.
-	let app = if metrics {
+	let app = if cfg.metrics {
 		app.layer(middleware::from_fn_with_state(state.clone(), metrics_middleware))
 	} else {
 		app
@@ -233,6 +233,12 @@ pub fn build_router(state: AppState) -> Router {
 	app.layer(middleware::from_fn(vary_accept_encoding))
 		.layer(CompressionLayer::new().no_zstd().compress_when(CompressWhat))
 		.with_state(state)
+}
+
+/// What is served on `--metrics-address`: `/metrics`, and nothing else, so that what a scraper
+/// may reach is not what a client may. Nothing here is GraphQL.
+pub fn build_metrics_router(state: AppState) -> Router {
+	Router::new().route("/metrics", get(metrics_handler)).with_state(state)
 }
 
 async fn health_or_graphql(State(state): State<AppState>, req: axum::extract::Request) -> Response {
@@ -680,7 +686,7 @@ async fn in_flight_middleware(
 	req: axum::extract::Request,
 	next: middleware::Next,
 ) -> Response {
-	if is_operational(&req, state.cfg.metrics) {
+	if is_operational(&req, state.cfg.metrics_on_public_port()) {
 		return next.run(req).await;
 	}
 	let (_counted, count) = InFlight::enter(&state.in_flight);
@@ -736,7 +742,7 @@ async fn metrics_middleware(
 	next: middleware::Next,
 ) -> Response {
 	// Health checks and scrapes do not inflate the request metrics.
-	if is_operational(&req, true) {
+	if is_operational(&req, state.cfg.metrics_on_public_port()) {
 		return next.run(req).await;
 	}
 	let method = metrics_method_label(req.method());
@@ -1161,6 +1167,49 @@ mod tests {
 		assert_eq!((method, path), (None, None));
 		let (_, method, path) = labels("POST", "/health").await;
 		assert_eq!((method.as_deref(), path.as_deref()), (Some("POST"), Some("/health")));
+	}
+
+	async fn send(router: &Router, method: &str, uri: &str) -> (StatusCode, String) {
+		let request = axum::http::Request::builder()
+			.method(method)
+			.uri(uri)
+			.body(Body::empty())
+			.unwrap();
+		let response = router.clone().oneshot(request).await.unwrap();
+		let status = response.status();
+		let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		(status, String::from_utf8_lossy(&body).into_owned())
+	}
+
+	/// By default `/metrics` is on the public port, as it was. With `--metrics-address` it is not:
+	/// there it is a path like any other, and GraphQL, and the address serves it and nothing else.
+	/// `/health` stays where load balancers ask for it.
+	#[tokio::test]
+	async fn metrics_can_be_served_off_the_public_port() {
+		let handle =
+			metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder().handle();
+		let (public, mut state) = app_state(&[]);
+		state.metrics_handle = Some(handle.clone());
+		let public = build_router(state);
+		assert_eq!(send(&public, "GET", "/metrics").await.0, StatusCode::OK);
+
+		let (moved, mut state) = app_state(&["--metrics-address", "127.0.0.1:9090"]);
+		state.metrics_handle = Some(handle);
+		assert!(!state.cfg.metrics_on_public_port());
+		let (status, body) = send(&moved, "GET", "/metrics").await;
+		assert_eq!((status, body.as_str()), (StatusCode::BAD_REQUEST, "GET query missing."));
+		assert_eq!(send(&moved, "GET", "/health").await.0, StatusCode::SERVICE_UNAVAILABLE);
+
+		let infra = build_metrics_router(state);
+		assert_eq!(send(&infra, "GET", "/metrics").await.0, StatusCode::OK);
+		for (method, uri) in [("POST", "/metrics"), ("GET", "/health"), ("POST", "/"), ("GET", "/")]
+		{
+			let (status, _) = send(&infra, method, uri).await;
+			assert!(
+				matches!(status, StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED),
+				"{method} {uri} reached something: {status}"
+			);
+		}
 	}
 
 	/// `/health` says that the schema is stale, and why, when a reload has failed: it does not

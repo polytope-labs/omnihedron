@@ -102,6 +102,13 @@ pub struct Config {
 	#[arg(long, env = "OMNIHEDRON_METRICS", default_value_t = true, num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
 	pub metrics: bool,
 
+	/// Serve /metrics on this address (for example 127.0.0.1:9090), and nothing else there,
+	/// instead of on the public port. Without it /metrics is on the public port, as it always
+	/// was. /health stays on the public port, where load balancers and the container's health
+	/// check ask for it
+	#[arg(long, env = "OMNIHEDRON_METRICS_ADDRESS")]
+	pub metrics_address: Option<std::net::SocketAddr>,
+
 	/// Graceful shutdown timeout in seconds (default: 30)
 	#[arg(long, env = "OMNIHEDRON_SHUTDOWN_TIMEOUT", default_value_t = 30, value_parser = whole::<u64>)]
 	pub shutdown_timeout: u64,
@@ -308,6 +315,11 @@ impl Config {
 	/// connection of the pool. The next one is answered with 503.
 	pub fn max_in_flight(&self) -> usize {
 		self.max_connection.saturating_mul(REQUESTS_PER_CONNECTION)
+	}
+
+	/// Whether `/metrics` is served on the public port: it is on, and is not asked to be elsewhere.
+	pub fn metrics_on_public_port(&self) -> bool {
+		self.metrics && self.metrics_address.is_none()
 	}
 
 	/// Most WebSockets that may be open at once: as many as there may be requests in flight. A

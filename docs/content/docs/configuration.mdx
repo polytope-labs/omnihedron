@@ -25,6 +25,7 @@ omnihedron takes the same command line and environment as the TypeScript `@subql
 | `--disable-hot-schema` | `OMNIHEDRON_DISABLE_HOT_SCHEMA` | off | Do not reload the schema when the indexer changes it |
 | `--sl-keep-alive-interval` | `OMNIHEDRON_SL_KEEP_ALIVE_INTERVAL` | `180000` | Keep-alive interval of the schema listener, in ms |
 | `--metrics` | `OMNIHEDRON_METRICS` | on | Serve Prometheus metrics at `/metrics` |
+| `--metrics-address` | `OMNIHEDRON_METRICS_ADDRESS` | — | Serve `/metrics` on this address (`127.0.0.1:9090`, `0.0.0.0:9100`), and nothing else there, instead of on the public port. Without it `/metrics` is on the public port, as it always was. Ignored with `--metrics=false`. `/health` stays on the public port, where load balancers and the container's health check ask for it. |
 | `--shutdown-timeout` | `OMNIHEDRON_SHUTDOWN_TIMEOUT` | `30` | Seconds to wait for running requests on shutdown, then 5 more for responses being written. The process exits after that. Open WebSockets are closed with a close frame at once, and count in the wait until they are gone. |
 | `--dictionary-optimisation` | `OMNIHEDRON_DICTIONARY_OPTIMISATION` | off | Treat any `orderBy` as unique, so no primary key is added to the `ORDER BY` |
 | `--no-historical` | `OMNIHEDRON_NO_HISTORICAL` | off | Skip the `_block_range` condition and the historical argument |
@@ -38,7 +39,7 @@ omnihedron takes the same command line and environment as the TypeScript `@subql
 | `--log-path` | `OMNIHEDRON_LOG_PATH` | — | Write the log to this file instead of stdout |
 | `--log-rotate` | `OMNIHEDRON_LOG_ROTATE` | off | Rotate the log file daily or at 1 GiB, and keep seven files |
 
-`--metrics`, `--shutdown-timeout`, `--no-historical` and the `--unsafe-mode` alias exist only in omnihedron. Every other flag is also a flag of the TypeScript service.
+`--metrics`, `--metrics-address`, `--shutdown-timeout`, `--no-historical` and the `--unsafe-mode` alias exist only in omnihedron. Every other flag is also a flag of the TypeScript service.
 
 ### What `--unsafe` does
 

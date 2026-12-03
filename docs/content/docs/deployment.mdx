@@ -26,7 +26,7 @@ Omnihedron is a high-performance Rust GraphQL query service for SubQuery Network
 | `/` | `GET` from a browser | GraphiQL playground (when `--playground` enabled) |
 | `/` and `/ws` | WebSocket | Subscriptions (when `--subscription` enabled) |
 | `/health` | `GET` | Liveness probe (checks DB connectivity, returns pool stats, and says whether the schema is stale and why). The check of the database is at most a second old, however often it is asked. |
-| `/metrics` | `GET` | Prometheus metrics (when `--metrics` enabled, which is the default) |
+| `/metrics` | `GET` | Prometheus metrics (when `--metrics` enabled, which is the default). On the public port, unless `--metrics-address` serves it on an address of its own, where it is the only path. |
 | `/.well-known/apollo/server-health` | `GET` | Apollo Server's health check, answers `{"status":"pass"}` |
 
 GraphQL is served on every other path too, as in the TypeScript service. A request to `/graphql` works like a request to `/`.
@@ -269,5 +269,5 @@ On `SIGINT` or `SIGTERM`, `/health` answers `503` at once, so a load balancer re
 - Set `NODE_ENV=production` to turn introspection off, if your clients do not need it.
 - Use PostgreSQL TLS (`--pg-ca`, `--pg-key`, `--pg-cert`) for encrypted database connections.
 - Run as a non-root user.
-- Restrict `/metrics` endpoint to internal networks.
+- Keep `/metrics` off the public port: pass `--metrics-address 127.0.0.1:9090` (or the address of an internal interface) and scrape that, or restrict the path in the proxy. It shows the pool, the requests in flight and the memory of the process.
 - All user-supplied values in SQL use parameterized `$N` placeholders. Column and table names come from introspection and are never interpolated from user input.

@@ -184,6 +184,9 @@ Limits on one request
 - Automatic persisted queries, form-encoded bodies, compressed request bodies, and the
   `/.well-known/apollo/server-health` endpoint.
 - Subscriptions on `/` as well as `/ws`.
+- `--metrics-address`: serve `/metrics` on an address of its own, and nothing else there, to keep
+  it off the public port. Off by default: `/metrics` is on the public port, as it was. `/health`
+  stays on the public port.
 - `orderBy` values `PRIMARY_KEY_ASC` and `PRIMARY_KEY_DESC`.
 - A lookup field for every unique constraint, such as `testAuthorProfileByAuthorId`.
 - `having` on `groupedAggregates`.
