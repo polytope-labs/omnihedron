@@ -25,6 +25,7 @@
 //! intended. An entry that no longer matches anything fails the test too, so the list
 //! cannot rot.
 
+#[allow(unused)]
 mod common;
 
 use std::collections::BTreeSet;
