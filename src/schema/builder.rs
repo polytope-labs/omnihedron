@@ -733,25 +733,19 @@ fn register_table_types(
 		let foreign_info = all_tables.iter().find(|t| t.name == fk.foreign_table);
 		let foreign_is_historical =
 			foreign_info.map(|t| t.is_historical).unwrap_or(false) && !cfg.no_historical;
-		// Relation field → FK column on the related table, so a nested forward relation
-		// still gets the column it resolves off.
-		let foreign_fk_fields: Arc<std::collections::HashMap<String, String>> = Arc::new(
-			foreign_info
-				.map(|t| {
-					t.foreign_keys
-						.iter()
-						.map(|fk| (forward_relation_name(t, fk), fk.column.clone()))
-						.collect()
-				})
-				.unwrap_or_default(),
-		);
+		// Relation field → the column of the related table that it reads, so that a relation
+		// selected on the related row still gets its key.
+		let foreign_keys: Arc<HashMap<String, String>> = metas
+			.get(&fk.foreign_table)
+			.map(|meta| meta.relation_keys.clone())
+			.unwrap_or_default();
 
 		entity_obj =
 			entity_obj.field(Field::new(field_name, TypeRef::named(&related_type), move |ctx| {
 				let fk_col = fk_col.clone();
 				let foreign_column = foreign_column.clone();
 				let foreign_table = foreign_table.clone();
-				let foreign_fk_fields = foreign_fk_fields.clone();
+				let foreign_keys = foreign_keys.clone();
 				FieldFuture::new(async move {
 					let maybe = resolvers::relations::resolve_forward_relation(
 						&ctx,
@@ -759,7 +753,7 @@ fn register_table_types(
 						&fk_col,
 						&foreign_column,
 						foreign_is_historical,
-						&foreign_fk_fields,
+						&foreign_keys,
 					)
 					.await?;
 					Ok(maybe.map(FieldValue::owned_any))
@@ -987,7 +981,9 @@ fn table_metas(tables: &[TableInfo], cfg: &Config) -> HashMap<String, Arc<TableM
 			let values = order_values(table, &ctx);
 			let enum_values = values.iter().map(|v| v.name.clone()).collect();
 
-			// The first relation of a name is the one that has the field, as on the entity type.
+			// Every field that reads a column of the row besides its own: the first relation of a
+			// name is the one that has the field, as on the entity type. A relation whose key is
+			// not named here reads NULL for it, and is empty.
 			let mut keys = HashMap::new();
 			for fk in &table.foreign_keys {
 				keys.entry(forward_relation_name(table, fk))
@@ -997,7 +993,16 @@ fn table_metas(tables: &[TableInfo], cfg: &Config) -> HashMap<String, Arc<TableM
 				for fk in other.foreign_keys.iter().filter(|fk| fk.foreign_table == table.name) {
 					keys.entry(backward_relation_name(table, other, fk))
 						.or_insert_with(|| fk.foreign_column.clone());
+					// The connection beside a one-to-one field has a name of its own.
+					if other.is_column_unique(&fk.column) {
+						keys.entry(backward_relation_connection_name(table, other, fk))
+							.or_insert_with(|| fk.foreign_column.clone());
+					}
 				}
+			}
+			for relation in many_to_many_relations(table, tables) {
+				keys.entry(relation.field)
+					.or_insert_with(|| relation.left.foreign_column.clone());
 			}
 
 			let meta = TableMeta {

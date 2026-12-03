@@ -36,6 +36,9 @@ use crate::{
 	},
 };
 
+/// The position of a key in a batch, which a row of the batch carries to say which key it answers.
+const KEY_COLUMN: &str = "__key";
+
 /// Key for the relation dataloader — identifies which table and optional
 /// block height to use for the batched query.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -44,6 +47,9 @@ pub struct RelationKey {
 	pub id: String,
 	/// The column the value is looked up in: the one the foreign key references
 	pub key_column: String,
+	/// The type of that column as SQL, which the text of the value is read as. A row is found by
+	/// the equality of that type (`1` and `1.0` are one `numeric`), not by comparing texts.
+	pub key_type: String,
 	/// Schema name
 	pub schema: String,
 	/// Target table name
@@ -91,10 +97,10 @@ impl Loader<RelationKey> for RelationLoader {
 
 			crate::metrics::record_dataloader_batch_size(keys.len());
 
-			// Group keys by (schema, table, select list, is_historical, block_height) since
-			// different tables or column sets need separate queries.
+			// Group keys by (schema, table, column, select list, is_historical, block_height)
+			// since different tables or column sets need separate queries.
 			let mut groups: HashMap<
-				(String, String, String, String, bool, Option<Height>),
+				(String, String, String, String, String, bool, Option<Height>),
 				Vec<&RelationKey>,
 			> = HashMap::new();
 			for key in &keys {
@@ -102,6 +108,7 @@ impl Loader<RelationKey> for RelationLoader {
 					key.schema.clone(),
 					key.table.clone(),
 					key.key_column.clone(),
+					key.key_type.clone(),
 					key.select.clone(),
 					key.is_historical,
 					key.block_height.clone(),
@@ -112,15 +119,18 @@ impl Loader<RelationKey> for RelationLoader {
 			let mut results = HashMap::new();
 
 			for (
-				(schema, table, key_column, select_cols, is_historical, block_height),
+				(schema, table, key_column, key_type, select_cols, is_historical, block_height),
 				group_keys,
 			) in &groups
 			{
 				// The keys are one array parameter, so the statement is the same whatever their
-				// number.
+				// number. Each is read as the type of the column and joined to it, and the row
+				// says which key it answers by the key's position (`__key`): a row is found by
+				// the equality of the column's type, and not by the text of its value, which
+				// differs for equal values (`1` and `1.0`, `char(n)` padding, a time zone).
 				let ids =
 					Value::Array(group_keys.iter().map(|k| Value::String(k.id.clone())).collect());
-				let mut where_parts = vec![format!("t.{} = ANY($1)", quote(key_column))];
+				let mut where_parts: Vec<String> = Vec::new();
 				let mut values: Vec<Value> = vec![array_param(&ids)];
 
 				// The row is read at the height of its parent, the latest one when the parent
@@ -135,12 +145,19 @@ impl Loader<RelationKey> for RelationLoader {
 					where_parts.push(format!("t._block_range @> {at}"));
 				}
 
-				let where_clause = format!("WHERE {}", where_parts.join(" AND "));
+				let where_clause = if where_parts.is_empty() {
+					String::new()
+				} else {
+					format!(" WHERE {}", where_parts.join(" AND "))
+				};
 				// Only historical tables have the `_id` column to order versions by.
 				let order = if *is_historical { " ORDER BY t._id ASC" } else { "" };
 				let sql = format!(
-					"SELECT {select_cols} FROM {} AS t {where_clause}{order}",
-					qualified(schema, table)
+					"SELECT k.ord AS \"{KEY_COLUMN}\", {select_cols} \
+					 FROM unnest($1::text[]) WITH ORDINALITY AS k(v, ord) \
+					 JOIN {} AS t ON t.{} = k.v::{key_type}{where_clause}{order}",
+					qualified(schema, table),
+					quote(key_column),
 				);
 
 				trace!(sql = %sql, count = group_keys.len(), "Executing batched relation query");
@@ -155,23 +172,22 @@ impl Loader<RelationKey> for RelationLoader {
 				let rows =
 					client.query(&sql, &pg_refs).await.map_err(|e| statement_failed(&sql, e))?;
 
-				// Map results back to keys by id
-				let by_id: HashMap<&str, &RelationKey> =
-					group_keys.iter().map(|key| (key.id.as_str(), *key)).collect();
 				for row in &rows {
 					let mut node = row_to_json(row);
+					// Which key this row answers: its position in the array, counted from 1.
+					let Some(key) = node
+						.as_object_mut()
+						.and_then(|map| map.remove(KEY_COLUMN))
+						.and_then(|position| position.as_str()?.parse::<usize>().ok())
+						.and_then(|position| group_keys.get(position.checked_sub(1)?))
+					else {
+						continue;
+					};
 					// Propagate the height for nested relations
 					if let Some(height) = block_height {
 						height.stamp(&mut node);
 					}
-					let id = match node.get(key_column) {
-						Some(Value::String(s)) => s.as_str().to_owned(),
-						Some(other) => other.to_string(),
-						None => continue,
-					};
-					if let Some(key) = by_id.get(id.as_str()) {
-						results.insert((*key).clone(), node);
-					}
+					results.insert((*key).clone(), node);
 				}
 			}
 
@@ -228,6 +244,7 @@ mod tests {
 		RelationKey {
 			id: id.to_string(),
 			key_column: "id".to_string(),
+			key_type: "text".to_string(),
 			schema: "omniplex".to_string(),
 			table: table.to_string(),
 			select: "t.\"id\"".to_string(),
@@ -276,7 +293,7 @@ mod tests {
 		let session = pool.get().await.unwrap();
 		let prepared: i64 = session
 			.query_one(
-				"SELECT count(*) FROM pg_prepared_statements WHERE statement LIKE '%= ANY($1)%' AND statement NOT LIKE '%pg_prepared%'",
+				"SELECT count(*) FROM pg_prepared_statements WHERE statement LIKE '%unnest($1::text[])%' AND statement NOT LIKE '%pg_prepared%'",
 				&[],
 			)
 			.await

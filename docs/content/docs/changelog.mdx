@@ -283,6 +283,14 @@ Limits on one request
   shares the defect; this is an intended difference. `last` with `orderByNull` reverses the place
   of the `NULL`s too, so it returns the last rows of the order (the TypeScript service returns
   the rows before the `NULL`s). A key, which cannot be `NULL`, keeps its plain range condition.
+- A relation always gets the column it reads its key from. The connection beside a one-to-one
+  field, a many-to-many field, and a relation selected on a row that a forward relation loaded
+  read the key from a column that was not selected: it was NULL, and the relation was empty
+  without an error. A row that lacks the key is now an error.
+- A row is found by the equality of its key, not by the text of two rendered values. A forward
+  relation, and the columns of a many-to-many edge, answered `null` where the texts of equal
+  values differ (`1.0` and `1.00` of a `numeric`, `timestamptz`, `char(n)`). The keys of a batch
+  are joined to the table as one array, and each row says which key it answers.
 - The cursor of a `bigint` or `numeric` term keeps every digit: it was read through a double,
   so rows whose values differ beyond the 17th digit looked alike to the next page. The value is
   written as text when a double cannot hold it, and as the number the TypeScript service writes

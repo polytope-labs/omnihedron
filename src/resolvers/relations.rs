@@ -58,12 +58,12 @@ pub async fn resolve_forward_relation(
 	fk_column: &str,
 	foreign_column: &str,
 	foreign_is_historical: bool,
-	foreign_fk_fields: &HashMap<String, String>,
+	foreign_keys: &HashMap<String, String>,
 ) -> async_graphql::Result<Option<Value>> {
 	let parent = ctx.parent_value.try_downcast_ref::<Value>()?;
-	let fk_val = match parent.get(fk_column) {
-		Some(v) if !v.is_null() => v.clone(),
-		_ => return Ok(None),
+	let fk_val = match key_of(parent, fk_column)? {
+		Value::Null => return Ok(None),
+		value => value,
 	};
 
 	let schema = ctx
@@ -89,9 +89,9 @@ pub async fn resolve_forward_relation(
 		.filter_map(|field| foreign.column_for_field(field))
 		.map(|col| col.name.clone())
 		.collect();
-	// A nested forward relation resolves off the FK column, not the relation field name,
-	// so pull in the column backing any requested relation.
-	for (field, col) in foreign_fk_fields {
+	// A relation selected on the related row reads a column of it, not the relation field name,
+	// so pull in the column behind any requested relation.
+	for (field, col) in foreign_keys {
 		if requested.contains(field) && !columns.contains(col) {
 			columns.push(col.clone());
 		}
@@ -104,11 +104,17 @@ pub async fn resolve_forward_relation(
 	}
 	columns.sort();
 
+	let key_type = foreign
+		.column_even_if_hidden(foreign_column)
+		.ok_or_else(|| async_graphql::Error::new(format!("Unknown column: {foreign_column}")))?
+		.sql_type
+		.clone();
 	let key = RelationKey {
 		id: value_text(&fk_val),
 		schema,
 		table: foreign_table.to_string(),
 		key_column: foreign_column.to_string(),
+		key_type,
 		select: select_list(foreign, Some(&columns), "t"),
 		is_historical: foreign_is_historical,
 		block_height: Height::of_entity(parent),
@@ -127,9 +133,9 @@ pub async fn resolve_backward_single(
 	child_is_historical: bool,
 ) -> async_graphql::Result<Option<Value>> {
 	let parent = ctx.parent_value.try_downcast_ref::<Value>()?;
-	let parent_id = match parent.get(parent_column) {
-		Some(v) if !v.is_null() => v.clone(),
-		_ => return Ok(None),
+	let parent_id = match key_of(parent, parent_column)? {
+		Value::Null => return Ok(None),
+		value => value,
 	};
 
 	let inherited = Height::of_entity(parent);
@@ -200,8 +206,8 @@ pub async fn resolve_backward_relation(
 	filter_ctx: &FilterContext,
 ) -> async_graphql::Result<Value> {
 	let parent = ctx.parent_value.try_downcast_ref::<Value>()?;
-	// A parent without the key matches no row: `fk = NULL`.
-	let key = parent.get(&relation.parent_column).map_or(Value::Null, value_param);
+	// A parent whose key is NULL matches no row: `fk = NULL`.
+	let key = value_param(&key_of(parent, &relation.parent_column)?);
 	let source = ConnectionSource {
 		table: &relation.child,
 		is_historical: relation.child_is_historical,
@@ -256,7 +262,7 @@ pub async fn resolve_many_to_many(
 	filter_ctx: &FilterContext,
 ) -> async_graphql::Result<Value> {
 	let parent = ctx.parent_value.try_downcast_ref::<Value>()?;
-	let key = parent.get(&relation.parent_column).map_or(Value::Null, value_param);
+	let key = value_param(&key_of(parent, &relation.parent_column)?);
 	let junction = qualified(&cfg.name, &relation.junction.name);
 	let source = ConnectionSource {
 		table: &relation.right,
@@ -312,20 +318,36 @@ async fn add_junction_columns(
 
 	let columns: Vec<String> = selected.iter().map(|(_, column)| (*column).clone()).collect();
 	let select = select_list(&relation.junction, Some(&columns), "j");
-	let right_keys: Vec<Value> = edges
+	let to_right =
+		relation.junction.column_even_if_hidden(&relation.to_right).ok_or_else(|| {
+			async_graphql::Error::new(format!("Unknown column: {}", relation.to_right))
+		})?;
+	// The key of each edge's node, and the edges that have one.
+	let (positions, right_keys): (Vec<usize>, Vec<Value>) = edges
 		.iter()
-		.map(|edge| {
-			edge.pointer(&format!("/node/{}", relation.right_column))
-				.map_or(Value::Null, value_param)
+		.enumerate()
+		.filter_map(|(position, edge)| {
+			let key = edge.pointer(&format!("/node/{}", relation.right_column))?;
+			(!key.is_null()).then(|| (position, value_param(key)))
 		})
-		.collect();
+		.unzip();
+	if positions.is_empty() {
+		return Ok(());
+	}
+	// Each key is read as the type of the junction's column and joined to it, and the row says
+	// which key it answers by its position: a row is found by the equality of that type, and not
+	// by the text of the node's value, which differs for equal values (a `timestamptz` is
+	// `to_json` text there and `::text` here).
 	let sql = format!(
-		"SELECT {select}, j.{to_right}::text AS \"__right\" FROM {junction} j WHERE j.{to_left} = $1 AND j.{to_right}::text = ANY($2::text[])",
+		"SELECT k.ord AS \"__key\", {select} \
+		 FROM unnest($2::text[]) WITH ORDINALITY AS k(v, ord) \
+		 JOIN {junction} j ON j.{to_right} = k.v::{key_type} WHERE j.{to_left} = $1",
 		junction = qualified(&cfg.name, &relation.junction.name),
 		to_right = quote(&relation.to_right),
 		to_left = quote(&relation.to_left),
+		key_type = to_right.sql_type,
 	);
-	let keys = Value::Array(right_keys.iter().filter(|k| !k.is_null()).cloned().collect());
+	let keys = Value::Array(right_keys);
 	let params = json_to_pg_params(&[left_key.clone(), array_param(&keys)]);
 	let refs: Vec<&(dyn ToSql + Sync)> =
 		params.iter().map(|p| p.as_ref() as &(dyn ToSql + Sync)).collect();
@@ -333,16 +355,17 @@ async fn add_junction_columns(
 		.data::<std::sync::Arc<crate::db::RequestClient>>()
 		.map_err(|_| async_graphql::Error::new("Missing RequestClient in context"))?;
 	let rows = client.query(&sql, &refs).await.map_err(super::pg_to_gql_error)?;
-	let by_right: HashMap<String, Value> = rows
-		.iter()
-		.filter_map(|row| {
-			let mut value = row_to_json(row);
-			let right = value.as_object_mut()?.remove("__right")?;
-			Some((right.as_str()?.to_string(), value))
-		})
-		.collect();
-	for (edge, key) in edges.iter_mut().zip(&right_keys) {
-		let Some(junction_row) = key.as_str().and_then(|k| by_right.get(k)) else { continue };
+	for row in &rows {
+		let mut junction_row = row_to_json(row);
+		let Some(edge) = junction_row
+			.as_object_mut()
+			.and_then(|map| map.remove("__key"))
+			.and_then(|position| position.as_str()?.parse::<usize>().ok())
+			.and_then(|position| positions.get(position.checked_sub(1)?))
+			.and_then(|position| edges.get_mut(*position))
+		else {
+			continue;
+		};
 		for (field, column) in &selected {
 			edge[field.as_str()] =
 				junction_row.get(column.as_str()).cloned().unwrap_or(Value::Null);
@@ -384,9 +407,10 @@ pub async fn resolve_edge_junction(
 ) -> async_graphql::Result<Value> {
 	let edge = ctx.parent_value.try_downcast_ref::<Value>()?;
 	let node = edge.get("node");
-	let right = node
-		.and_then(|n| n.get(&relation.right_column))
-		.map_or(Value::Null, value_param);
+	let right = match node {
+		Some(node) => value_param(&key_of(node, &relation.right_column)?),
+		None => Value::Null,
+	};
 	let left = edge.get(EDGE_LEFT_KEY).map_or(Value::Null, value_param);
 	let source = ConnectionSource {
 		table: &relation.junction,
@@ -403,6 +427,17 @@ pub async fn resolve_edge_junction(
 		extra_columns: vec![],
 	};
 	resolve_connection(ctx, source, cfg, filter_ctx).await
+}
+
+/// The column of `row` that a relation reads its key from, NULL included. A row that does not carry
+/// the column was read without it, which is a mistake of the service and not an empty relation:
+/// reading it as NULL would leave the relation empty for every row, and say nothing.
+fn key_of(row: &Value, column: &str) -> async_graphql::Result<Value> {
+	row.get(column).cloned().ok_or_else(|| {
+		async_graphql::Error::new(format!(
+			"internal: the row has no `{column}` to read a relation by"
+		))
+	})
 }
 
 /// A column value as the text PostgreSQL parses.
@@ -425,6 +460,127 @@ fn value_param(value: &Value) -> Value {
 #[cfg(test)]
 mod tests {
 	use std::sync::Arc;
+
+	/// Rows are matched to keys by what PostgreSQL says is equal. The text of two equal values is
+	/// not always the same text: `1.0` and `1.00` are one `numeric`, and a `timestamptz` is
+	/// written with a `T` by `to_json` and with a space by `::text`. A forward relation and the
+	/// columns of a junction row found the row and then threw it away, and answered `null`.
+	#[tokio::test]
+	async fn a_row_is_found_by_the_equality_of_its_key_and_not_by_its_text() {
+		use crate::schema::testing::Scratch;
+		let ddl = "CREATE TABLE {s}.accounts (id numeric(10, 2) PRIMARY KEY, name text); \
+			CREATE TABLE {s}.entries (id text PRIMARY KEY, \
+			  account_id numeric(5, 1) NOT NULL REFERENCES {s}.accounts (id)); \
+			CREATE TABLE {s}.moments (at timestamptz PRIMARY KEY); \
+			CREATE TABLE {s}.owners (id text PRIMARY KEY); \
+			CREATE TABLE {s}.owner_moments (owner_id text NOT NULL REFERENCES {s}.owners (id), \
+			  moment_at timestamptz NOT NULL REFERENCES {s}.moments (at), note text, \
+			  PRIMARY KEY (owner_id, moment_at)); \
+			INSERT INTO {s}.accounts VALUES (1.00, 'one'), (2.50, 'two and a half'); \
+			INSERT INTO {s}.entries VALUES ('e1', 1.0), ('e2', 2.5), ('e3', 2.5); \
+			INSERT INTO {s}.moments VALUES ('2026-01-02 03:04:05.5+00'), ('2026-02-03 04:05:06+00'); \
+			INSERT INTO {s}.owners VALUES ('o1'); \
+			INSERT INTO {s}.owner_moments VALUES ('o1', '2026-01-02 03:04:05.5+00', 'first'), \
+			  ('o1', '2026-02-03 04:05:06+00', 'second');";
+		let Some(scratch) = Scratch::create("equal", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+
+		let answer = scratch
+			.query(&schema, "{ entries(orderBy: ID_ASC) { nodes { id account { name } } } }")
+			.await;
+		let names: Vec<&serde_json::Value> = answer["data"]["entries"]["nodes"]
+			.as_array()
+			.unwrap_or_else(|| panic!("{answer}"))
+			.iter()
+			.map(|node| &node["account"]["name"])
+			.collect();
+		assert_eq!(
+			names,
+			[&json!("one"), &json!("two and a half"), &json!("two and a half")],
+			"{answer}"
+		);
+
+		let answer = scratch
+			.query(
+				&schema,
+				"{ owners { nodes { momentsByOwnerMomentOwnerIdAndMomentAt(orderBy: AT_ASC) { \
+				 edges { note } } } } }",
+			)
+			.await;
+		assert_eq!(
+			answer["data"]["owners"]["nodes"][0]["momentsByOwnerMomentOwnerIdAndMomentAt"]["edges"],
+			json!([{ "note": "first" }, { "note": "second" }]),
+			"{answer}"
+		);
+		scratch.remove().await;
+	}
+
+	/// A relation reads its key from the row of its parent, and a row only carries the columns
+	/// that were selected. A key that is neither the primary key nor `id` (here `code` and `slug`,
+	/// which the foreign keys reference) was not selected for a relation that no map named: the
+	/// connection that sits beside a one-to-one field, a many-to-many field, and any relation under
+	/// a row that a forward relation loaded. The key read as NULL, and the relation was empty.
+	#[tokio::test]
+	async fn a_relation_gets_the_key_it_reads_whatever_is_selected() {
+		use crate::schema::testing::Scratch;
+		let ddl = "CREATE TABLE {s}.parents (id text PRIMARY KEY, code text NOT NULL UNIQUE, \
+			  slug text NOT NULL UNIQUE); \
+			CREATE TABLE {s}.tags (id text PRIMARY KEY); \
+			CREATE TABLE {s}.kids (id text PRIMARY KEY, \
+			  parent_code text NOT NULL UNIQUE REFERENCES {s}.parents (code)); \
+			CREATE TABLE {s}.parent_tags (parent_code text NOT NULL REFERENCES {s}.parents (code), \
+			  tag_id text NOT NULL REFERENCES {s}.tags (id), PRIMARY KEY (parent_code, tag_id)); \
+			CREATE TABLE {s}.pets (id text PRIMARY KEY, \
+			  owner_code text NOT NULL REFERENCES {s}.parents (code)); \
+			CREATE TABLE {s}.badges (id text PRIMARY KEY, \
+			  parent_slug text NOT NULL REFERENCES {s}.parents (slug)); \
+			INSERT INTO {s}.parents VALUES ('p1', 'c1', 's1'), ('p2', 'c2', 's2'); \
+			INSERT INTO {s}.tags VALUES ('t1'), ('t2'); \
+			INSERT INTO {s}.kids VALUES ('k1', 'c1'); \
+			INSERT INTO {s}.parent_tags VALUES ('c1', 't1'), ('c1', 't2'); \
+			INSERT INTO {s}.pets VALUES ('x1', 'c1'), ('x2', 'c1'); \
+			INSERT INTO {s}.badges VALUES ('b1', 's1');";
+		let Some(scratch) = Scratch::create("keys", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+		let ask = |field: &str| {
+			let scratch = &scratch;
+			let schema = &schema;
+			let query = format!("{{ parents(orderBy: ID_ASC) {{ nodes {{ id {field} }} }} }}");
+			async move {
+				let answer = scratch.query(schema, &query).await;
+				assert!(answer["errors"].is_null(), "{query}: {answer}");
+				answer["data"]["parents"]["nodes"][0].clone()
+			}
+		};
+		// Only `id` is selected beside the relation: the parent's `code` has to come along.
+		assert_eq!(ask("kidByParentCode { id }").await["kidByParentCode"], json!({ "id": "k1" }));
+		let kids = ask("kidsByParentCode { nodes { id } }").await;
+		assert_eq!(kids["kidsByParentCode"]["nodes"], json!([{ "id": "k1" }]));
+		let tags = ask("tagsByParentTagParentCodeAndTagId { nodes { id } }").await;
+		assert_eq!(
+			tags["tagsByParentTagParentCodeAndTagId"]["nodes"],
+			json!([{ "id": "t1" }, { "id": "t2" }])
+		);
+		let pets = ask("petsByOwnerCode { nodes { id } }").await;
+		assert_eq!(pets["petsByOwnerCode"]["nodes"], json!([{ "id": "x1" }, { "id": "x2" }]));
+
+		// A row that a forward relation loaded has the key of the relation it references, `code`,
+		// and not the `slug` that other relations read.
+		let answer = scratch
+			.query(
+				&schema,
+				"{ pets(orderBy: ID_ASC, first: 1) { nodes { parentByOwnerCode { id \
+				 badgesByParentSlug { nodes { id } } kidsByParentCode { nodes { id } } } } } }",
+			)
+			.await;
+		assert_eq!(
+			answer["data"]["pets"]["nodes"][0]["parentByOwnerCode"],
+			json!({ "id": "p1", "badgesByParentSlug": { "nodes": [{ "id": "b1" }] },
+				"kidsByParentCode": { "nodes": [{ "id": "k1" }] } }),
+			"{answer}"
+		);
+		scratch.remove().await;
+	}
 
 	use axum::http::Method;
 	use serde_json::{Value, json};
@@ -467,7 +623,9 @@ mod tests {
 					serde_json::from_str::<Value>(&reply.body).unwrap()
 				}
 			};
-			let fields = run(r#"{ __type(name: "Owner") { fields { name } } }"#).await;
+			let fields =
+				run(r#"{ __type(name: "Owner") { fields(includeDeprecated: true) { name } } }"#)
+					.await;
 			let field = fields["data"]["__type"]["fields"]
 				.as_array()
 				.unwrap()
