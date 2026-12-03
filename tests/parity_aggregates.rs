@@ -353,7 +353,9 @@ async fn f26_edge_group_keys_of_every_type() {
 
 // ── F9, F10, F11: having, the enum type name, the group type ─────────────────────────────
 
-/// F9: `having`, including that `sum`, `min`, `max` and `average` compare as text.
+/// F9: `having`. Intended difference: `sum`, `min`, `max` and `average` are compared as the numbers
+/// they are. TS compares the text it selects, in which `"2154921"` and `"40973454"` are both less
+/// than `"5"`, and a sum of 10 is not above 9.
 #[tokio::test]
 async fn f09_having() {
 	let Some(p) = Pair::app() else { return };
@@ -368,27 +370,32 @@ async fn f09_having() {
 		Some(1)
 	);
 
-	// "2154921" and "40973454" are both less than "5" as text.
-	let resp = p
-		.same(
-			"sum compares as text",
-			"{ assetTeleporteds { groupedAggregates(groupBy: [DEST], having: {sum: {blockNumber: {greaterThan: 5}}}) { keys sum { blockNumber } } } }",
-		)
-		.await;
-	assert_eq!(data(&resp)["assetTeleporteds"]["groupedAggregates"], json!([]));
+	// The sums are 2154921 and 40973454, and the greatest block numbers 2154921 and 2157150.
+	let groups =
+		|resp: &Value| data(resp)["assetTeleporteds"]["groupedAggregates"].as_array().map(Vec::len);
+	for (name, having, theirs, ours) in [
+		("sum above 5", "sum: {blockNumber: {greaterThan: 5}}", 0, 2),
+		("sum below 5", "sum: {blockNumber: {lessThan: 5}}", 2, 0),
+		("max below 22", "max: {blockNumber: {lessThan: 22}}", 2, 0),
+		("max below 2157150", "max: {blockNumber: {lessThan: 2157150}}", 1, 1),
+		("max at 2157150", "max: {blockNumber: {equalTo: 2157150}}", 1, 1),
+	] {
+		let query = format!(
+			"{{ assetTeleporteds {{ groupedAggregates(groupBy: [DEST], having: {{{having}}}) {{ keys }} }} }}"
+		);
+		let (ts, rs) = (p.ts.query(&query).await, p.rs.query(&query).await);
+		assert_eq!(groups(&ts), Some(theirs), "'{name}' in TS (text): {ts}");
+		assert_eq!(groups(&rs), Some(ours), "'{name}': {rs}");
+	}
 
 	p.ok_all(&[
-		(
-			"max compares as text",
-			"{ assetTeleporteds { groupedAggregates(groupBy: [DEST], having: {max: {blockNumber: {lessThan: 22}}}) { keys max { blockNumber } } } }",
-		),
 		(
 			"distinctCount compares as a number",
 			"{ assetTeleporteds { groupedAggregates(groupBy: [DEST], having: {distinctCount: {blockNumber: {greaterThan: 5}}}) { keys } } }",
 		),
 		(
 			"AND of two",
-			r#"{ assetTeleporteds { groupedAggregates(groupBy: [DEST], having: {AND: [{distinctCount: {blockNumber: {greaterThan: 1}}}, {min: {blockNumber: {lessThan: 3}}}]}) { keys } } }"#,
+			r#"{ assetTeleporteds { groupedAggregates(groupBy: [DEST], having: {AND: [{distinctCount: {blockNumber: {greaterThan: 1}}}, {min: {blockNumber: {lessThan: 3000000}}}]}) { keys } } }"#,
 		),
 		(
 			"OR of two",
@@ -449,7 +456,7 @@ async fn f09_edge_having() {
 			r#"{ events(filter: {grp: {isNull: false}}) { groupedAggregates(groupBy: [GRP], having: {min: {ts: {greaterThan: "2020-01-01T00:00:00"}}}) { keys } } }"#,
 		),
 		(
-			"min compares as text",
+			"min below a number",
 			"{ events(filter: {grp: {isNull: false}}) { groupedAggregates(groupBy: [GRP], having: {min: {seq: {lessThan: 9}}}) { keys min { seq } } } }",
 		),
 	])

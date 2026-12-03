@@ -253,6 +253,11 @@ Here the TypeScript service has a defect that omnihedron does not copy.
 | A `bigint` or `numeric` in a cursor that a double cannot hold exactly (above 2^53, or with more than 17 significant digits) | Rounded, so the next page repeats or skips the rows whose values differ beyond the digits kept | The digits, as text. A value a double does hold is a number, as in the TypeScript cursor, and a cursor with numbers is accepted as input. |
 | A `NULL` in an `orderBy` column, and a cursor | The cursor is compared with `NULL`, which is never true: the page after a row whose value is `NULL` is empty, and the rows that come after the first `NULL` are left out of a walk | The `NULL`s are placed as the `ORDER BY` places them (last when ascending, first when descending, or as `orderByNull` says). Paging forwards or backwards visits every row exactly once. |
 | `last` with `orderByNull` over a column that holds `NULL`s | Reverses the order and keeps the `NULLS FIRST` or `NULLS LAST` as written, so `last: 2` returns the two rows before the `NULL`s, not the last two | The reverse of an order places the `NULL`s at the other end too: `last: 2` returns the last two rows |
+| A whole number from 2^53 to 2^64 in a `JSON` value | Rounded to a double | Exact digits. Above 2^64 it is a double here too. |
+| `sum`, `min`, `max` and `average` in `having`, and in the `aggregates` filter of a relation | Compared as the text they are cast to: `"10" > "9"` is false, so a sum of 10 is not above 9, and `equalTo: "9"` misses `9.00` | Compared as the numbers they are |
+| The `aggregates` filter of a relation, and `{relation}Exists` of a forward relation, on a table with history | Read every version of the related rows: the aggregates count each version, and a row that exists only in old versions exists | Read the related rows at the height, as every other relation filter does |
+| `or: []` in a filter | Places no condition: every row is returned | Matches no row (an `or` of nothing is false, as `in: []` is). `and: []` places no condition, as before. |
+| A backslash in `includes`, `startsWith` and `endsWith` (and their `not` and `Insensitive` forms) | Not escaped: `\%` is a percent sign, not a backslash and a wildcard, and a pattern that ends in one is a database error | Escaped: a backslash matches a backslash |
 | A forward relation selected under `node(nodeId:)` or `{entity}ByNodeId`, on a historical table | `null` | The related row |
 | A full-text search field on a table without history | Gets a `blockHeight` argument and then fails in SQL | Has no such argument and works |
 | The plain variable `PLAYGROUND=false` | Turns the playground on, as any non-empty value does | Leaves it off |
@@ -289,6 +294,7 @@ Here the TypeScript service has a defect that omnihedron does not copy.
 | A NULL element inside an array of enums, intervals, points or ranges | Returned as `null` | Cannot be returned as `null`. This is a limit of async-graphql's dynamic schema. |
 | Several non-null sibling fields fail together | Reports the first | Reports each |
 | `ETag` and `304 Not Modified` | Supported by Express | Not supported |
+| `totalCount`, the page flags and the rows of a connection | One statement for each root field: the three agree | Separate statements, on one connection, each at its own moment. While the indexer writes between them they can disagree (a `totalCount` that counts a row the page does not hold). A snapshot (`REPEATABLE READ`) would fix that, but a statement that fails inside a transaction aborts it, so every statement of a request would need a savepoint to keep the answers of the other fields. |
 | Order of introspection output | | The order of fields in a type, and of values in an `orderBy` enum, can differ. The sets are the same. |
 
 ### 5.4 Not supported

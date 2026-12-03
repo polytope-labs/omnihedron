@@ -499,64 +499,103 @@ pub fn as_list(value: &Value) -> &[Value] {
 	}
 }
 
-/// Escape `%` and `_` so `LIKE` matches them literally. Backslashes are left alone, as
-/// `escapeLikeWildcards` does: a trailing one is a database error on both sides.
+/// Escape `\`, `%` and `_` so `LIKE` matches them literally. `escapeLikeWildcards` leaves the
+/// backslash alone, though it is the escape character: `\%` there is a literal percent sign and
+/// not a backslash and a wildcard, and a pattern that ends in one is a database error.
 pub fn escape_like_wildcards(input: &str) -> String {
-	input.replace('%', "\\%").replace('_', "\\_")
+	input.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
 }
+
+/// The parts of an `IntervalInput`, from the smallest.
+const INTERVAL_UNITS: [&str; 6] = ["seconds", "minutes", "hours", "days", "months", "years"];
 
 /// The text of an `IntervalInput`: its non-zero parts, `"6 seconds 5 minutes 4 hours …"`,
 /// or `"0 seconds"` when there are none.
+///
+/// The schema has checked the shape of the input, unless it holds a variable the request left out,
+/// which it leaves unchecked: what is not an interval is an error here, where it would be read as
+/// a part that is zero (`{hour: 5}` is not `0 seconds`).
 fn interval_text(value: &Value) -> anyhow::Result<String> {
-	let object = value.as_object().ok_or_else(|| {
-		anyhow::anyhow!("Expected value of type \"IntervalInput\", found {value}.")
-	})?;
-	let parts: Vec<String> = ["seconds", "minutes", "hours", "days", "months", "years"]
-		.into_iter()
-		.filter_map(|unit| match object.get(unit)? {
-			Value::Number(n) if n.as_f64().is_some_and(|f| f != 0.0) => {
-				// `6.0` is written `6`, as it is in JavaScript.
-				let text = match n.as_f64() {
-					Some(f) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{}", f as i64),
-					_ => n.to_string(),
-				};
-				Some(format!("{text} {unit}"))
+	let invalid = || anyhow::anyhow!("Expected value of type \"IntervalInput\", found {value}.");
+	let object = value.as_object().ok_or_else(invalid)?;
+	if object.keys().any(|key| !INTERVAL_UNITS.contains(&key.as_str())) {
+		return Err(invalid());
+	}
+	let mut parts = Vec::new();
+	for unit in INTERVAL_UNITS {
+		match object.get(unit) {
+			// A part that is `null` is not given.
+			None | Some(Value::Null) => {},
+			Some(Value::Number(n)) => {
+				let f = n.as_f64().ok_or_else(invalid)?;
+				// Every part but the seconds is an `Int`.
+				if unit != "seconds" && (f.fract() != 0.0 || f.abs() > f64::from(i32::MAX)) {
+					return Err(invalid());
+				}
+				if f != 0.0 {
+					// `6.0` is written `6`, as it is in JavaScript.
+					let text = if f.fract() == 0.0 && f.abs() < 1e15 {
+						format!("{}", f as i64)
+					} else {
+						n.to_string()
+					};
+					parts.push(format!("{text} {unit}"));
+				}
 			},
-			_ => None,
-		})
-		.collect();
+			Some(_) => return Err(invalid()),
+		}
+	}
 	Ok(if parts.is_empty() { "0 seconds".to_string() } else { parts.join(" ") })
 }
 
 /// The text of a `PointInput`: `(x,y)`.
 fn point_text(value: &Value) -> anyhow::Result<String> {
-	let coordinate =
-		|axis: &str| {
-			value.get(axis).filter(|v| v.is_number()).map(Value::to_string).ok_or_else(|| {
-				anyhow::anyhow!("Expected value of type \"PointInput\", found {value}.")
-			})
-		};
+	let invalid = || anyhow::anyhow!("Expected value of type \"PointInput\", found {value}.");
+	let object = value.as_object().ok_or_else(invalid)?;
+	if object.keys().any(|key| !matches!(key.as_str(), "x" | "y")) {
+		return Err(invalid());
+	}
+	let coordinate = |axis: &str| {
+		object
+			.get(axis)
+			.filter(|v| v.is_number())
+			.map(Value::to_string)
+			.ok_or_else(invalid)
+	};
 	Ok(format!("({},{})", coordinate("x")?, coordinate("y")?))
 }
 
 /// The text of a range input, `{start: {value, inclusive}, end: {value, inclusive}}`:
 /// `[1,5)`. A bound that is absent or `null` is unbounded, and a bound that is present and
 /// not inclusive is open, as `gql2pg` builds a range.
+///
+/// Both fields of a bound are required, and nothing else is a field of a bound or of a range. The
+/// schema checks that, unless the input holds a variable the request left out: what is not a
+/// range is then an error, and not a range with the part that was not understood left out.
 fn range_text(value: &Value) -> anyhow::Result<String> {
-	let object = value
-		.as_object()
-		.ok_or_else(|| anyhow::anyhow!("Expected a range input object, found {value}."))?;
+	let invalid = || anyhow::anyhow!("Expected a range input object, found {value}.");
+	let object = value.as_object().ok_or_else(invalid)?;
+	if object.keys().any(|key| !matches!(key.as_str(), "start" | "end")) {
+		return Err(invalid());
+	}
 	let bound = |key: &str, closed: char, open: char| -> anyhow::Result<(String, char)> {
 		let Some(bound) = object.get(key).filter(|b| !b.is_null()) else {
 			return Ok((String::new(), closed));
 		};
-		let text = match bound.get("value") {
+		let invalid_bound =
+			|| anyhow::anyhow!("Expected value of type \"{key}\" bound, found {bound}.");
+		let fields = bound.as_object().ok_or_else(invalid_bound)?;
+		if fields.keys().any(|field| !matches!(field.as_str(), "value" | "inclusive")) {
+			return Err(invalid_bound());
+		}
+		let text = match fields.get("value") {
 			Some(Value::String(text)) => text.clone(),
-			Some(other) => other.to_string(),
-			None => anyhow::bail!("Expected value of type \"{key}\" bound, found {bound}."),
+			Some(number @ Value::Number(_)) => number.to_string(),
+			_ => return Err(invalid_bound()),
 		};
+		let inclusive =
+			fields.get("inclusive").and_then(Value::as_bool).ok_or_else(invalid_bound)?;
 		let quoted = format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
-		let inclusive = bound.get("inclusive").and_then(Value::as_bool).unwrap_or(false);
 		Ok((quoted, if inclusive { closed } else { open }))
 	};
 	let (lower, lower_edge) = bound("start", '[', '(')?;
@@ -595,14 +634,14 @@ pub struct AggregateSpec {
 	result: AggregateType,
 }
 
-/// The aggregates in the order `@graphile/pg-aggregates` lists them. Each is compared
-/// exactly as it is selected, so `sum`, `min`, `max` and `average` are text
-/// (`PgAggregateSpecsPlugin` casts them to avoid losing precision) and compare as text.
+/// The aggregates in the order `@graphile/pg-aggregates` lists them. `PgAggregateSpecsPlugin` casts
+/// `sum`, `min`, `max` and `average` to text, so that a client gets every digit, and compares that
+/// text, so that a sum of 10 is not above 9. They are compared here as the numbers they are.
 pub const AGGREGATES: [AggregateSpec; 9] = [
 	AggregateSpec {
 		field: "sum",
 		type_suffix: "Sum",
-		wrap: "coalesce(sum({}), 0)::text",
+		wrap: "coalesce(sum({}), 0)",
 		numbers_only: true,
 		result: AggregateType::Sum,
 	},
@@ -616,21 +655,21 @@ pub const AGGREGATES: [AggregateSpec; 9] = [
 	AggregateSpec {
 		field: "min",
 		type_suffix: "Min",
-		wrap: "min({})::text",
+		wrap: "min({})",
 		numbers_only: true,
 		result: AggregateType::Column,
 	},
 	AggregateSpec {
 		field: "max",
 		type_suffix: "Max",
-		wrap: "max({})::text",
+		wrap: "max({})",
 		numbers_only: true,
 		result: AggregateType::Column,
 	},
 	AggregateSpec {
 		field: "average",
 		type_suffix: "Average",
-		wrap: "avg({})::text",
+		wrap: "avg({})",
 		numbers_only: true,
 		result: AggregateType::Average,
 	},
@@ -878,6 +917,54 @@ mod tests {
 		assert!(Family::Range("Int").bind(&serde_json::json!(5)).is_err());
 	}
 
+	/// The schema leaves an input that refers to an omitted variable unchecked, so what is not an
+	/// interval, a range or a point is refused here. It was read as the parts it understood:
+	/// `{hour: 5}` was `0 seconds`, and a bound that said nothing of `inclusive` was open.
+	#[test]
+	fn an_input_that_is_not_understood_is_an_error() {
+		use serde_json::json;
+		let message =
+			|family: Family, value: serde_json::Value| family.bind(&value).unwrap_err().to_string();
+		for value in [
+			json!({ "hour": 5 }),
+			json!({ "hours": 5, "extra": 1 }),
+			json!({ "hours": "5" }),
+			json!({ "hours": true }),
+			json!({ "minutes": 2.5 }),
+			json!({ "days": [1] }),
+			json!([1]),
+			json!("5 hours"),
+		] {
+			let error = message(Family::Interval, value.clone());
+			assert!(error.contains("IntervalInput"), "{value}: {error}");
+		}
+		// What is allowed: a `null` part is not given, and the seconds are a `Float`.
+		assert_eq!(
+			Family::Interval.bind(&json!({ "hours": null, "seconds": 0.5 })).unwrap(),
+			json!("0.5 seconds")
+		);
+
+		let range = Family::Range("Int");
+		for value in [
+			json!({ "begin": { "value": 1, "inclusive": true } }),
+			json!({ "start": 1 }),
+			json!({ "start": { "value": 1 } }),
+			json!({ "start": { "value": 1, "inclusive": "yes" } }),
+			json!({ "start": { "value": 1, "inclusive": true, "extra": 0 } }),
+			json!({ "start": { "inclusive": true } }),
+			json!({ "start": { "value": null, "inclusive": true } }),
+			json!({ "start": { "value": [1], "inclusive": true } }),
+			json!({ "end": { "value": true, "inclusive": true } }),
+		] {
+			assert!(range.bind(&value).is_err(), "{value}");
+		}
+
+		let point = |value: serde_json::Value| Family::Point.bind(&value);
+		assert!(point(json!({ "x": 1, "y": 2 })).is_ok());
+		assert!(point(json!({ "x": 1, "y": 2, "z": 3 })).is_err());
+		assert!(point(json!({ "x": "1", "y": 2 })).is_err());
+	}
+
 	#[test]
 	fn a_point_is_bound_as_text() {
 		assert_eq!(
@@ -890,7 +977,10 @@ mod tests {
 	#[test]
 	fn like_wildcards_are_escaped() {
 		assert_eq!(escape_like_wildcards("100%_x"), "100\\%\\_x");
-		assert_eq!(escape_like_wildcards("a\\b"), "a\\b");
+		// The escape character is escaped first, so it is not read as the escape of what follows.
+		assert_eq!(escape_like_wildcards("a\\b"), "a\\\\b");
+		assert_eq!(escape_like_wildcards("a\\%"), "a\\\\\\%");
+		assert_eq!(escape_like_wildcards("a\\"), "a\\\\");
 	}
 
 	#[test]
@@ -942,6 +1032,7 @@ mod tests {
 		assert_eq!(family("stddevSample", "numeric"), Some(Family::BigFloat));
 		assert_eq!(family("sum", "text"), None);
 		assert_eq!(family("distinctCount", "text"), Some(Family::BigInt));
-		assert_eq!(AGGREGATES[0].sql("t.\"n\""), "coalesce(sum(t.\"n\"), 0)::text");
+		// Compared as the number, not as the text TS casts it to.
+		assert_eq!(AGGREGATES[0].sql("t.\"n\""), "coalesce(sum(t.\"n\"), 0)");
 	}
 }

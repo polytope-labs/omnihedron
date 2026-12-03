@@ -88,6 +88,40 @@ impl Pair {
 	}
 }
 
+/// Whether an aggregate `value` (a number, or the text of one; `null` for no value) satisfies
+/// `op` with `operand`, as PostgreSQL compares numbers: a `NULL` is neither equal to, nor above or
+/// below anything, and `NaN` is greater than every other number and equal to itself.
+fn matches_aggregate(op: &str, value: &Value, operand: &Value) -> bool {
+	fn number(value: &Value) -> Option<f64> {
+		match value {
+			Value::Number(n) => n.as_f64(),
+			Value::String(text) => text.parse().ok(),
+			_ => None,
+		}
+	}
+	fn compare(a: f64, b: f64) -> std::cmp::Ordering {
+		match (a.is_nan(), b.is_nan()) {
+			(true, true) => std::cmp::Ordering::Equal,
+			(true, false) => std::cmp::Ordering::Greater,
+			(false, true) => std::cmp::Ordering::Less,
+			_ => a.partial_cmp(&b).expect("numbers"),
+		}
+	}
+	if op == "isNull" {
+		return value.is_null() == (operand == &json!(true));
+	}
+	let Some(value) = number(value) else { return false };
+	match op {
+		"greaterThan" => number(operand).is_some_and(|o| compare(value, o).is_gt()),
+		"lessThan" => number(operand).is_some_and(|o| compare(value, o).is_lt()),
+		"equalTo" => number(operand).is_some_and(|o| compare(value, o).is_eq()),
+		"in" => operand.as_array().is_some_and(|items| {
+			items.iter().filter_map(number).any(|o| compare(value, o).is_eq())
+		}),
+		other => panic!("{other}"),
+	}
+}
+
 /// `{ conn(filter: <filter>, orderBy: ID_ASC) { totalCount nodes { id } } }`
 fn list(conn: &str, filter: &str) -> String {
 	format!("{{ {conn}(filter: {filter}, orderBy: ID_ASC) {{ totalCount nodes {{ id }} }} }}")
@@ -139,13 +173,18 @@ async fn f1_wildcards_are_literal() {
 			r#"{ requestStatusMetadata(filter: {id: {includes: "HYPERBRIDGE_DELIVERE_"}}) { totalCount } }"#,
 		)
 		.await;
-		// A pattern that ends in the escape character is a database error on both sides.
-		app.rejected(
-			"trailing backslash",
-			r#"{ requests(filter: {chain: {endsWith: "\\"}}) { totalCount } }"#,
-			None,
-		)
-		.await;
+		// Intended difference: the backslash is escaped too. `escapeLikeWildcards` leaves it alone,
+		// so a pattern that ends in one is a database error, and `\%` is a literal percent sign
+		// and not a backslash and a wildcard. Here both are plain text: no chain ends in a
+		// backslash, or holds one before a percent sign.
+		let trailing = r#"{ requests(filter: {chain: {endsWith: "\\"}}) { totalCount } }"#;
+		assert!(has_errors(&app.ts.query(trailing).await));
+		let resp = app.rust.query(trailing).await;
+		assert_eq!(resp["data"]["requests"]["totalCount"], 0, "{resp}");
+		let before_percent = r#"{ requests(filter: {chain: {includes: "\\%"}}) { totalCount } }"#;
+		let (ts, rust) = (app.ts.query(before_percent).await, app.rust.query(before_percent).await);
+		assert_eq!(rust["data"]["requests"]["totalCount"], 0, "{rust}");
+		assert_eq!(ts["data"]["requests"]["totalCount"], 0, "no chain has a percent sign: {ts}");
 	}
 	if let Some(edge) = edge() {
 		let filters = [
@@ -295,8 +334,6 @@ async fn f3_relation_filters_read_the_requested_height() {
 		for (name, conn, filter) in [
 			("forward old name", "items", r#"{owner: {name: {equalTo: "Old Name"}}}"#),
 			("forward new name", "items", r#"{owner: {name: {equalTo: "New Name"}}}"#),
-			("ownerExists", "items", "{ownerExists: true}"),
-			("ownerExists false", "items", "{ownerExists: false}"),
 			("some", "owners", r#"{items: {some: {name: {equalTo: "v1"}}}}"#),
 			("every", "owners", "{items: {every: {score: {lessThan: 5}}}}"),
 			("none", "owners", "{items: {none: {flag: {equalTo: true}}}}"),
@@ -319,21 +356,89 @@ async fn f3_relation_filters_read_the_requested_height() {
 				r#"{sentTransfers: {some: {value: {greaterThan: "15"}}}, receivedTransfers: {none: {value: {lessThan: "20"}}}}"#,
 			),
 			("transfer ends", "transfers", r#"{from: {name: {equalTo: "Bob"}}, toExists: true}"#),
-			(
-				"aggregates",
-				"owners",
-				r#"{items: {aggregates: {distinctCount: {id: {greaterThan: "2"}}}}}"#,
-			),
 		] {
 			edge.same(&format!("{name} @{height}"), &at(conn, filter, height, "blockHeight"))
 				.await;
 		}
 	}
+	// Intended difference: the `aggregates` filter of a relation counts the child rows at the
+	// height. The plugin counts every version of them, so the two services differ where a child
+	// changed (`i-multi` moves from `o-1` to `o-2` at 10). The owners it keeps are those whose own
+	// `items { aggregates }` at the height say so.
+	for height in ["1", "9", "10", "15", "9223372036854775807"] {
+		let by_filter = at(
+			"owners",
+			r#"{items: {aggregates: {distinctCount: {id: {greaterThan: "1"}}}}}"#,
+			height,
+			"blockHeight",
+		);
+		let by_count = format!(
+			r#"{{ owners(blockHeight: "{height}", orderBy: ID_ASC) {{ nodes {{ id items {{ aggregates {{ distinctCount {{ id }} }} }} }} }} }}"#
+		);
+		let kept: Vec<String> = edge.rust.query(&by_filter).await["data"]["owners"]["nodes"]
+			.as_array()
+			.expect("owners")
+			.iter()
+			.map(|n| n["id"].as_str().unwrap().to_string())
+			.collect();
+		let counted: Vec<String> = edge.rust.query(&by_count).await["data"]["owners"]["nodes"]
+			.as_array()
+			.expect("owners")
+			.iter()
+			.filter(|n| {
+				n["items"]["aggregates"]["distinctCount"]["id"]
+					.as_str()
+					.and_then(|count| count.parse::<u64>().ok())
+					.is_some_and(|count| count > 1)
+			})
+			.map(|n| n["id"].as_str().unwrap().to_string())
+			.collect();
+		assert_eq!(kept, counted, "aggregates @{height}");
+	}
+	let by_filter = at(
+		"owners",
+		r#"{items: {aggregates: {distinctCount: {id: {greaterThan: "2"}}}}}"#,
+		"10",
+		"blockHeight",
+	);
+	let (ts, rust) = (edge.ts.query(&by_filter).await, edge.rust.query(&by_filter).await);
+	assert_ne!(ts["data"], rust["data"], "the TypeScript service counts the current versions now");
 	edge.same(
 		"nested connection @5",
 		r#"{ owners(filter: {name: {startsWith: "O"}}, blockHeight: "5", orderBy: ID_ASC) { nodes { id items(filter: {owner: {name: {equalTo: "Old Name"}}}, orderBy: ID_ASC) { totalCount nodes { id } } } } }"#,
 	)
 	.await;
+
+	// Intended difference: `ownerExists` is about the owner at the height. PostGraphile asks
+	// whether the row exists in any version, so for `i-11`, whose owner ended at 5, it is true at
+	// 9 and at the latest height. The same rows have an owner by `owner: {…}`, which reads the
+	// height in both services.
+	let ids = |resp: &Value| -> Vec<String> {
+		resp["data"]["items"]["nodes"]
+			.as_array()
+			.unwrap_or_else(|| panic!("no rows: {resp}"))
+			.iter()
+			.map(|n| n["id"].as_str().unwrap().to_string())
+			.collect()
+	};
+	for height in ["1", "4", "5", "9", "10", "15", "500", "9223372036854775807"] {
+		let items = |filter: &str| at("items", filter, height, "blockHeight");
+		let with_owner = edge.same(height, &items("{owner: {id: {isNull: false}}}")).await;
+		let with_owner = ids(&with_owner);
+		let everything = ids(&edge.rust.query(&items("{id: {isNull: false}}")).await);
+		let exists = ids(&edge.rust.query(&items("{ownerExists: true}")).await);
+		let missing = ids(&edge.rust.query(&items("{ownerExists: false}")).await);
+		assert_eq!(exists, with_owner, "ownerExists @{height}");
+		let without: Vec<String> =
+			everything.into_iter().filter(|id| !with_owner.contains(id)).collect();
+		assert_eq!(missing, without, "ownerExists false @{height}");
+	}
+	let at_nine = at("items", "{ownerExists: true}", "9", "blockHeight");
+	assert!(
+		ids(&edge.ts.query(&at_nine).await).contains(&"i-11".to_string()),
+		"TS looks at old versions"
+	);
+	assert!(!ids(&edge.rust.query(&at_nine).await).contains(&"i-11".to_string()));
 }
 
 // ── F4: a single value where a list is expected ──────────────────────────────
@@ -430,16 +535,27 @@ async fn f5_null_and_empty_objects_are_errors() {
 		),
 	])
 	.await;
-	// An empty list places no condition.
+	// An empty `and` places no condition.
 	app.all(&cases(
 		"testAuthors",
-		&[
-			("and []", "{and: []}"),
-			("or []", "{or: []}"),
-			("some and []", "{books: {some: {and: []}}}"),
-		],
+		&[("and []", "{and: []}"), ("some and []", "{books: {some: {and: []}}}")],
 	))
 	.await;
+
+	// Intended difference: an empty `or` is false. The plugin places no condition for it, so the
+	// TypeScript service answers with every row; a client that builds `or` from an empty list asks
+	// for the rows that match one of no conditions.
+	let count = |filter: &str| format!("{{ testAuthors(filter: {filter}) {{ totalCount }} }}");
+	assert_eq!(app.ts.query(&count("{or: []}")).await["data"]["testAuthors"]["totalCount"], 10);
+	for (filter, rows) in [
+		("{or: []}", 0),
+		("{not: {or: []}}", 10),
+		(r#"{or: [{name: {equalTo: "Bob"}}, {or: []}]}"#, 1),
+		("{and: [], or: []}", 0),
+	] {
+		let resp = app.rust.query(&count(filter)).await;
+		assert_eq!(resp["data"]["testAuthors"]["totalCount"], rows, "{filter}: {resp}");
+	}
 }
 
 #[tokio::test]
@@ -1037,7 +1153,6 @@ async fn f15_relation_aggregates() {
 			"filter and distinctCount",
 			r#"{books: {aggregates: {filter: {title: {includes: "Three"}}, distinctCount: {id: {equalTo: "1"}}}}}"#,
 		),
-		("every version", r#"{books: {aggregates: {distinctCount: {title: {equalTo: "4"}}}}}"#),
 		("no children", r#"{books: {aggregates: {distinctCount: {id: {equalTo: "0"}}}}}"#),
 		("isNull", "{books: {aggregates: {distinctCount: {id: {isNull: false}}}}}"),
 		("in", r#"{books: {aggregates: {distinctCount: {id: {in: ["1", "2"]}}}}}"#),
@@ -1053,16 +1168,28 @@ async fn f15_relation_aggregates() {
 		list("testAuthors", r#"{books: {aggregates: {distinctCount: {_id: {greaterThan: "1"}}}}}"#);
 	assert!(!has_errors(&app.ts.query(&hidden).await), "the reference answers it");
 	assert!(has_errors(&app.rust.query(&hidden).await), "a hidden column was accepted");
-	app.same(
-		"at a height",
-		&at(
-			"testAuthors",
-			r#"{books: {aggregates: {distinctCount: {title: {equalTo: "4"}}}}}"#,
-			"50",
-			"timestamp",
-		),
-	)
-	.await;
+	// Intended difference: the child rows are those at the height, as for every other relation
+	// filter. The plugin matches them by key alone and counts every version: Alice's books have 4
+	// titles over all versions (`book-1` is "Book One v1" and then "Book One v2") and 3 now.
+	async fn alice(client: &TestClient, titles: &str, height: Option<&str>) -> usize {
+		let filter = format!(
+			r#"{{books: {{aggregates: {{distinctCount: {{title: {{equalTo: "{titles}"}}}}}}}}}}"#
+		);
+		let query = match height {
+			Some(height) => at("testAuthors", &filter, height, "timestamp"),
+			None => list("testAuthors", &filter),
+		};
+		let resp = client.query(&query).await;
+		resp["data"]["testAuthors"]["nodes"].as_array().expect("nodes").len()
+	}
+	assert_eq!(alice(&app.ts, "4", None).await, 1, "TS counts every version");
+	assert_eq!(alice(&app.ts, "3", None).await, 0);
+	assert_eq!(alice(&app.rust, "4", None).await, 0);
+	assert_eq!(alice(&app.rust, "3", None).await, 1);
+	// Before the first book of Alice there is nothing of hers to count.
+	assert_eq!(alice(&app.ts, "4", Some("50")).await, 1);
+	assert_eq!(alice(&app.rust, "4", Some("50")).await, 0);
+
 	for (name, filter) in [
 		("only a filter", r#"{books: {aggregates: {filter: {title: {includes: "Three"}}}}}"#),
 		("empty", "{books: {aggregates: {}}}"),
@@ -1072,7 +1199,12 @@ async fn f15_relation_aggregates() {
 
 	let Some(edge) = edge() else { return };
 	// Every aggregate, typed as PostGraphile types it: sums and counts are strings, minimums keep
-	// the column's type, and the text of `sum`, `min`, `max` and `average` is compared as text.
+	// the column's type. The services differ twice here, by intent. `items` is a table with
+	// history, and the plugin counts every version of a child where this service counts those at
+	// the height. And `sum`, `min`, `max` and `average` are compared as text in the plugin, and
+	// here as the numbers they are. So the owners that are kept are compared with what `items {
+	// aggregates }` says of each owner, which reads the same child rows, and the services must
+	// still agree on what they reject.
 	for (spec, col, one, zero, hundred, two) in [
 		("sum", "score", r#""1""#, r#""0""#, r#""100""#, r#""2""#),
 		("min", "score", "1", "0", "100", "2"),
@@ -1085,6 +1217,35 @@ async fn f15_relation_aggregates() {
 		("distinctCount", "name", r#""1""#, r#""0""#, r#""100""#, r#""2""#),
 		("sum", "amount", r#""1""#, r#""0""#, r#""100""#, r#""2""#),
 	] {
+		let owners = edge
+			.rust
+			.query(&format!(
+				"{{ owners(orderBy: ID_ASC) {{ nodes {{ id items {{ aggregates {{ {spec} {{ {col} }} }} }} }} }} }}"
+			))
+			.await;
+		// A `NaN` or an infinity is an error in a `Float` field, in both services, and is no value
+		// to compare here: the owners that have one are left out of both sides.
+		let unreadable: Vec<usize> = owners["errors"]
+			.as_array()
+			.map(|errors| {
+				errors
+					.iter()
+					.filter_map(|e| e["path"][2].as_u64())
+					.map(|i| i as usize)
+					.collect()
+			})
+			.unwrap_or_default();
+		let values: Vec<(String, Value)> = owners["data"]["owners"]["nodes"]
+			.as_array()
+			.unwrap_or_else(|| panic!("{spec}.{col}: {owners}"))
+			.iter()
+			.enumerate()
+			.filter(|(index, _)| !unreadable.contains(index))
+			.map(|(_, owner)| {
+				let id = owner["id"].as_str().unwrap().to_string();
+				(id, owner["items"]["aggregates"][spec][col].clone())
+			})
+			.collect();
 		for (op, operand) in [
 			("greaterThan", one.to_string()),
 			("equalTo", zero.to_string()),
@@ -1094,16 +1255,54 @@ async fn f15_relation_aggregates() {
 		] {
 			let filter =
 				format!("{{items: {{aggregates: {{{spec}: {{{col}: {{{op}: {operand}}}}}}}}}}}");
-			edge.same(&format!("{spec}.{col} {op}"), &list("owners", &filter)).await;
+			let query = list("owners", &filter);
+			let (ts, rust) = (edge.ts.query(&query).await, edge.rust.query(&query).await);
+			let name = format!("{spec}.{col} {op}");
+			if has_errors(&ts) {
+				assert_same(&name, &ts, &rust);
+				continue;
+			}
+			let operand: Value = serde_json::from_str(&operand).unwrap();
+			let expected: Vec<&str> = values
+				.iter()
+				.filter(|(_, value)| matches_aggregate(op, value, &operand))
+				.map(|(id, _)| id.as_str())
+				.collect();
+			let kept: Vec<&str> = rust["data"]["owners"]["nodes"]
+				.as_array()
+				.unwrap_or_else(|| panic!("{name}: {rust}"))
+				.iter()
+				.map(|n| n["id"].as_str().unwrap())
+				.filter(|id| values.iter().any(|(known, _)| known == id))
+				.collect();
+			assert_eq!(kept, expected, "{name}: {operand}");
 		}
 	}
+	// Two aggregates of one relation are both required.
+	async fn owners(rust: &TestClient, filter: &str) -> Vec<String> {
+		let resp = rust.query(&list("owners", filter)).await;
+		resp["data"]["owners"]["nodes"]
+			.as_array()
+			.unwrap_or_else(|| panic!("{filter}: {resp}"))
+			.iter()
+			.map(|n| n["id"].as_str().unwrap().to_string())
+			.collect()
+	}
+	let sum =
+		owners(&edge.rust, r#"{items: {aggregates: {sum: {score: {greaterThan: "0"}}}}}"#).await;
+	let distinct =
+		owners(&edge.rust, r#"{items: {aggregates: {distinctCount: {id: {greaterThan: "1"}}}}}"#)
+			.await;
+	let both = owners(
+		&edge.rust,
+		r#"{items: {aggregates: {sum: {score: {greaterThan: "0"}}, distinctCount: {id: {greaterThan: "1"}}}}}"#,
+	)
+	.await;
+	assert!(!sum.is_empty() && !distinct.is_empty());
+	assert_eq!(both, sum.iter().filter(|id| distinct.contains(id)).cloned().collect::<Vec<_>>());
 	edge.all(&cases(
 		"owners",
 		&[
-			(
-				"two aggregates",
-				r#"{items: {aggregates: {sum: {score: {greaterThan: "5"}}, distinctCount: {id: {greaterThan: "1"}}}}}"#,
-			),
 			(
 				"filter",
 				r#"{items: {aggregates: {filter: {flag: {equalTo: true}}, distinctCount: {id: {greaterThan: "0"}}}}}"#,
@@ -1214,16 +1413,26 @@ async fn f18_columns_without_a_filter() {
 #[tokio::test]
 async fn u2_a_dangling_key_does_not_exist() {
 	let Some(edge) = edge() else { return };
-	// `i-08` points at an owner that never existed; the key is set, the owner is not there.
-	let resp = edge.same("ownerExists false", &list("items", "{ownerExists: false}")).await;
-	let ids: Vec<&str> = resp["data"]["items"]["nodes"]
-		.as_array()
-		.expect("nodes")
-		.iter()
-		.filter_map(|n| n["id"].as_str())
-		.collect();
-	assert!(ids.contains(&"i-08") && ids.contains(&"i-07"), "{ids:?}");
-	edge.same("ownerExists true", &list("items", "{ownerExists: true}")).await;
+	// `i-08` points at an owner that never existed; the key is set, the owner is not there. `i-11`
+	// points at an owner that ended at 5: PostGraphile finds the old version, so it does not look
+	// like a dangling key there; here only the owner at the height counts, and at the latest height
+	// there is none (see F3).
+	let ids = |resp: &Value| -> Vec<String> {
+		resp["data"]["items"]["nodes"]
+			.as_array()
+			.expect("nodes")
+			.iter()
+			.filter_map(|n| n["id"].as_str().map(str::to_string))
+			.collect()
+	};
+	let query = list("items", "{ownerExists: false}");
+	let (ts, rust) = (ids(&edge.ts.query(&query).await), ids(&edge.rust.query(&query).await));
+	assert_eq!(ts, ["i-07", "i-08"]);
+	assert_eq!(rust, ["i-07", "i-08", "i-11"]);
+	let query = list("items", "{ownerExists: true}");
+	let (ts, rust) = (ids(&edge.ts.query(&query).await), ids(&edge.rust.query(&query).await));
+	assert_eq!(ts.len(), rust.len() + 1, "{ts:?} {rust:?}");
+	assert!(ts.contains(&"i-11".to_string()) && !rust.contains(&"i-11".to_string()));
 	edge.same("owner matches", &list("items", "{owner: {id: {isNull: false}}}"))
 		.await;
 	edge.all(&cases(

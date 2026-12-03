@@ -319,8 +319,16 @@ impl FilterBuilder<'_> {
 			|| format!("{}Filter", table_to_type_name(table)),
 			|builder, key, value| match key {
 				"and" | "or" => {
+					let items = as_list(value);
+					// None of nothing is false: a client that builds `or` from an empty list asks
+					// for the rows that match one of no conditions. The plugin places no
+					// condition there, which returns every row, though it reads `in: []` as
+					// false. `and: []` is true either way.
+					if key == "or" && items.is_empty() {
+						return Ok(Some("FALSE".to_string()));
+					}
 					let mut fragments = vec![];
-					for item in as_list(value) {
+					for item in items {
 						fragments.extend(builder.filter(item, table, alias)?);
 					}
 					Ok(join(fragments, if key == "and" { "AND" } else { "OR" }))
@@ -355,14 +363,17 @@ impl FilterBuilder<'_> {
 			FilterField::ForwardExists(rel) => {
 				let sub = self.next_sub_alias()?;
 				// PostGraphile asks whether the referenced row exists, not whether the key is
-				// set, and at any version of it: a dangling key is "does not exist".
+				// set: a dangling key is "does not exist". It looks at every version of a
+				// historical row, so a row that exists only in old versions exists; here it is the
+				// row at the height, as everywhere else.
+				let range = self.range(&sub, rel.is_historical);
 				self.exists(
 					flag(value)?,
 					&rel.schema,
 					&rel.foreign_table,
 					&sub,
 					&format!(
-						"{sub}.{} = {alias}.{}",
+						"{sub}.{} = {alias}.{}{range}",
 						quote(&rel.foreign_pk),
 						quote(&rel.fk_column)
 					),
@@ -472,8 +483,9 @@ impl FilterBuilder<'_> {
 	/// `aggregates` of a to-many relation filter: compare aggregates over the child rows
 	/// (`FilterRelationalAggregatesPlugin`).
 	///
-	/// The child rows are those of every version, whatever the height: the plugin matches
-	/// them by key alone. `filter` narrows them first.
+	/// The child rows are those at the height, as for every other relation filter. The plugin
+	/// matches them by key alone, so its aggregates count every version of a row. `filter`
+	/// narrows them first.
 	fn aggregates(
 		&mut self,
 		rel: &BackwardRelInfo,
@@ -513,6 +525,7 @@ impl FilterBuilder<'_> {
 		}
 
 		let sub = self.next_sub_alias()?;
+		let range = self.range(&sub, rel.is_historical);
 		let narrowed = match object.get("filter") {
 			None | Some(Value::Null) => None,
 			Some(filter) => self.filter(filter, &rel.child_table, &sub)?,
@@ -539,7 +552,7 @@ impl FilterBuilder<'_> {
 			.unwrap_or_else(|| "TRUE".to_string());
 
 		Ok(Some(format!(
-			"(SELECT {conditions} FROM (SELECT * FROM {} AS {sub} WHERE ({sub}.{} = {alias}.{}) AND ({})) AS {sub})",
+			"(SELECT {conditions} FROM (SELECT * FROM {} AS {sub} WHERE ({sub}.{} = {alias}.{}){range} AND ({})) AS {sub})",
 			qualified(&rel.schema, &rel.child_table),
 			quote(&rel.fk_column),
 			quote(&rel.parent_pk),
@@ -642,6 +655,10 @@ impl FilterBuilder<'_> {
 				})
 			},
 			(Operand::Array, _) => Value::String(array_literal(column.family, as_list(value))?),
+			// `[String!]!`: a key that is `null` is not a key. Read as a `NULL` element it makes
+			// `?&` hold for every row.
+			(Operand::Keys, _) if as_list(value).iter().any(Value::is_null) =>
+				return Err(expected("String!", &Value::Null)),
 			(Operand::Keys, _) => Value::String(array_literal(Family::String, as_list(value))?),
 			// A key is text whatever the column holds, and a member is of the range's element
 			// type, not the range's.
@@ -919,11 +936,20 @@ mod tests {
 	}
 
 	#[test]
-	fn empty_logical_lists_place_no_condition() {
-		let (conditions, params) = compile("orders", json!({ "and": [], "or": [] }));
+	fn an_empty_and_places_no_condition_and_an_empty_or_is_false() {
+		let (conditions, params) = compile("orders", json!({ "and": [] }));
 		assert!(conditions.is_empty() && params.is_empty());
 		let (conditions, _) = compile("orders", json!({ "not": { "and": [] } }));
 		assert!(conditions.is_empty());
+		// Any of no conditions is no row, and so its negation is every row.
+		let (conditions, params) = compile("orders", json!({ "or": [] }));
+		assert_eq!(conditions, vec!["FALSE"]);
+		assert!(params.is_empty());
+		let (conditions, _) = compile("orders", json!({ "not": { "or": [] } }));
+		assert_eq!(conditions, vec!["NOT (FALSE)"]);
+		let (conditions, _) =
+			compile("orders", json!({ "or": [{ "chain": { "equalTo": "a" } }, { "or": [] }] }));
+		assert_eq!(conditions, vec![r#"((t."chain" = $1) OR (FALSE))"#]);
 	}
 
 	/// One more than the bound is an error that names it; the bound itself is not.
@@ -1032,6 +1058,19 @@ mod tests {
 			compile_err("orders", json!({ "raw": { "equalTo": 1 } })),
 			"Unable to resolve filter field 'raw'"
 		);
+	}
+
+	/// `[String!]`: a `null` key is not one, and as a `NULL` element it made `?&` true for every
+	/// row.
+	#[test]
+	fn a_null_key_is_an_error() {
+		for operator in ["containsAllKeys", "containsAnyKeys"] {
+			for keys in [json!([null]), json!(["a", null]), json!(null)] {
+				let filter = json!({ "payload": { operator: keys } });
+				let error = compile_err("orders", filter);
+				assert!(error.contains("ull"), "{operator} {keys}: {error}");
+			}
+		}
 	}
 
 	#[test]
@@ -1209,8 +1248,24 @@ mod tests {
 
 	#[test]
 	fn existence_tests_the_related_row_not_the_key() {
-		// The key is `note_id`; the test is on the row it points at, at any version.
+		// The key is `note_id`; the test is on the row it points at, at the height.
 		let (conditions, params) = compile("fills", json!({ "noteExists": false }));
+		assert_eq!(
+			conditions,
+			vec![
+				r#"NOT EXISTS (SELECT 1 FROM "app"."orders" AS sub1 WHERE sub1."id" = t."note_id" AND sub1._block_range @> $1::bigint)"#
+			]
+		);
+		assert_eq!(params.len(), 1);
+		// A table without history has no versions to choose among.
+		let (conditions, params) = build_filter_sql(
+			&json!({ "noteExists": false }),
+			"fills",
+			"t",
+			&mut 0,
+			&context(false),
+		)
+		.unwrap();
 		assert_eq!(
 			conditions,
 			vec![
@@ -1236,7 +1291,7 @@ mod tests {
 	}
 
 	#[test]
-	fn aggregates_compare_the_child_rows_of_every_version() {
+	fn aggregates_compare_the_child_rows_at_the_height() {
 		let (conditions, params) = compile(
 			"orders",
 			json!({ "fills": { "aggregates": {
@@ -1245,14 +1300,16 @@ mod tests {
 				"sum": { "qty": { "equalTo": "9" } },
 			} } }),
 		);
-		// No `_block_range`: the plugin matches child rows by key alone.
+		// The child rows are those at the height, as for every other relation filter (the plugin
+		// matches them by key alone, and counts every version), and `sum` is compared as the
+		// number it is.
 		assert_eq!(
 			conditions,
 			vec![
-				r#"(SELECT ((count(distinct sub1."id") > $2) AND (coalesce(sum(sub1."qty"), 0)::text = $3)) FROM (SELECT * FROM "app"."fills" AS sub1 WHERE (sub1."order_id" = t."id") AND (sub1."qty" > $1)) AS sub1)"#
+				r#"(SELECT ((count(distinct sub1."id") > $3) AND (coalesce(sum(sub1."qty"), 0) = $4)) FROM (SELECT * FROM "app"."fills" AS sub1 WHERE (sub1."order_id" = t."id") AND sub1._block_range @> $1::bigint AND (sub1."qty" > $2)) AS sub1)"#
 			]
 		);
-		assert_eq!(params, vec![json!("0"), json!("1"), json!("9")]);
+		assert_eq!(params, vec![json!("9223372036854775807"), json!("0"), json!("1"), json!("9")]);
 
 		assert_eq!(
 			compile_err(
@@ -1288,5 +1345,83 @@ mod tests {
 		.unwrap();
 		assert_eq!(conditions, vec![r#"t."chain" = $5"#]);
 		assert_eq!((offset, params.len()), (5, 1));
+	}
+
+	/// The ids of the rows of `items` whose `name` matches `operator: value`, found in the
+	/// database.
+	async fn named(
+		scratch: &crate::schema::testing::Scratch,
+		schema: &(async_graphql::dynamic::Schema, std::sync::Arc<crate::config::Config>),
+		operator: &str,
+		value: &str,
+	) -> Vec<String> {
+		let query = format!(
+			"{{ items(orderBy: ID_ASC, filter: {{ name: {{ {operator}: \"{value}\" }} }}) {{ nodes {{ id }} }} }}"
+		);
+		let answer = scratch.query(schema, &query).await;
+		let nodes = answer["data"]["items"]["nodes"]
+			.as_array()
+			.unwrap_or_else(|| panic!("{answer}"));
+		nodes.iter().map(|n| n["id"].as_str().unwrap().to_string()).collect()
+	}
+
+	/// `includes`, `startsWith` and `endsWith` match what they are given, text as it is: `%`, `_`
+	/// and the backslash that escapes them. The backslash was left alone, so `\%` was a percent
+	/// sign and a pattern that ended in one was a database error.
+	#[tokio::test]
+	async fn a_backslash_in_a_pattern_is_text() {
+		use crate::schema::testing::Scratch;
+		let ddl = "CREATE TABLE {s}.items (id text PRIMARY KEY, name text); \
+			INSERT INTO {s}.items VALUES ('1', 'a\\b'), ('2', 'a%b'), ('3', '100%'), ('4', 'a_b'), \
+			  ('5', '\\'), ('6', 'x\\%y'), ('7', 'plain'), ('8', 'ab');";
+		let Some(scratch) = Scratch::create("like", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+		let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+
+		// GraphQL reads `\\` as one backslash.
+		assert_eq!(named(&scratch, &schema, "includes", "\\\\").await, ids(&["1", "5", "6"]));
+		assert_eq!(named(&scratch, &schema, "includes", "\\\\%").await, ids(&["6"]));
+		assert_eq!(named(&scratch, &schema, "endsWith", "\\\\").await, ids(&["5"]));
+		assert_eq!(named(&scratch, &schema, "startsWith", "a\\\\").await, ids(&["1"]));
+		assert_eq!(named(&scratch, &schema, "includes", "%").await, ids(&["2", "3", "6"]));
+		assert_eq!(named(&scratch, &schema, "includes", "_").await, ids(&["4"]));
+		scratch.remove().await;
+	}
+
+	/// The `aggregates` filter of a relation compares a sum as the number it is: a sum of 10 is
+	/// greater than 9. The plugin compares the text it casts the sum to, where `"10" > "9"` is
+	/// false.
+	#[tokio::test]
+	async fn an_aggregates_filter_compares_a_sum_as_a_number() {
+		use crate::schema::testing::Scratch;
+		let ddl = "CREATE TABLE {s}.parents (id text PRIMARY KEY); \
+			CREATE TABLE {s}.kids (id text PRIMARY KEY, \
+			  parent_id text NOT NULL REFERENCES {s}.parents (id), qty int NOT NULL, price numeric); \
+			INSERT INTO {s}.parents VALUES ('a'), ('b'), ('c'); \
+			INSERT INTO {s}.kids VALUES ('1', 'a', 4, 9.50), ('2', 'a', 6, 0.50), \
+			  ('3', 'b', 9, 100), ('4', 'c', 3, 5);";
+		let Some(scratch) = Scratch::create("aggfilter", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+		let parents = |aggregate: &str| {
+			let (scratch, schema) = (&scratch, &schema);
+			let query = format!(
+				"{{ parents(orderBy: ID_ASC, filter: {{ childKids: {{ aggregates: {{ {aggregate} }} }} }}) {{ nodes {{ id }} }} }}"
+			);
+			async move {
+				let answer = scratch.query(schema, &query).await;
+				let nodes = answer["data"]["parents"]["nodes"]
+					.as_array()
+					.unwrap_or_else(|| panic!("{query}: {answer}"));
+				nodes.iter().map(|n| n["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+			}
+		};
+		// The sums are 10, 9 and 3 (`a`, `b`, `c`).
+		assert_eq!(parents(r#"sum: { qty: { greaterThan: "9" } }"#).await, ["a"]);
+		assert_eq!(parents(r#"sum: { qty: { lessThan: "9" } }"#).await, ["c"]);
+		assert_eq!(parents(r#"sum: { price: { equalTo: "10" } }"#).await, ["a"]);
+		assert_eq!(parents(r#"max: { price: { greaterThan: "20" } }"#).await, ["b"]);
+		assert_eq!(parents(r#"min: { price: { lessThan: "6" } }"#).await, ["a", "c"]);
+		assert_eq!(parents(r#"average: { qty: { greaterThan: "4" } }"#).await, ["a", "b"]);
+		scratch.remove().await;
 	}
 }

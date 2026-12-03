@@ -291,6 +291,36 @@ Limits on one request
   relation, and the columns of a many-to-many edge, answered `null` where the texts of equal
   values differ (`1.0` and `1.00` of a `numeric`, `timestamptz`, `char(n)`). The keys of a batch
   are joined to the table as one array, and each row says which key it answers.
+- A `float4` or `float8` prints the number PostgreSQL has. Its JSON text was read by a parser that
+  is off in the last digit for about one value in ten (`0.9452706955539223` read as
+  `0.9452706955539224`); the exact parser costs 13 % more to read a million floats (45 ms to
+  51 ms). A `JSON` value keeps the digits of a whole number up to 2^64; the guide had promised that
+  of any size.
+- A value the service cannot read (a `jsonb` that holds `1e400` or is nested 200 levels deep,
+  text that is not UTF-8, a type it does not know) is an error on its field, and is said once in
+  the log for each column and type. It was a `null` that nothing explained.
+- A `having` that cannot be applied is an error. `having: { AND: { … } }` written as one object
+  where a list is expected was ignored, and every group was returned, and so was a condition whose
+  operand was a list or an object, or a key the input has no field for. A single `AND` or `OR`
+  condition is a list of one, as GraphQL reads it.
+- A filter that cannot be read is an error, never "no filter". An interval, a range or a point
+  that holds what is not part of it (`{ hour: 5 }`, a range bound that says nothing of `inclusive`)
+  is an error where the input refers to a variable the request left out, which the schema does not
+  check: it was read as the parts it understood. A `null` in `containsAllKeys` or `containsAnyKeys`
+  made `?&` true for every row.
+- `sum`, `min`, `max` and `average` are compared as numbers in `having` and in the `aggregates`
+  filter of a relation. The TypeScript service compares the text it casts them to, so a sum of 10
+  is not above 9. This is an intended difference.
+- The `aggregates` filter of a relation and `{relation}Exists` of a forward relation read the
+  related rows at the height, as every other relation filter does. They read every version, so the
+  aggregates counted each version of a row and a row that existed only in old versions existed.
+  This is an intended difference.
+- `or: []` matches no row. The TypeScript service places no condition for it, so it returns every
+  row, though it reads `in: []` as false. `and: []` still places no condition. This is an
+  intended difference.
+- A backslash in `includes`, `startsWith` and `endsWith` is escaped. It was the one character of
+  the pattern left alone, so `\%` was a percent sign and a pattern that ended in one was a
+  database error. This is an intended difference.
 - The cursor of a `bigint` or `numeric` term keeps every digit: it was read through a double,
   so rows whose values differ beyond the 17th digit looked alike to the next page. The value is
   written as text when a double cannot hold it, and as the number the TypeScript service writes

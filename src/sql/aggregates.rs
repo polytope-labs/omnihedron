@@ -27,7 +27,8 @@
 
 use std::collections::HashSet;
 
-use async_graphql::Value as GqlValue;
+use anyhow::bail;
+use async_graphql::{Name, Value as GqlValue, indexmap::IndexMap};
 use serde_json::Value;
 
 use crate::{
@@ -146,9 +147,8 @@ pub struct AggregateSpec {
 	pub id: &'static str,
 	/// The SQL aggregate; `{}` stands for the column.
 	sql: &'static str,
-	/// TS casts the aggregate to `text`: clients then get PostgreSQL's exact digits, and
-	/// `having` compares text. The statistical aggregates are not cast, so their value
-	/// travels as a JSON number.
+	/// TS casts the aggregate to `text`: clients then get PostgreSQL's exact digits. The
+	/// statistical aggregates are not cast, so their value travels as a JSON number.
 	text: bool,
 	pub non_null: bool,
 	/// `isSuitableType`: `false` means every column.
@@ -181,10 +181,16 @@ impl AggregateSpec {
 			.unwrap_or_default()
 	}
 
-	/// The aggregate exactly as TS writes it: what `having` compares.
+	/// The aggregate exactly as TS writes it, `::text` included.
 	pub fn expression(&self, column: &str) -> String {
-		let aggregate = self.sql.replace("{}", column);
+		let aggregate = self.compared(column);
 		if self.text { format!("{aggregate}::text") } else { aggregate }
+	}
+
+	/// The aggregate with the type PostgreSQL gives it, which `having` compares. TS compares the
+	/// text it selects, so `"9" > "10"`; a sum of 10 is not above 2.
+	pub fn compared(&self, column: &str) -> String {
+		self.sql.replace("{}", column)
 	}
 
 	/// The aggregate as `text`, for the select list: [`Self::decode`] reads it back.
@@ -455,33 +461,46 @@ impl AggregateTable {
 	/// TS has a defect here: its "nothing to filter" is `sql.true`, which does not exist in the
 	/// `pg-sql2` it runs on, so `AND: []`, `{sum: {}}` or an operator set to null fail with
 	/// `Array index 0 is undefined`. Those are valid requests; they filter nothing here.
+	///
+	/// What cannot be applied is an error, never a condition that is left out and so lets every
+	/// group through: a key the input has no field for, and an operand that is not one value. A
+	/// single `AND` or `OR` condition is a list of one, as GraphQL reads it.
 	pub fn having_sql(
 		&self,
 		having: &GqlValue,
 		params: &mut Vec<Value>,
 		alias: &str,
-	) -> Option<String> {
-		let GqlValue::Object(input) = having else { return None };
+	) -> anyhow::Result<Option<String>> {
+		let GqlValue::Object(input) = having else {
+			bail!("Expected value of type \"Having\", found {having}.");
+		};
+		only_known(input, |key| {
+			matches!(key, "AND" | "OR") || self.specs.aggregates.iter().any(|s| s.id == key)
+		})?;
 		let mut fragments = Vec::new();
-		if let Some(GqlValue::List(items)) = input.get("AND") {
-			fragments.push(all_of(items.iter().map(|item| self.having_sql(item, params, alias))));
-		}
-		if let Some(GqlValue::List(items)) = input.get("OR") {
-			let children: Vec<_> =
-				items.iter().map(|item| self.having_sql(item, params, alias)).collect();
-			fragments.push(any_of(children));
+		for key in ["AND", "OR"] {
+			let Some(items) = conditions(input.get(key))? else { continue };
+			let children = items
+				.iter()
+				.map(|item| self.having_sql(item, params, alias))
+				.collect::<anyhow::Result<Vec<_>>>()?;
+			fragments.push(if key == "AND" { all_of(children) } else { any_of(children) });
 		}
 		for spec in self.specs.aggregates {
-			let Some(GqlValue::Object(columns)) = input.get(spec.id) else { continue };
+			let Some(columns) = object(input.get(spec.id))? else { continue };
+			only_known(columns, |field| self.column(field).is_some())?;
 			let mut by_column = Vec::new();
 			for column in &self.columns {
-				let Some(GqlValue::Object(operators)) = columns.get(column.field.as_str()) else {
+				let Some(operators) = object(columns.get(column.field.as_str()))? else {
 					continue;
 				};
-				let expression = spec.expression(&format!("{alias}.{}", quote(&column.name)));
+				only_known(operators, |name| HAVING_OPERATORS.iter().any(|(n, _)| *n == name))?;
+				let expression = spec.compared(&format!("{alias}.{}", quote(&column.name)));
 				let mut comparisons = Vec::new();
 				for (operator, sql) in HAVING_OPERATORS {
-					let Some(value) = operators.get(operator).and_then(having_param) else {
+					let Some(value) =
+						operators.get(operator).map(having_param).transpose()?.flatten()
+					else {
 						continue;
 					};
 					params.push(value);
@@ -491,7 +510,38 @@ impl AggregateTable {
 			}
 			fragments.push(all_of(by_column));
 		}
-		all_of(fragments)
+		Ok(all_of(fragments))
+	}
+}
+
+/// The conditions of an `AND` or an `OR`: a list, or one condition, which GraphQL reads as a list
+/// of one. `None` when there is no such key, or it is `null`.
+fn conditions(value: Option<&GqlValue>) -> anyhow::Result<Option<&[GqlValue]>> {
+	match value {
+		None | Some(GqlValue::Null) => Ok(None),
+		Some(GqlValue::List(items)) => Ok(Some(items)),
+		Some(single @ GqlValue::Object(_)) => Ok(Some(std::slice::from_ref(single))),
+		Some(other) => bail!("Expected a list of conditions, found {other}."),
+	}
+}
+
+/// The fields of an input object, or `None` when there is no such key, or it is `null`.
+fn object(value: Option<&GqlValue>) -> anyhow::Result<Option<&IndexMap<Name, GqlValue>>> {
+	match value {
+		None | Some(GqlValue::Null) => Ok(None),
+		Some(GqlValue::Object(fields)) => Ok(Some(fields)),
+		Some(other) => bail!("Expected an object, found {other}."),
+	}
+}
+
+/// An input object that holds a key the input has no field for is not understood.
+fn only_known(
+	fields: &IndexMap<Name, GqlValue>,
+	known: impl Fn(&str) -> bool,
+) -> anyhow::Result<()> {
+	match fields.keys().find(|key| !known(key.as_str())) {
+		Some(key) => bail!("Unable to resolve having field '{key}'"),
+		None => Ok(()),
 	}
 }
 
@@ -518,18 +568,21 @@ pub const HAVING_OPERATORS: [(&str, &str); 6] = [
 ];
 
 /// A `having` value as the TS service sends it to PostgreSQL: JavaScript turns it into
-/// text, and the aggregate's own type decides how PostgreSQL reads it back.
-fn having_param(value: &GqlValue) -> Option<Value> {
-	match value {
-		GqlValue::Number(n) => Some(Value::String(match n.as_f64() {
+/// text, and the aggregate's own type decides how PostgreSQL reads it back. `null` is no value
+/// (the operator is not set); a list or an object is not one value, which `BigInt` and
+/// `BigFloat`, taking any JSON, do not rule out.
+fn having_param(value: &GqlValue) -> anyhow::Result<Option<Value>> {
+	Ok(Some(Value::String(match value {
+		GqlValue::Null => return Ok(None),
+		GqlValue::Number(n) => match n.as_f64() {
 			Some(f) if n.is_f64() => js_number_string(&f.to_string()),
 			_ => n.to_string(),
-		})),
-		GqlValue::String(s) => Some(Value::String(s.clone())),
-		GqlValue::Boolean(b) => Some(Value::String(b.to_string())),
-		GqlValue::Enum(name) => Some(Value::String(name.to_string())),
-		_ => None,
-	}
+		},
+		GqlValue::String(s) => s.clone(),
+		GqlValue::Boolean(b) => b.to_string(),
+		GqlValue::Enum(name) => name.to_string(),
+		other => bail!("Expected one value to compare with, found {other}."),
+	})))
 }
 
 /// `Having{Kind}Filter`: the filter types `pgHavingFilterTypeForTypeAndModifier` hands out.
@@ -925,9 +978,17 @@ mod tests {
 	}
 
 	fn having(at: &AggregateTable, input: &str) -> (Option<String>, Vec<Value>) {
+		let (sql, params) = try_having(at, input);
+		(sql.unwrap().map(|sql| flat(&sql)), params)
+	}
+
+	fn try_having(
+		at: &AggregateTable,
+		input: &str,
+	) -> (anyhow::Result<Option<String>>, Vec<Value>) {
 		let value = GqlValue::from_json(serde_json::from_str(input).unwrap()).unwrap();
 		let mut params = vec![json!("existing")];
-		(at.having_sql(&value, &mut params, "t").map(|sql| flat(&sql)), params)
+		(at.having_sql(&value, &mut params, "t"), params)
 	}
 
 	#[test]
@@ -939,8 +1000,10 @@ mod tests {
 		);
 		let at = AggregateTable::new(&t, Specs::new(true));
 		let (sql, params) = having(&at, r#"{"sum": {"n": {"greaterThan": 5}}}"#);
-		// `sum` is text in TS, so `5` is compared as the text "5".
-		assert_eq!(sql.unwrap(), "(coalesce(sum(t.\"n\"), 0)::text > $2)");
+		// `sum` is text in TS, and `having` there compares the text, so a sum of 10 is not above
+		// 5. Here the sum is compared as the number it is, and PostgreSQL reads the operand as
+		// the sum's type.
+		assert_eq!(sql.unwrap(), "(coalesce(sum(t.\"n\"), 0) > $2)");
 		assert_eq!(params, [json!("existing"), json!("5")]);
 
 		// `distinctCount` is a number, and the parameter numbering continues the WHERE's.
@@ -961,13 +1024,80 @@ mod tests {
 			&at,
 			r#"{"OR": [{"min": {"n": {"equalTo": 1}}}, {"max": {"n": {"equalTo": 2}}}]}"#,
 		);
-		assert_eq!(sql.unwrap(), "(min(t.\"n\")::text = $2) OR (max(t.\"n\")::text = $3)");
+		assert_eq!(sql.unwrap(), "(min(t.\"n\") = $2) OR (max(t.\"n\") = $3)");
 		assert_eq!(params.len(), 3);
 		let (sql, _) = having(
 			&at,
 			r#"{"AND": [{"min": {"n": {"equalTo": 1}}}], "variancePopulation": {"n": {"lessThan": 2.5}}}"#,
 		);
-		assert_eq!(sql.unwrap(), "(min(t.\"n\")::text = $2) AND (var_pop(t.\"n\") < $3)");
+		assert_eq!(sql.unwrap(), "(min(t.\"n\") = $2) AND (var_pop(t.\"n\") < $3)");
+	}
+
+	/// A condition that cannot be applied is an error. Left out, it lets every group through, and
+	/// the client reads the answer as one that was filtered.
+	#[test]
+	fn having_that_cannot_be_applied_is_an_error() {
+		let t = table(vec![column("n", "int4"), column("name", "text")], &[], &[]);
+		let at = AggregateTable::new(&t, Specs::new(true));
+		// One condition where a list is expected is a list of one, as GraphQL reads it.
+		let (single, _) = having(&at, r#"{"AND": {"sum": {"n": {"greaterThan": 5}}}}"#);
+		let (listed, _) = having(&at, r#"{"AND": [{"sum": {"n": {"greaterThan": 5}}}]}"#);
+		assert_eq!(single, listed);
+		assert!(single.is_some());
+		let (single, _) = having(&at, r#"{"OR": {"sum": {"n": {"greaterThan": 5}}}}"#);
+		assert!(single.is_some());
+		for (input, message) in [
+			(r#"{"sum": {"n": {"greaterThan": [5]}}}"#, "Expected one value"),
+			(r#"{"sum": {"n": {"greaterThan": {"a": 1}}}}"#, "Expected one value"),
+			(r#"{"AND": {"sum": {"n": {"equalTo": [1]}}}}"#, "Expected one value"),
+			(r#"{"AND": 5}"#, "Expected a list of conditions"),
+			(r#"{"sum": 5}"#, "Expected an object"),
+			(r#"{"sum": {"n": 5}}"#, "Expected an object"),
+			(r#"{"sum": {"n": {"similarTo": 5}}}"#, "Unable to resolve having field 'similarTo'"),
+			(r#"{"sum": {"nothing": {"equalTo": 5}}}"#, "Unable to resolve having field 'nothing'"),
+			(r#"{"median": {"n": {"equalTo": 5}}}"#, "Unable to resolve having field 'median'"),
+		] {
+			let error = try_having(&at, input).0.unwrap_err().to_string();
+			assert!(error.contains(message), "{input}: {error}");
+		}
+	}
+
+	/// A sum of 10 is greater than 9 and less than 100. Compared as text it is neither.
+	#[tokio::test]
+	async fn having_compares_a_sum_as_a_number() {
+		use crate::schema::testing::Scratch;
+		let ddl = "CREATE TABLE {s}.hops (id int PRIMARY KEY, kind text NOT NULL, hop int, amount numeric); \
+			INSERT INTO {s}.hops VALUES (1, 'a', 4, 9.50), (2, 'a', 6, 0.50), (3, 'b', 2, 100), \
+			  (4, 'b', 7, 5), (5, 'c', 9, 19.99);";
+		let Some(scratch) = Scratch::create("having", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+		let kinds = |having: &str| {
+			let (scratch, schema) = (&scratch, &schema);
+			let query = format!(
+				"{{ hops {{ groupedAggregates(groupBy: [KIND], having: {having}) {{ keys }} }} }}"
+			);
+			async move {
+				let answer = scratch.query(schema, &query).await;
+				assert!(answer["errors"].is_null(), "{query}: {answer}");
+				let groups =
+					answer["data"]["hops"]["groupedAggregates"].as_array().unwrap().clone();
+				let mut keys: Vec<String> =
+					groups.iter().map(|g| g["keys"][0].as_str().unwrap().to_string()).collect();
+				keys.sort();
+				keys
+			}
+		};
+		// `a` sums to 10 and `b` to 9 and `c` to 9: `10 > 9` is true, and `"10" > "9"` is not.
+		assert_eq!(kinds("{ sum: { hop: { greaterThan: 9 } } }").await, ["a"]);
+		assert_eq!(kinds("{ sum: { hop: { lessThan: 9 } } }").await, Vec::<String>::new());
+		assert_eq!(kinds("{ sum: { hop: { greaterThanOrEqualTo: 9 } } }").await, ["a", "b", "c"]);
+		// `9.50 + 0.50` is 10, however it is written.
+		assert_eq!(kinds(r#"{ sum: { amount: { equalTo: "10" } } }"#).await, ["a"]);
+		assert_eq!(kinds(r#"{ max: { amount: { greaterThan: "20" } } }"#).await, ["b"]);
+		assert_eq!(kinds(r#"{ min: { amount: { lessThan: "6" } } }"#).await, ["a", "b"]);
+		// A condition in a single object where a list is expected still filters.
+		assert_eq!(kinds("{ AND: { sum: { hop: { greaterThan: 9 } } } }").await, ["a"]);
+		scratch.remove().await;
 	}
 
 	#[test]
@@ -992,10 +1122,11 @@ mod tests {
 
 	#[test]
 	fn having_numbers_are_text_as_javascript_prints_them() {
-		assert_eq!(having_param(&GqlValue::from(3000000)), Some(json!("3000000")));
-		assert_eq!(having_param(&GqlValue::from(1.0)), Some(json!("1")));
-		assert_eq!(having_param(&GqlValue::from(0.5)), Some(json!("0.5")));
-		assert_eq!(having_param(&GqlValue::Null), None);
+		let param = |value: GqlValue| having_param(&value).unwrap();
+		assert_eq!(param(GqlValue::from(3000000)), Some(json!("3000000")));
+		assert_eq!(param(GqlValue::from(1.0)), Some(json!("1")));
+		assert_eq!(param(GqlValue::from(0.5)), Some(json!("0.5")));
+		assert_eq!(param(GqlValue::Null), None);
 	}
 
 	#[test]

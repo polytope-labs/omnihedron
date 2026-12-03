@@ -211,7 +211,7 @@ pub async fn resolve_connection(
 		base.push(sql);
 	}
 
-	if let Some(filter) = filter_argument(ctx) {
+	if let Some(filter) = filter_argument(ctx)? {
 		let mut offset = params.len();
 		let raw_height = match &height {
 			Some(Height::At(raw)) => Some(raw.as_str()),

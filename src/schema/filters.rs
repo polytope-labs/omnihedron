@@ -141,7 +141,12 @@ fn is_uuid(value: &Value) -> bool {
 /// `filter: $f` with no `$f` means "no filter", while `filter: null` and `{"f": null}` are
 /// a `null` the filter rejects. `async-graphql` resolves an omitted variable to `null`
 /// instead, so the argument is read from the query as written.
-pub fn filter_argument(ctx: &ResolverContext<'_>) -> Option<serde_json::Value> {
+///
+/// A filter that cannot be read is an error. It is never "no filter", which would answer with
+/// every row.
+pub fn filter_argument(
+	ctx: &ResolverContext<'_>,
+) -> async_graphql::Result<Option<serde_json::Value>> {
 	/// Stands for an omitted variable while the argument is resolved. Neither a literal
 	/// nor JSON can produce a binary value.
 	fn omitted() -> Value {
@@ -161,8 +166,11 @@ pub fn filter_argument(ctx: &ResolverContext<'_>) -> Option<serde_json::Value> {
 		}
 	}
 
-	let (_, argument) =
-		ctx.ctx.item.node.arguments.iter().find(|(name, _)| name.node == "filter")?;
+	let Some((_, argument)) =
+		ctx.ctx.item.node.arguments.iter().find(|(name, _)| name.node == "filter")
+	else {
+		return Ok(None);
+	};
 	let env = ctx.ctx.query_env;
 	let resolved = argument
 		.node
@@ -180,8 +188,11 @@ pub fn filter_argument(ctx: &ResolverContext<'_>) -> Option<serde_json::Value> {
 			};
 			Ok::<_, std::convert::Infallible>(provided.or_else(default).unwrap_or_else(omitted))
 		})
-		.ok()?;
-	serde_json::to_value(prune(resolved)?).ok()
+		.map_err(|never| match never {})?;
+	let Some(filter) = prune(resolved) else { return Ok(None) };
+	serde_json::to_value(filter)
+		.map(Some)
+		.map_err(|error| async_graphql::Error::new(format!("The filter cannot be read: {error}")))
 }
 
 // ── PostGraphile-compatible object types ────────────────────────────────────

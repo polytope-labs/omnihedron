@@ -237,10 +237,12 @@ pub async fn resolve_grouped_aggregates(
 	let source = Source::new(ctx)?;
 	let group_by = group_by_values(ctx, at)?;
 	let mut params = source.params.clone();
-	let having = ctx
-		.args
-		.get("having")
-		.and_then(|input| at.having_sql(input.as_value(), &mut params, "t"));
+	let having = match ctx.args.get("having").map(|input| input.as_value()) {
+		None | Some(GqlValue::Null) => None,
+		Some(input) => at
+			.having_sql(input, &mut params, "t")
+			.map_err(|e| async_graphql::Error::new(e.to_string()))?,
+	};
 	// Only a condition that filters something needs a group to filter: `having: {}` is fine.
 	if having.is_some() && group_by.is_empty() {
 		return Err(async_graphql::Error::new(
