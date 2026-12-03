@@ -67,6 +67,8 @@ fn table_names_match_the_reference() {
 			camel,
 			upper_camel,
 			constant,
+			related_column,
+			related_count,
 		] = row[..]
 		else {
 			panic!("malformed row {row:?}")
@@ -88,6 +90,18 @@ fn table_names_match_the_reference() {
 			diff("camelCase", table, camel, to_camel_case(table)),
 			diff("upperCamelCase", table, upper_camel, to_pascal_case(table)),
 			diff("constantCase", table, constant, constant_case(table)),
+			diff(
+				"orderByRelatedColumnEnum",
+				table,
+				related_column,
+				format!("{}__ID_ASC", related_order_prefix(table, "owner_id")),
+			),
+			diff(
+				"orderByRelatedCountEnum",
+				table,
+				related_count,
+				format!("{}__COUNT_ASC", related_count_order_prefix(table, "owner_id")),
+			),
 		]
 		.into_iter()
 		.flatten()

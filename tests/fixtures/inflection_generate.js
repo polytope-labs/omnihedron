@@ -1,6 +1,7 @@
 // Generates the expected names in `inflection_tables.tsv`, `inflection_columns.tsv` and
 // `inflection_relations.tsv` with the real libraries: the inflection object of @subql/query 2.25.0
-// (PostGraphile's base inflectors, graphile-build, `pluralize`, lodash and the simplify inflector).
+// (PostGraphile's base inflectors, graphile-build, `pluralize`, lodash, the simplify inflector and
+// the inflectors of pg-order-by-related).
 // No database is needed; the script must run where @subql/query is installed, e.g. in its image:
 //
 //   docker run --rm -i -v "$PWD/inflection_generate.js:/g.js:ro" --entrypoint node -w / \
@@ -14,6 +15,7 @@
 const {getBuilder} = require('graphile-build');
 const PgBasicsPlugin = require('@subql/x-graphile-build-pg/node8plus/plugins/PgBasicsPlugin').default;
 const simplify = require('@graphile-contrib/pg-simplify-inflector');
+const orderByRelated = require('@graphile-contrib/pg-order-by-related');
 const core = require('@subql/x-postgraphile-core');
 const {makeAddInflectorsPlugin} = require('graphile-utils');
 
@@ -41,7 +43,10 @@ const table = (name) => ({kind: 'class', name, tags: {}, type: {tags: {}}});
 const attr = (name) => ({kind: 'attribute', name, tags: {}});
 
 (async () => {
-  const builder = await getBuilder([PgBasicsPlugin, simplify, enumPlugin, core.PostGraphileInflectionPlugin, capture], {});
+  const builder = await getBuilder(
+    [PgBasicsPlugin, simplify, enumPlugin, core.PostGraphileInflectionPlugin, orderByRelated, capture],
+    {}
+  );
   try {
     builder.createBuild();
   } catch (e) {
@@ -70,6 +75,9 @@ const attr = (name) => ({kind: 'attribute', name, tags: {}});
         inf.camelCase(name),
         inf.upperCamelCase(name),
         inf.constantCase(name),
+        // Ordering another table's rows by a column, and by the number, of this table's rows.
+        inf.orderByRelatedColumnEnum(attr('id'), true, t, [attr('owner_id')]),
+        inf.orderByRelatedCountEnum(true, t, [attr('owner_id')]),
       ];
     },
     columns: (name) => {
@@ -92,7 +100,8 @@ const attr = (name) => ({kind: 'attribute', name, tags: {}});
     },
   }[mode];
   const header = {
-    tables: 'table type connection edge order_by all single by_node_id by_unique alias singular plural distinct_plural camel upper_camel constant',
+    tables:
+      'table type connection edge order_by all single by_node_id by_unique alias singular plural distinct_plural camel upper_camel constant related_column related_count',
     columns: 'column field order_asc order_desc constant',
     relations: 'child column parent tags forward backward_single backward_many',
   }[mode];
