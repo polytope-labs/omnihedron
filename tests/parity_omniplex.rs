@@ -18,12 +18,15 @@
 //! `tests/fixtures/omniplex.sql` holds Omniplex's tables with a sample of real rows. Two things
 //! are checked on it:
 //!
-//! 1. Every query the client applications send answers exactly as the TypeScript service answers
-//!    it. The documents and the variable shapes of each call site are recorded in
-//!    `tests/fixtures/omniplex_client_queries.json`.
-//! 2. The places where Omniplex differs from a SubQuery database, which the TypeScript service does
-//!    not read: the names of its metadata tables, `lastProcessedTimestamp` stored as text, and
-//!    `@singleForeignFieldName`. These are checked on this service alone.
+//! 1. Every query the client applications send is answered without an error, and exactly as the
+//!    TypeScript service answers it. The documents and the variable shapes of each call site are
+//!    recorded in `tests/fixtures/omniplex_client_queries.json`.
+//! 2. What this service reads and the TypeScript service does not: the names Omniplex gives its
+//!    metadata tables, `lastProcessedTimestamp` stored as text, and the `@singleForeignFieldName`
+//!    tag. Each test shows this service's answer and that the TypeScript service's differs.
+//!
+//! Omniplex also announces schema changes on the channel omnihedron 1.x listened on. The tests
+//! cannot write to the database, so only that channel's name is checked, in `db::hash`.
 //!
 //! The schema as a whole is compared in `parity_schema.rs`.
 
@@ -31,7 +34,6 @@
 mod common;
 
 use common::*;
-use regex::Regex;
 use serde_json::{Value, json};
 
 fn clients() -> Option<(TestClient, TestClient)> {
@@ -39,8 +41,23 @@ fn clients() -> Option<(TestClient, TestClient)> {
 		.then(|| (TestClient::new(&omniplex_ts_url()), TestClient::new(&omniplex_rust_url())))
 }
 
-/// Every recorded client query, in every shape its call site can send: the same data, in the
-/// same order, with the same error paths.
+/// Whether an answer holds anything: a text, or a number other than zero, somewhere in it. An
+/// empty page (`nodes: []`, `totalCount: 0`, a `pageInfo` of nulls and `false`) holds nothing.
+fn holds_rows(data: &Value) -> bool {
+	match data {
+		Value::Null | Value::Bool(_) => false,
+		Value::Number(number) => number.as_f64() != Some(0.0),
+		Value::String(text) => !text.is_empty() && text != "0",
+		Value::Array(items) => items.iter().any(holds_rows),
+		Value::Object(fields) => fields.values().any(holds_rows),
+	}
+}
+
+/// Every recorded client query, in every shape its call site can send: no error, the same data
+/// in the same order, and an answer that holds something where the fixture has rows for it.
+///
+/// An error fails the case even when the TypeScript service answers with the same error: a
+/// query that both services reject is a broken client, not parity.
 #[tokio::test]
 async fn client_queries_answer_as_the_typescript_service_does() {
 	let Some((ts, rust)) = clients() else { return };
@@ -49,9 +66,7 @@ async fn client_queries_answer_as_the_typescript_service_does() {
 	let cases = recorded["cases"].as_array().unwrap();
 	assert!(cases.len() > 150, "the recorded cases are missing");
 
-	// An answer that holds a row, a group or a non-zero count.
-	let rows = Regex::new(r#""(nodes|edges|groupedAggregates)":\[\{|"totalCount":[1-9]"#).unwrap();
-	let (mut failures, mut with_rows) = (Vec::new(), 0);
+	let mut failures = Vec::new();
 	for case in cases {
 		let key = case["query"].as_str().unwrap();
 		let query = recorded["queries"][key].as_str().expect("a recorded document");
@@ -60,28 +75,27 @@ async fn client_queries_answer_as_the_typescript_service_does() {
 			ts.query_vars(query, case["variables"].clone()).await,
 			rust.query_vars(query, case["variables"].clone()).await,
 		);
-		let paths = |resp: &Value| -> Vec<Value> {
-			resp["errors"]
-				.as_array()
-				.map(|errors| errors.iter().map(|e| e["path"].clone()).collect())
-				.unwrap_or_default()
+		let problem = if has_graphql_errors(&ours) {
+			Some("answered with an error")
+		} else if theirs.get("data") != ours.get("data") || has_graphql_errors(&theirs) {
+			Some("differs from the TypeScript service")
+		} else if case["rows"] == json!(true) && !holds_rows(&ours["data"]) {
+			// A comparison of two empty answers proves little.
+			Some("found no rows, where the fixture had rows when the case was recorded")
+		} else {
+			None
 		};
-		if theirs.get("data") != ours.get("data") || paths(&theirs) != paths(&ours) {
-			failures.push(format!("{name}\n    TS  : {theirs}\n    Rust: {ours}"));
-		}
-		if rows.is_match(&ours["data"].to_string()) {
-			with_rows += 1;
+		if let Some(problem) = problem {
+			failures.push(format!("{name}: {problem}\n    TS  : {theirs}\n    Rust: {ours}"));
 		}
 	}
 	assert!(
 		failures.is_empty(),
-		"{} of {} client queries differ:\n{}",
+		"{} of {} client queries fail:\n{}",
 		failures.len(),
 		cases.len(),
 		failures.iter().take(5).cloned().collect::<Vec<_>>().join("\n")
 	);
-	// A comparison of empty answers proves little: most cases must find rows in the fixture.
-	assert!(with_rows * 2 > cases.len(), "only {with_rows} of {} cases found rows", cases.len());
 }
 
 /// Omniplex names a chain's metadata table after its own hash of the chain's name, so the table

@@ -1,5 +1,5 @@
 {
- "about": "The GraphQL documents hyperfx-app, hyperbridge-explorer-fe, hyperfx-orderbook, the Hyperbridge SDK and simplex send to the indexer (as of 2026-12-03), each with the variable shapes its call sites can produce. The values match the rows of omniplex.sql. tests/parity_omniplex.rs sends every case to both services.",
+ "about": "The GraphQL documents the client applications send to the indexer, with the variable shapes their call sites can produce. Read from hyperfx-app d00808f76, hyperbridge-explorer-fe b46d7a2, hyperfx-orderbook 2499520, and the SDK and simplex of hyperbridge d7328f1db, on 2026-12-03. Only documents that are valid on production are recorded; the explorer stats query is the one of its branch fix/cumulative-volume-query, because the query production sent grouped by a unique column, which PostGraphile rejects. The variable values match the rows of omniplex.sql, and `rows` says whether the answer held anything (a text, or a number other than zero) when it was recorded. tests/parity_omniplex.rs sends every case to both services. To add a query: add its document under `queries`, and a case whose variables match rows of omniplex.sql.",
  "queries": {
   "orderbook/Inventory": "query Inventory(\n  $chain: String!, $solvers: [String!]!, $tokens: [String!]!, $first: Int!,\n  $inventoryAfter: Cursor, $delegationAfter: Cursor,\n  $withHead: Boolean!, $withInventories: Boolean!, $withDelegations: Boolean!\n) {\n  solverInventoryHead(id: $chain) @include(if: $withHead) { blockNumber observedAt }\n  solverInventories(\n    first: $first, after: $inventoryAfter, orderBy: ID_ASC\n    filter: { chain: { equalTo: $chain }, solver: { in: $solvers }, tokenAddress: { in: $tokens } }\n  ) @include(if: $withInventories) {\n    nodes { solver tokenAddress balance wallet vaults vaultShares blockNumber observedAt refreshedAt }\n    pageInfo { hasNextPage endCursor }\n  }\n  solverDelegations(\n    first: $first, after: $delegationAfter, orderBy: ID_ASC\n    filter: { chain: { equalTo: $chain }, solver: { in: $solvers } }\n  ) @include(if: $withDelegations) {\n    nodes { solver delegated delegate blockNumber observedAt refreshedAt }\n    pageInfo { hasNextPage endCursor }\n  }\n}",
   "orderbook/Order": "query Order($id: String!) {\n  iOrderV3(id: $id) {\n    user\n    outputAssets(orderBy: INDEX_ASC) { nodes { beneficiary } }\n  }\n}",
@@ -87,7 +87,8 @@
     "withHead": true,
     "withInventories": true,
     "withDelegations": true
-   }
+   },
+   "rows": true
   },
   {
    "query": "orderbook/Inventory",
@@ -117,7 +118,8 @@
     "withHead": true,
     "withInventories": true,
     "withDelegations": true
-   }
+   },
+   "rows": true
   },
   {
    "query": "orderbook/Inventory",
@@ -147,7 +149,8 @@
     "withHead": true,
     "withInventories": true,
     "withDelegations": true
-   }
+   },
+   "rows": true
   },
   {
    "query": "orderbook/Inventory",
@@ -177,7 +180,8 @@
     "withHead": true,
     "withInventories": true,
     "withDelegations": true
-   }
+   },
+   "rows": true
   },
   {
    "query": "orderbook/Inventory",
@@ -205,7 +209,8 @@
     "withHead": true,
     "withInventories": true,
     "withDelegations": true
-   }
+   },
+   "rows": true
   },
   {
    "query": "orderbook/Inventory",
@@ -230,7 +235,8 @@
     "withHead": true,
     "withInventories": true,
     "withDelegations": true
-   }
+   },
+   "rows": true
   },
   {
    "query": "orderbook/Inventory",
@@ -258,7 +264,8 @@
     "withHead": true,
     "withInventories": true,
     "withDelegations": true
-   }
+   },
+   "rows": false
   },
   {
    "query": "orderbook/Inventory",
@@ -281,7 +288,8 @@
     "withHead": true,
     "withInventories": false,
     "withDelegations": false
-   }
+   },
+   "rows": true
   },
   {
    "query": "orderbook/Inventory",
@@ -301,35 +309,40 @@
     "withHead": true,
     "withInventories": false,
     "withDelegations": true
-   }
+   },
+   "rows": true
   },
   {
    "query": "orderbook/Order",
    "shape": "order with one output asset",
    "variables": {
     "id": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
-   }
+   },
+   "rows": true
   },
   {
    "query": "orderbook/Order",
    "shape": "order with two output assets",
    "variables": {
     "id": "0xfc431e6ebcb96a3f489c5b356d8882b6805597bedaed1bf993a8e98a8e63e41d"
-   }
+   },
+   "rows": true
   },
   {
    "query": "orderbook/Order",
    "shape": "commitment the indexer has not indexed",
    "variables": {
     "id": "0x00000000000000000000000000000000000000000000000000000000000000aa"
-   }
+   },
+   "rows": false
   },
   {
    "query": "orderbook/Order",
    "shape": "order whose output assets are not in the sample",
    "variables": {
     "id": "0x7a920fc71f22a0f8b912883b19d1d26fda9608705da2489b269a9c9e6d07775c"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetHyperbridgeStats",
@@ -340,7 +353,8 @@
      "Transfer.DOT.EVM-8453",
      "Transfer.vDOT.EVM-8453"
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetPostRequests",
@@ -410,7 +424,8 @@
      "TIMED_OUT"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetGetRequests",
@@ -480,7 +495,8 @@
      "TIMED_OUT"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetPostRequests",
@@ -546,7 +562,8 @@
      "DESTINATION"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetGetRequests",
@@ -612,7 +629,8 @@
      "DESTINATION"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetPostRequests",
@@ -678,7 +696,8 @@
      "TIMED_OUT"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetGetRequests",
@@ -744,7 +763,8 @@
      "TIMED_OUT"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetPostRequests",
@@ -819,7 +839,8 @@
      "lessThanOrEqualTo": "1796300000",
      "notEqualTo": "0"
     }
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetGetRequests",
@@ -894,7 +915,8 @@
      "lessThanOrEqualTo": "1796300000",
      "notEqualTo": "0"
     }
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetPostRequests",
@@ -977,7 +999,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetGetRequests",
@@ -1060,7 +1083,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetPostRequests",
@@ -1142,7 +1166,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetGetRequests",
@@ -1224,7 +1249,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetPostRequests",
@@ -1294,7 +1320,8 @@
      "TIMED_OUT"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetPostRequests",
@@ -1316,7 +1343,8 @@
      "TIMED_OUT"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetPostRequests",
@@ -1338,7 +1366,8 @@
      "TIMED_OUT"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetPostRequests",
@@ -1411,7 +1440,8 @@
     "dateTimeFilter": {
      "greaterThanOrEqualTo": "2026-12-01T00:00:00.000Z"
     }
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetPostRequests",
@@ -1485,7 +1515,8 @@
      "greaterThanOrEqualTo": "2026-11-01T00:00:00.000Z",
      "lessThanOrEqualTo": "2026-12-02T23:59:59.999Z"
     }
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetPostRequests",
@@ -1531,7 +1562,8 @@
      "greaterThanOrEqualTo": "2026-11-01T00:00:00.000Z",
      "lessThanOrEqualTo": "2026-12-02T23:59:59.999Z"
     }
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetPostRequests",
@@ -1601,7 +1633,8 @@
      "TIMED_OUT"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetPostRequests",
@@ -1647,7 +1680,8 @@
      "TIMED_OUT"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetGetRequests",
@@ -1717,7 +1751,8 @@
      "TIMED_OUT"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetGetRequests",
@@ -1739,7 +1774,8 @@
      "TIMED_OUT"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetGetRequests",
@@ -1761,7 +1797,8 @@
      "TIMED_OUT"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetGetRequests",
@@ -1834,7 +1871,8 @@
     "dateTimeFilter": {
      "greaterThanOrEqualTo": "2026-12-01T00:00:00.000Z"
     }
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetGetRequests",
@@ -1908,7 +1946,8 @@
      "greaterThanOrEqualTo": "2026-11-01T00:00:00.000Z",
      "lessThanOrEqualTo": "2026-12-02T23:59:59.999Z"
     }
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetGetRequests",
@@ -1954,7 +1993,8 @@
      "greaterThanOrEqualTo": "2026-11-01T00:00:00.000Z",
      "lessThanOrEqualTo": "2026-12-02T23:59:59.999Z"
     }
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetGetRequests",
@@ -2024,7 +2064,8 @@
      "TIMED_OUT"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetGetRequests",
@@ -2070,7 +2111,8 @@
      "TIMED_OUT"
     ],
     "excludeStatusList": []
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetPostRequests",
@@ -2153,7 +2195,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetPostRequests",
@@ -2235,7 +2278,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetGetRequests",
@@ -2318,7 +2362,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetPostRequestsByAddresses",
@@ -2338,7 +2383,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetPostRequestsByAddresses",
@@ -2368,7 +2414,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetPostRequestsByAddresses",
@@ -2388,7 +2435,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetPostRequestsByAddresses",
@@ -2408,7 +2456,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetPostRequestsByAddresses",
@@ -2428,7 +2477,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetPostRequestsByAddresses",
@@ -2458,7 +2508,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetPostRequestsByAddresses",
@@ -2478,7 +2529,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetPostRequestsByAddresses",
@@ -2498,7 +2550,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetGetRequestsByAddresses",
@@ -2513,7 +2566,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetGetRequestsByAddresses",
@@ -2533,7 +2587,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetGetRequestsByAddresses",
@@ -2548,7 +2603,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetGetRequestsByAddresses",
@@ -2563,7 +2619,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetGetRequestsByAddresses",
@@ -2583,7 +2640,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetGetRequestsByAddresses",
@@ -2598,7 +2656,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetPostRequestsByAddresses",
@@ -2618,84 +2677,96 @@
       }
      }
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/SearchTransactions",
    "shape": "full commitment, lower case",
    "variables": {
     "searchTerm": "0x657bfa9562c1a69815617e078a0a5057e8d46e640bd6514ea211a10d41fdaf08"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/SearchTransactions",
    "shape": "5-character prefix",
    "variables": {
     "searchTerm": "0x657"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/SearchTransactions",
    "shape": "prefix of a GET request id",
    "variables": {
     "searchTerm": "0xc7d7573420"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/SearchTransactions",
    "shape": "text that matches nothing",
    "variables": {
     "searchTerm": "zzzzzzz"
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/SearchTransactions",
    "shape": "text with LIKE wildcards",
    "variables": {
     "searchTerm": "0x65%_"
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetTransactionById",
    "shape": "id = POST commitment",
    "variables": {
     "id": "0x657bfa9562c1a69815617e078a0a5057e8d46e640bd6514ea211a10d41fdaf08"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetTransactionById",
    "shape": "id = GET request commitment",
    "variables": {
     "id": "0xc7d757342035771a3222b94592ac6016191a1311bfcd99675194be2e838fa13d"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetTransactionById",
    "shape": "id = a status transaction hash",
    "variables": {
     "id": "0xa86b88680a6706d5ce39bfeb123fb76dd18d4818128dacfb6035b0463c76a84f"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetTransactionById",
    "shape": "id unknown",
    "variables": {
     "id": "0x00000000000000000000000000000000000000000000000000000000000000aa"
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetCommitmentByTransactionHash",
    "shape": "a status transaction hash",
    "variables": {
     "transactionHash": "0xa86b88680a6706d5ce39bfeb123fb76dd18d4818128dacfb6035b0463c76a84f"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetCommitmentByTransactionHash",
    "shape": "unknown hash",
    "variables": {
     "transactionHash": "0x00000000000000000000000000000000000000000000000000000000000000aa"
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetThirdPartyAddressStats",
@@ -2722,7 +2793,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetThirdPartyAddressStats",
@@ -2764,7 +2836,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetThirdPartyAddressStats",
@@ -2791,84 +2864,96 @@
       }
      }
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetLatestStateMachineUpdatesOnHyperbridge",
    "shape": "mainnet: stateMachineId=POLKADOT-3367",
    "variables": {
     "stateMachineId": "POLKADOT-3367"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetLatestStateMachineUpdatesOnHyperbridge",
    "shape": "testnet value KUSAMA-4009 (no rows in the mainnet sample)",
    "variables": {
     "stateMachineId": "KUSAMA-4009"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetLatestStateMachineUpdatesOnOtherChains",
    "shape": "mainnet: stateMachineId=POLKADOT-3367 (sample has no other-chain rows)",
    "variables": {
     "stateMachineId": "POLKADOT-3367"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetLatestStateMachineUpdatesOnOtherChains",
    "shape": "testnet value KUSAMA-4009 (makes every sampled row an other-chain row)",
    "variables": {
     "stateMachineId": "KUSAMA-4009"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetNetworkMessageCount",
    "shape": "networkStateMachineId=EVM-56",
    "variables": {
     "networkStateMachineId": "EVM-56"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetNetworkMessageCount",
    "shape": "networkStateMachineId=EVM-137",
    "variables": {
     "networkStateMachineId": "EVM-137"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetNetworkMessageCount",
    "shape": "networkStateMachineId=POLKADOT-3367",
    "variables": {
     "networkStateMachineId": "POLKADOT-3367"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetNetworkMessageCount",
    "shape": "networkStateMachineId=SUBSTRATE-cere",
    "variables": {
     "networkStateMachineId": "SUBSTRATE-cere"
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetBandwidthAppsPage",
    "shape": "first page: first=100, after left out",
    "variables": {
     "first": 100
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetBandwidthAppById",
    "shape": "known app id",
    "variables": {
     "id": "EVM-1-5762e54a92f331226dec592a4cebcf35579ffdc2"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetBandwidthAppById",
    "shape": "unknown app id",
    "variables": {
     "id": "EVM-1-0000000000000000000000000000000000000000"
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetBandwidthAppDailyConsumption",
@@ -2876,7 +2961,8 @@
    "variables": {
     "appId": "EVM-1-5762e54a92f331226dec592a4cebcf35579ffdc2",
     "first": 400
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetBandwidthAppDailyConsumption",
@@ -2884,33 +2970,38 @@
    "variables": {
     "appId": "EVM-1-0000000000000000000000000000000000000000",
     "first": 400
-   }
+   },
+   "rows": false
   },
   {
    "query": "explorer/GetBandwidthTiers",
    "shape": "no variables",
-   "variables": {}
+   "variables": {},
+   "rows": true
   },
   {
    "query": "explorer/GetBandwidthSubscriptionsByApp",
    "shape": "known app id",
    "variables": {
     "appId": "EVM-1-5762e54a92f331226dec592a4cebcf35579ffdc2"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetNetworkDetails",
    "shape": "networkStateMachineId=EVM-56",
    "variables": {
     "networkStateMachineId": "EVM-56"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetTransactionByCommitment",
    "shape": "POST commitment",
    "variables": {
     "commitment": "0x657bfa9562c1a69815617e078a0a5057e8d46e640bd6514ea211a10d41fdaf08"
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetThirdPartyPostRequestAddresses",
@@ -2920,7 +3011,8 @@
      "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
     ],
     "first": 500
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetThirdPartyPostToAddresses",
@@ -2930,7 +3022,8 @@
      "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
     ],
     "first": 500
-   }
+   },
+   "rows": true
   },
   {
    "query": "explorer/GetThirdPartyGetRequestAddresses",
@@ -2940,7 +3033,8 @@
      "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
     ],
     "first": 500
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -3016,7 +3110,8 @@
      "POLKADOT-2034",
      "SUBSTRATE-PDEX"
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -3092,7 +3187,8 @@
      "POLKADOT-2034",
      "SUBSTRATE-PDEX"
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -3168,7 +3264,8 @@
      "POLKADOT-2034",
      "SUBSTRATE-PDEX"
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -3244,7 +3341,8 @@
      "POLKADOT-2034",
      "SUBSTRATE-PDEX"
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -3344,7 +3442,8 @@
       ]
      }
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -3443,7 +3542,8 @@
       ]
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -3535,7 +3635,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -3627,7 +3728,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -3710,7 +3812,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -3797,7 +3900,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -3916,7 +4020,8 @@
       ]
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -4007,7 +4112,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -4112,7 +4218,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -4208,7 +4315,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -4293,7 +4401,8 @@
       }
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -4307,7 +4416,8 @@
     "destList": [
      "EVM-8453"
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -4386,7 +4496,8 @@
     "dateTimeFilter": {
      "greaterThanOrEqualTo": "2026-11-25T00:00:00.000Z"
     }
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -4466,7 +4577,8 @@
      "greaterThanOrEqualTo": "2026-11-01T00:00:00.000Z",
      "lessThanOrEqualTo": "2026-11-30T23:59:59.999Z"
     }
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -4575,7 +4687,8 @@
       ]
      }
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwaps",
@@ -4620,56 +4733,64 @@
      "POLKADOT-2034",
      "SUBSTRATE-PDEX"
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "hyperfx-app/GetSwapById",
    "shape": "order with one output",
    "variables": {
     "id": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwapById",
    "shape": "order with two outputs",
    "variables": {
     "id": "0xfc431e6ebcb96a3f489c5b356d8882b6805597bedaed1bf993a8e98a8e63e41d"
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwapById",
    "shape": "order with four fills",
    "variables": {
     "id": "0x5fbec00a0ca11d6ee96a506a261a5aed4e9bf9cb131f4185b49333d137404eb1"
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwapById",
    "shape": "unknown id",
    "variables": {
     "id": "0x00000000000000000000000000000000000000000000000000000000000000aa"
-   }
+   },
+   "rows": false
   },
   {
    "query": "hyperfx-app/GetSwapBids",
    "shape": "order with one bid",
    "variables": {
     "commitment": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwapBids",
    "shape": "order with two bids",
    "variables": {
     "commitment": "0x816f5f1c9f40bbb9b84ea7a8735d997051f6b83b3ea0db2bfc0f9e1f77cf3e16"
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwapBids",
    "shape": "order without bids",
    "variables": {
     "commitment": "0x00000000000000000000000000000000000000000000000000000000000000aa"
-   }
+   },
+   "rows": false
   },
   {
    "query": "hyperfx-app/GetHyperbridgeBlockTimestamps",
@@ -4680,7 +4801,8 @@
      "12824981",
      "12709337"
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetHyperbridgeBlockTimestamps",
@@ -4689,35 +4811,40 @@
     "blockNumbers": [
      "1"
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "hyperfx-app/GetSwapDistinctInputTokens",
    "shape": "first=100",
    "variables": {
     "first": 100
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwapDistinctOutputTokens",
    "shape": "first=100",
    "variables": {
     "first": 100
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwapPartialFills",
    "shape": "order with four partial fills",
    "variables": {
     "orderId": "0x5fbec00a0ca11d6ee96a506a261a5aed4e9bf9cb131f4185b49333d137404eb1"
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwapPartialFills",
    "shape": "order without partial fills",
    "variables": {
     "orderId": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
-   }
+   },
+   "rows": false
   },
   {
    "query": "hyperfx-app/GetSwapPartialFillsByOrderIds",
@@ -4728,7 +4855,8 @@
      "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e",
      "0xb230ecf313a77846b1ecc288297938f1d1dd36e91aed8567802751a4a65b4f69"
     ]
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetSwapPartialFillsByOrderIds",
@@ -4737,40 +4865,46 @@
     "orderIds": [
      "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
     ]
-   }
+   },
+   "rows": false
   },
   {
    "query": "hyperfx-app/GetSwapDistinctReferrers",
    "shape": "first=100",
    "variables": {
     "first": 100
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetCumulativePlacedIntentGatewayVolume",
    "shape": "no variables",
-   "variables": {}
+   "variables": {},
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetTokenUsdPrice",
    "shape": "symbol upper-cased: CNGN",
    "variables": {
     "symbol": "CNGN"
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetTokenUsdPrice",
    "shape": "symbol the indexer has no price for",
    "variables": {
     "symbol": "DAI"
-   }
+   },
+   "rows": false
   },
   {
    "query": "hyperfx-app/GetTokenUsdPrice",
    "shape": "symbol USDT0",
    "variables": {
     "symbol": "USDT0"
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetUserIntentOrders",
@@ -4782,7 +4916,8 @@
     ],
     "first": 100,
     "after": null
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetUserIntentOrders",
@@ -4794,110 +4929,126 @@
     ],
     "first": 100,
     "after": null
-   }
+   },
+   "rows": false
   },
   {
    "query": "hyperfx-app/GetIntentOrderBySession",
    "shape": "session address lower-cased",
    "variables": {
     "session": "0x987f47d97bd7bf9a69b7ae895b69069554f0ba15"
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetIntentOrderBySession",
    "shape": "session the indexer has not seen",
    "variables": {
     "session": "0x00000000000000000000000000000000000000aa"
-   }
+   },
+   "rows": false
   },
   {
    "query": "hyperfx-app/GetIntentOrderById",
    "shape": "known order id",
    "variables": {
     "id": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetIntentOrderById",
    "shape": "order with four fills",
    "variables": {
     "id": "0x5fbec00a0ca11d6ee96a506a261a5aed4e9bf9cb131f4185b49333d137404eb1"
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetIntentOrderById",
    "shape": "unknown order id",
    "variables": {
     "id": "0x00000000000000000000000000000000000000000000000000000000000000aa"
-   }
+   },
+   "rows": false
   },
   {
    "query": "hyperfx-app/GetAnalyticsVolumeHistory",
    "shape": "period=all/1y/90d: since clamps to 2026-07-01",
    "variables": {
     "since": "2026-07-01T00:00:00.000Z"
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetAnalyticsVolumeHistory",
    "shape": "period=30d",
    "variables": {
     "since": "2026-11-03T12:00:00.000Z"
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetAnalyticsVolumeHistory",
    "shape": "period=24h",
    "variables": {
     "since": "2026-12-02T12:00:00.000Z"
-   }
+   },
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetAnalyticsProtocolMetrics",
    "shape": "no variables",
-   "variables": {}
+   "variables": {},
+   "rows": true
   },
   {
    "query": "hyperfx-app/GetLiquidityProvider",
    "shape": "solver address lower-cased",
    "variables": {
     "id": "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
-   }
+   },
+   "rows": true
   },
   {
    "query": "sdk/RequestStatusM",
    "shape": "known commitment",
    "variables": {
     "hash": "0x657bfa9562c1a69815617e078a0a5057e8d46e640bd6514ea211a10d41fdaf08"
-   }
+   },
+   "rows": true
   },
   {
    "query": "sdk/RequestStatusM",
    "shape": "request with a timeout",
    "variables": {
     "hash": "0x77386c7cb5c61ac0799d8134562c2a000eb35bafb5420572f7ccb11f74b90fb4"
-   }
+   },
+   "rows": true
   },
   {
    "query": "sdk/RequestStatusM",
    "shape": "unknown commitment",
    "variables": {
     "hash": "0x00000000000000000000000000000000000000000000000000000000000000aa"
-   }
+   },
+   "rows": false
   },
   {
    "query": "sdk/GetRequestDetails",
    "shape": "known commitment",
    "variables": {
     "commitment": "0xc7d757342035771a3222b94592ac6016191a1311bfcd99675194be2e838fa13d"
-   }
+   },
+   "rows": true
   },
   {
    "query": "sdk/GetRequestDetails",
    "shape": "unknown commitment",
    "variables": {
     "commitment": "0x00000000000000000000000000000000000000000000000000000000000000aa"
-   }
+   },
+   "rows": false
   },
   {
    "query": "sdk/StateMachineUpdatesByHeight",
@@ -4906,7 +5057,8 @@
     "statemachineId": "EVM-137",
     "chain": "POLKADOT-3367",
     "height": 98390000
-   }
+   },
+   "rows": true
   },
   {
    "query": "sdk/StateMachineUpdatesByHeight",
@@ -4915,7 +5067,8 @@
     "statemachineId": "EVM-137",
     "chain": "POLKADOT-3367",
     "height": 999999999
-   }
+   },
+   "rows": false
   },
   {
    "query": "sdk/StateMachineUpdatesByHeight",
@@ -4924,7 +5077,8 @@
     "statemachineId": "EVM-56",
     "chain": "POLKADOT-3367",
     "height": 1
-   }
+   },
+   "rows": true
   },
   {
    "query": "sdk/StateMachineUpdatesByHeightDesc",
@@ -4933,7 +5087,8 @@
     "statemachineId": "EVM-137",
     "chain": "POLKADOT-3367",
     "height": 98390000
-   }
+   },
+   "rows": true
   },
   {
    "query": "sdk/StateMachineUpdatesByHeightDesc",
@@ -4942,7 +5097,8 @@
     "statemachineId": "EVM-137",
     "chain": "POLKADOT-3367",
     "height": 999999999
-   }
+   },
+   "rows": false
   },
   {
    "query": "sdk/StateMachineUpdatesByHeightDesc",
@@ -4951,7 +5107,8 @@
     "statemachineId": "EVM-56",
     "chain": "POLKADOT-3367",
     "height": 1
-   }
+   },
+   "rows": true
   },
   {
    "query": "sdk/StateMachineUpdatesByTimestamp",
@@ -4960,7 +5117,8 @@
     "statemachineId": "EVM-137",
     "chain": "POLKADOT-3367",
     "commitmentTimestamp": "1796290000"
-   }
+   },
+   "rows": true
   },
   {
    "query": "sdk/StateMachineUpdatesByTimestamp",
@@ -4969,7 +5127,8 @@
     "statemachineId": "EVM-137",
     "chain": "POLKADOT-3367",
     "commitmentTimestamp": "1999999999"
-   }
+   },
+   "rows": false
   },
   {
    "query": "sdk/LatestStateMachineUpdate",
@@ -4977,7 +5136,8 @@
    "variables": {
     "statemachineId": "EVM-137",
     "chain": "POLKADOT-3367"
-   }
+   },
+   "rows": true
   },
   {
    "query": "sdk/LatestStateMachineUpdate",
@@ -4985,119 +5145,136 @@
    "variables": {
     "statemachineId": "POLKADOT-3367",
     "chain": "EVM-56"
-   }
+   },
+   "rows": false
   },
   {
    "query": "sdk/GetResponseByRequestId",
    "shape": "request with a response",
    "variables": {
     "requestId": "0xc7d757342035771a3222b94592ac6016191a1311bfcd99675194be2e838fa13d"
-   }
+   },
+   "rows": true
   },
   {
    "query": "sdk/GetResponseByRequestId",
    "shape": "request without a response",
    "variables": {
     "requestId": "0x00000000000000000000000000000000000000000000000000000000000000aa"
-   }
+   },
+   "rows": false
   },
   {
    "query": "sdk/TokenPrice",
    "shape": "symbol cNGN",
    "variables": {
     "symbol": "cNGN"
-   }
+   },
+   "rows": true
   },
   {
    "query": "sdk/TokenPrice",
    "shape": "symbol USDC",
    "variables": {
     "symbol": "USDC"
-   }
+   },
+   "rows": true
   },
   {
    "query": "sdk/TokenPrice",
    "shape": "unknown symbol",
    "variables": {
     "symbol": "DAI"
-   }
+   },
+   "rows": false
   },
   {
    "query": "simplex/OrderSummary",
    "shape": "known commitment",
    "variables": {
     "commitment": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
-   }
+   },
+   "rows": true
   },
   {
    "query": "simplex/OrderSummary",
    "shape": "order with two outputs",
    "variables": {
     "commitment": "0xfc431e6ebcb96a3f489c5b356d8882b6805597bedaed1bf993a8e98a8e63e41d"
-   }
+   },
+   "rows": true
   },
   {
    "query": "simplex/OrderSummary",
    "shape": "unknown commitment",
    "variables": {
     "commitment": "0x00000000000000000000000000000000000000000000000000000000000000aa"
-   }
+   },
+   "rows": false
   },
   {
    "query": "simplex/TopUpOrder",
    "shape": "known commitment",
    "variables": {
     "commitment": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
-   }
+   },
+   "rows": true
   },
   {
    "query": "simplex/TopUpOrder",
    "shape": "unknown commitment",
    "variables": {
     "commitment": "0x00000000000000000000000000000000000000000000000000000000000000aa"
-   }
+   },
+   "rows": false
   },
   {
    "query": "simplex/TopUpDelivery",
    "shape": "a status transaction hash (the sample has no EVM-56 -> POLKADOT-3367 request)",
    "variables": {
     "hash": "0xa86b88680a6706d5ce39bfeb123fb76dd18d4818128dacfb6035b0463c76a84f"
-   }
+   },
+   "rows": false
   },
   {
    "query": "simplex/SolverInventory",
    "shape": "one instant = now in milliseconds",
    "variables": {
     "solver": "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
-   }
+   },
+   "rows": true
   },
   {
    "query": "simplex/SolverInventory #2",
    "shape": "three instants: now, one day ago, thirty days ago",
    "variables": {
     "solver": "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
-   }
+   },
+   "rows": true
   },
   {
    "query": "simplex/SolverInventory #3",
    "shape": "an instant before the indexer saw the solver",
    "variables": {
     "solver": "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
-   }
+   },
+   "rows": true
   },
   {
    "query": "simplex/SolverInventory",
    "shape": "solver the indexer does not know",
    "variables": {
     "solver": "0x00000000000000000000000000000000000000aa"
-   }
+   },
+   "rows": false
   },
   {
    "query": "simplex/SolverInventory #4",
    "shape": "forty instants in one request (BATCH = 40: forty aliases)",
    "variables": {
     "solver": "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
-   }
+   },
+   "rows": true
   }
  ]
 }

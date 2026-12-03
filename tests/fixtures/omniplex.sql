@@ -8,13 +8,22 @@
 --   * one metadata table per chain, named `_metadata_0x` plus the first 8 bytes of the Keccak-256
 --     hash of the chain's name, with `lastProcessedTimestamp` stored as text
 --
--- Structure: Omniplex's migrations as of hyperbridge fe4a3d983 (2026-12-02), schema `app`
--- renamed to `omniplex`. Rows: about 5,000 recent rows of public chain data, read through the
--- production GraphQL endpoint on 2026-12-03 and closed over the relations. `tests/fixtures/
--- omniplex_client_queries.json` holds the queries of the client applications, with variables
--- that match these rows. Served by a third TypeScript/omnihedron pair in the integration tests.
+-- How this file was made, on 2026-12-03:
+--   1. Omniplex's migrations `omniplex/migrations/0001_app_schema.sql` … `0006_orderbook_bids.sql`
+--      (hyperbridge fe4a3d983) were loaded into an empty database. They create the schema `app`.
+--   2. The 60 most recent rows of every table were read through the production GraphQL endpoint
+--      and inserted with `jsonb_populate_recordset`, then the rows they refer to and the rows
+--      that refer to them: about 5,000 rows of public chain data.
+--   3. The seven metadata tables were created as `omniplex/src/metadata.rs` creates them (the
+--      table name from the chain's name, the keys of `_metadatas` in production). Production's
+--      own table names cannot be read from outside; these follow Omniplex's source.
+--   4. The schema was renamed to `omniplex` and dumped with
+--      `pg_dump --schema=omniplex --no-owner --no-privileges`.
+-- There is no script for this in the repository yet.
 --
--- A plain pg_dump (`--schema=omniplex --no-owner --no-privileges`) follows.
+-- `tests/fixtures/omniplex_client_queries.json` holds the queries of the client applications,
+-- with variables that match these rows. Served by a third TypeScript/omnihedron pair in the
+-- integration tests.
 
 DROP SCHEMA IF EXISTS omniplex CASCADE;
 -- The GiST index of `solver_inventories` covers plain columns together with `_block_range`.
@@ -23,7 +32,6 @@ CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;
 SET statement_timeout = 0;
 SET lock_timeout = 0;
 SET idle_in_transaction_session_timeout = 0;
-SET transaction_timeout = 0;
 SET client_encoding = 'UTF8';
 SET standard_conforming_strings = on;
 SELECT pg_catalog.set_config('search_path', '', false);

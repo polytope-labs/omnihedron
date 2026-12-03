@@ -42,6 +42,11 @@ services:
            AND table_schema NOT LIKE 'pg_%';" | tr -d '[:space:]')
         if [ "$${COUNT:-0}" -gt "0" ]; then
           echo "==> DB already loaded ($$COUNT tables). Skipping."
+          # A database loaded before the `omniplex` schema existed gets it now.
+          if [ "$$(psql -tA -c "SELECT to_regnamespace('omniplex') IS NULL")" = "t" ]; then
+            echo "==> Adding the omniplex schema..."
+            psql -q -v ON_ERROR_STOP=1 -f /fixtures/omniplex.sql
+          fi
         else
           echo "==> Loading fixture data..."
           sh /fixtures/load.sh

@@ -33,11 +33,11 @@ The fixtures create three PostgreSQL schemas in one database. Each is served by 
 | `edge` | `tests/fixtures/edge.sql`, `edge_*.sql` | SubQuery's single-chain layout with block-height history, and rows chosen for edge cases. Each parity test file adds its own tables in `edge_<area>.sql`. | `:3002` | `:3003` |
 | `omniplex` | `tests/fixtures/omniplex.sql`, `omniplex_client_queries.json` | The layout production runs on: the tables [Omniplex](https://github.com/polytope-labs/hyperbridge/tree/main/omniplex) writes, with about 5,000 real rows. The JSON file holds every query the client applications send, in every shape their call sites produce. | `:3006` | `:3005` |
 
-The `omniplex` pair runs with production's flags, `--unsafe --query-limit 1000`. `tests/parity_omniplex.rs` sends every recorded client query to both services, and checks the three places where an Omniplex database differs from a SubQuery one: the names of its metadata tables, `lastProcessedTimestamp` stored as text, and `@singleForeignFieldName`.
+The `omniplex` pair runs with production's flags, `--unsafe --query-limit 1000`. `tests/parity_omniplex.rs` sends every recorded client query to both services. A case fails when omnihedron answers with an error, when the two answers differ, or when it finds no rows where the fixture has some. The file also checks what omnihedron reads and the TypeScript service does not: the names Omniplex gives its metadata tables, `lastProcessedTimestamp` stored as text, and the `@singleForeignFieldName` tag. Omniplex announces schema changes on the channel omnihedron 1.x listened on; the tests cannot write to the database, so only that channel's name is checked, by a unit test.
 
 `tests/fixtures/load.sh` loads every fixture. CI, the development compose file and `scripts/setup_db.sh` all use it, so they load the same data. It also creates the role `parity_ro`, which can only `SELECT`.
 
-In CI a third omnihedron instance connects as `parity_ro` on port `3004`. It checks that the schema is the same for a role that cannot see constraints through `information_schema`.
+In CI one more omnihedron instance connects as `parity_ro` on port `3004`. It checks that the schema is the same for a role that cannot see constraints through `information_schema`.
 
 ## Running the tests
 
