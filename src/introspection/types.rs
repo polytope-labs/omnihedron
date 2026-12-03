@@ -17,9 +17,8 @@
 //!
 //! [`pg_type_to_graphql`] is the single source of truth for how database
 //! column types are surfaced in the generated schema.  It follows PostGraphile's
-//! `PgTypesPlugin` (`oidLookup` and the category fallbacks) type for type.  The
-//! `is_numeric` flag returned alongside the type name drives aggregation
-//! eligibility (sum, min, max, avg) in the schema builder.
+//! `PgTypesPlugin` (`oidLookup` and the category fallbacks) type for type.  Which columns an
+//! aggregate applies to is decided in [`crate::sql::aggregates`].
 //!
 //! How a value of each type is *rendered* by PostgreSQL is the other half of
 //! the same plugin; it lives next to the SQL in [`crate::sql::values`].
@@ -53,57 +52,53 @@ pub fn column_shape<'a>(pg_type: &str, udt_name: &'a str) -> (&'a str, bool) {
 
 /// Map a PostgreSQL column type to a GraphQL type name.
 ///
-/// Returns `(graphql_type_name, is_numeric)` where `is_numeric` indicates
-/// the column is eligible for numeric aggregation functions (sum/avg/stddev).
 /// For an array column the name is the element's: wrapping it in a list is the
-/// caller's job (see [`column_shape`]), and an array is never numeric.
+/// caller's job (see [`column_shape`]).
 ///
 /// `pg_type` is the `data_type` value from `information_schema.columns`;
 /// `udt_name` is the `udt_name` value. Calling it with an empty `pg_type` and an
 /// element's `udt_name` maps the element directly.
-pub fn pg_type_to_graphql(pg_type: &str, udt_name: &str) -> (&'static str, bool) {
-	let (udt_name, is_array) = column_shape(pg_type, udt_name);
-	let (name, numeric) = scalar_type(udt_name);
-	(name, numeric && !is_array)
+pub fn pg_type_to_graphql(pg_type: &str, udt_name: &str) -> &'static str {
+	scalar_type(column_shape(pg_type, udt_name).0)
 }
 
 /// `PgTypesPlugin`'s `oidLookup`, keyed by `udt_name`. Anything it does not list is a
 /// `String`, except that PostGraphile sends every other numeric type (`oid`) as
 /// `BigFloat` so no digit is lost.
-fn scalar_type(udt_name: &str) -> (&'static str, bool) {
+fn scalar_type(udt_name: &str) -> &'static str {
 	match udt_name {
-		"bool" => ("Boolean", false),
-		"int2" | "int4" => ("Int", true),
-		"int8" => ("BigInt", true),
-		"float4" | "float8" => ("Float", true),
-		"numeric" => ("BigFloat", true),
-		"money" => ("Float", true),
-		"oid" => ("BigFloat", false),
-		"date" => ("Date", false),
-		"timestamp" | "timestamptz" => ("Datetime", false),
-		"time" | "timetz" => ("Time", false),
-		"interval" => ("Interval", false),
-		"uuid" => ("UUID", false),
-		"json" | "jsonb" => ("JSON", false),
-		"bit" | "varbit" => ("BitString", false),
-		"point" => ("Point", false),
-		"inet" => ("InternetAddress", false),
-		"regproc" => ("RegProc", false),
-		"regprocedure" => ("RegProcedure", false),
-		"regoper" => ("RegOper", false),
-		"regoperator" => ("RegOperator", false),
-		"regclass" => ("RegClass", false),
-		"regtype" => ("RegType", false),
-		"regrole" => ("RegRole", false),
-		"regnamespace" => ("RegNamespace", false),
-		"regconfig" => ("RegConfig", false),
-		"regdictionary" => ("RegDictionary", false),
+		"bool" => "Boolean",
+		"int2" | "int4" => "Int",
+		"int8" => "BigInt",
+		"float4" | "float8" => "Float",
+		"numeric" => "BigFloat",
+		"money" => "Float",
+		"oid" => "BigFloat",
+		"date" => "Date",
+		"timestamp" | "timestamptz" => "Datetime",
+		"time" | "timetz" => "Time",
+		"interval" => "Interval",
+		"uuid" => "UUID",
+		"json" | "jsonb" => "JSON",
+		"bit" | "varbit" => "BitString",
+		"point" => "Point",
+		"inet" => "InternetAddress",
+		"regproc" => "RegProc",
+		"regprocedure" => "RegProcedure",
+		"regoper" => "RegOper",
+		"regoperator" => "RegOperator",
+		"regclass" => "RegClass",
+		"regtype" => "RegType",
+		"regrole" => "RegRole",
+		"regnamespace" => "RegNamespace",
+		"regconfig" => "RegConfig",
+		"regdictionary" => "RegDictionary",
 		other => match RANGE_TYPES.iter().find(|(range, ..)| *range == other) {
-			Some((_, subtype, _)) => (range_type_name(subtype), false),
+			Some((_, subtype, _)) => range_type_name(subtype),
 			// text, varchar, bpchar, char, name, citext, cidr, macaddr, tsvector, bytea,
 			// enums, geometric types other than `point`, xml, … are all PostgreSQL's own
 			// text rendering.
-			None => ("String", false),
+			None => "String",
 		},
 	}
 }
@@ -119,66 +114,37 @@ fn range_type_name(subtype: &str) -> &'static str {
 	}
 }
 
-/// Returns `true` if the PostgreSQL type maps to a numeric GraphQL scalar and
-/// is therefore eligible for aggregation functions (sum, min, max, avg).
-///
-/// Equivalent to `pg_type_to_graphql(pg_type, udt_name).1`.
-#[allow(dead_code)]
-pub fn is_numeric_pg_type(pg_type: &str, udt_name: &str) -> bool {
-	pg_type_to_graphql(pg_type, udt_name).1
-}
-
-/// Returns `true` if `graphql_type` supports ordering comparisons (i.e. can
-/// appear in `lessThan` / `greaterThan` filter operators).
-#[allow(dead_code)]
-pub fn is_comparable_type(graphql_type: &str) -> bool {
-	matches!(
-		graphql_type,
-		"Int" |
-			"BigInt" |
-			"Float" |
-			"BigFloat" |
-			"String" |
-			"Date" |
-			"Datetime" |
-			"UUID" |
-			"Time" |
-			"BitString" |
-			"InternetAddress"
-	)
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
 
 	#[test]
 	fn scalars_follow_postgraphile() {
-		assert_eq!(pg_type_to_graphql("bigint", "int8"), ("BigInt", true));
-		assert_eq!(pg_type_to_graphql("integer", "int4"), ("Int", true));
-		assert_eq!(pg_type_to_graphql("real", "float4"), ("Float", true));
-		assert_eq!(pg_type_to_graphql("numeric", "numeric"), ("BigFloat", true));
-		assert_eq!(pg_type_to_graphql("money", "money"), ("Float", true));
-		assert_eq!(pg_type_to_graphql("oid", "oid"), ("BigFloat", false));
-		assert_eq!(pg_type_to_graphql("cidr", "cidr"), ("String", false));
-		assert_eq!(pg_type_to_graphql("inet", "inet"), ("InternetAddress", false));
-		assert_eq!(pg_type_to_graphql("macaddr8", "macaddr8"), ("String", false));
-		assert_eq!(pg_type_to_graphql("timestamp with time zone", "timestamptz").0, "Datetime");
-		assert_eq!(pg_type_to_graphql("time with time zone", "timetz").0, "Time");
-		assert_eq!(pg_type_to_graphql("regclass", "regclass").0, "RegClass");
-		assert_eq!(pg_type_to_graphql("tsvector", "tsvector").0, "String");
+		assert_eq!(pg_type_to_graphql("bigint", "int8"), "BigInt");
+		assert_eq!(pg_type_to_graphql("integer", "int4"), "Int");
+		assert_eq!(pg_type_to_graphql("real", "float4"), "Float");
+		assert_eq!(pg_type_to_graphql("numeric", "numeric"), "BigFloat");
+		assert_eq!(pg_type_to_graphql("money", "money"), "Float");
+		assert_eq!(pg_type_to_graphql("oid", "oid"), "BigFloat");
+		assert_eq!(pg_type_to_graphql("cidr", "cidr"), "String");
+		assert_eq!(pg_type_to_graphql("inet", "inet"), "InternetAddress");
+		assert_eq!(pg_type_to_graphql("macaddr8", "macaddr8"), "String");
+		assert_eq!(pg_type_to_graphql("timestamp with time zone", "timestamptz"), "Datetime");
+		assert_eq!(pg_type_to_graphql("time with time zone", "timetz"), "Time");
+		assert_eq!(pg_type_to_graphql("regclass", "regclass"), "RegClass");
+		assert_eq!(pg_type_to_graphql("tsvector", "tsvector"), "String");
 		// An enum's own name is resolved by the schema builder; here it is only text.
-		assert_eq!(pg_type_to_graphql("USER-DEFINED", "0f9e8d7c6b").0, "String");
+		assert_eq!(pg_type_to_graphql("USER-DEFINED", "0f9e8d7c6b"), "String");
 	}
 
 	#[test]
 	fn ranges_are_named_after_their_subtype() {
-		assert_eq!(pg_type_to_graphql("int4range", "int4range").0, "IntRange");
-		assert_eq!(pg_type_to_graphql("int8range", "int8range").0, "BigIntRange");
-		assert_eq!(pg_type_to_graphql("numrange", "numrange").0, "BigFloatRange");
-		assert_eq!(pg_type_to_graphql("tsrange", "tsrange").0, "DatetimeRange");
-		assert_eq!(pg_type_to_graphql("tstzrange", "tstzrange").0, "DatetimeRange");
-		assert_eq!(pg_type_to_graphql("daterange", "daterange").0, "DateRange");
+		assert_eq!(pg_type_to_graphql("int4range", "int4range"), "IntRange");
+		assert_eq!(pg_type_to_graphql("int8range", "int8range"), "BigIntRange");
+		assert_eq!(pg_type_to_graphql("numrange", "numrange"), "BigFloatRange");
+		assert_eq!(pg_type_to_graphql("tsrange", "tsrange"), "DatetimeRange");
+		assert_eq!(pg_type_to_graphql("tstzrange", "tstzrange"), "DatetimeRange");
+		assert_eq!(pg_type_to_graphql("daterange", "daterange"), "DateRange");
 	}
 
 	#[test]
@@ -187,11 +153,11 @@ mod tests {
 		assert_eq!(column_shape("bigint", "int8"), ("int8", false));
 		// An enum whose name merely starts with an underscore is not an array.
 		assert_eq!(column_shape("USER-DEFINED", "_state"), ("_state", false));
-		assert_eq!(pg_type_to_graphql("ARRAY", "_int8"), ("BigInt", false));
-		assert_eq!(pg_type_to_graphql("ARRAY", "_int4"), ("Int", false));
-		assert_eq!(pg_type_to_graphql("ARRAY", "_timestamptz").0, "Datetime");
-		assert_eq!(pg_type_to_graphql("ARRAY", "_cidr").0, "String");
+		assert_eq!(pg_type_to_graphql("ARRAY", "_int8"), "BigInt");
+		assert_eq!(pg_type_to_graphql("ARRAY", "_int4"), "Int");
+		assert_eq!(pg_type_to_graphql("ARRAY", "_timestamptz"), "Datetime");
+		assert_eq!(pg_type_to_graphql("ARRAY", "_cidr"), "String");
 		// The filter builder maps an element directly.
-		assert_eq!(pg_type_to_graphql("", "int8"), ("BigInt", true));
+		assert_eq!(pg_type_to_graphql("", "int8"), "BigInt");
 	}
 }

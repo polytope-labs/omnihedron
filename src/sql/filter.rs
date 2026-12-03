@@ -15,7 +15,7 @@
 
 //! GraphQL filter input → SQL `WHERE` clause translation.
 //!
-//! [`build_filter_sql`] walks the filter object a client supplied, with its logical
+//! [`build_filter_sql_at`] walks the filter object a client supplied, with its logical
 //! `and`/`or`/`not` combinators, column operators and relation filters, and emits one SQL
 //! fragment with `$N` parameters. It follows `postgraphile-plugin-connection-filter`,
 //! SubQuery's historical relation plugins and `@graphile/pg-aggregates` rule by rule, and
@@ -143,10 +143,9 @@ pub const MAX_RELATIONS: usize = 100;
 const NULL_INPUT: &str = "Null literals are forbidden in filter argument input.";
 const EMPTY_INPUT: &str = "Empty objects are forbidden in filter argument input.";
 
-/// Translate a GraphQL filter input object on `table` into a SQL WHERE clause
-/// fragment and a list of bound parameters, reading historical tables at their latest
-/// version. See [`build_filter_sql_at`].
-#[allow(dead_code)] // The entry point for callers with no historical height to pass.
+/// [`build_filter_sql_at`] with historical tables read at their latest version, for the tests of
+/// what a filter compiles to.
+#[cfg(test)]
 pub fn build_filter_sql(
 	filter: &Value,
 	table: &str,

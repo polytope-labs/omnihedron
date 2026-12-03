@@ -87,7 +87,7 @@ impl PgKind {
 			"numeric" => Self::Numeric,
 			"oid" => Self::Oid,
 			"money" => Self::Money,
-			reg if REG_TYPES.contains(&reg) => Self::Reg(pg_type_to_graphql("", reg).0),
+			reg if REG_TYPES.contains(&reg) => Self::Reg(pg_type_to_graphql("", reg)),
 			"date" => Self::Date,
 			"timestamp" => Self::Timestamp,
 			"timestamptz" => Self::Timestamptz,

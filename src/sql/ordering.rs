@@ -32,7 +32,8 @@ use crate::introspection::model::ColumnInfo;
 #[derive(Clone, Debug, PartialEq)]
 pub struct OrderSpec {
 	/// SQL over the row alias `t`. `{H}` stands for the request's historical value
-	/// (`$1::bigint`) and is filled in by [`OrderTerm::sql`] callers.
+	/// (`$1::bigint`); the connection resolver fills it in with the placeholder it binds the
+	/// value to.
 	pub expr: String,
 	pub ascending: bool,
 	/// The value is an `int8`/`numeric`: its cursor value is read as text and written exactly,

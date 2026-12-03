@@ -608,7 +608,7 @@ fn register_enum_type(enum_info: &EnumInfo, mut types: Types) -> Types {
 /// the plugin that adds the argument finds the enum by the name of the field's source, which for
 /// a column is the column's name.
 fn column_field(col: &ColumnInfo, enums: &[EnumInfo], tables: &[TableInfo]) -> (String, Field) {
-	let (base_gql_type, _) = pg_type_to_graphql(&col.pg_type, &col.udt_name);
+	let base_gql_type = pg_type_to_graphql(&col.pg_type, &col.udt_name);
 	let (element_udt, is_list) = column_shape(&col.pg_type, &col.udt_name);
 	// For enum columns use the resolved display name (for an array, its element's); fall
 	// back to scalar mapping.
@@ -682,7 +682,7 @@ fn register_table_types(
 
 	// nodeId: PostGraphile-compatible computed field.
 	// Format: base64(["<table name, pluralised>", ...primary key values]) — matches PostGraphile.
-	// The primary key columns are always fetched (see `filter_columns_by_request`).
+	// The primary key columns are always fetched (see `select_columns`).
 	if has_node_id {
 		let alias = node_id_alias(&table.name);
 		let keys: Vec<(String, bool)> = table
@@ -1323,7 +1323,7 @@ fn register_many_to_many(
 fn column_gql_type(col: &ColumnInfo) -> &str {
 	col.enum_display_name
 		.as_deref()
-		.unwrap_or_else(|| pg_type_to_graphql(&col.pg_type, &col.udt_name).0)
+		.unwrap_or_else(|| pg_type_to_graphql(&col.pg_type, &col.udt_name))
 }
 
 #[cfg(test)]

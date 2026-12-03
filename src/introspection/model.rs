@@ -318,8 +318,8 @@ pub struct ForeignKey {
 	pub column: String,
 	/// The referenced table.
 	pub foreign_table: String,
-	/// The referenced column (usually `id`).  Preserved for future join-condition use.
-	#[allow(dead_code)]
+	/// The referenced column (usually `id`): the column of the other table that the relation's
+	/// fields and filters join on.
 	pub foreign_column: String,
 	/// PostGraphile smart tags of the constraint (or of the `@foreignKey` comment that declares
 	/// it): they rename the relation fields.

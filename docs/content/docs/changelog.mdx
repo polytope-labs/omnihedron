@@ -344,6 +344,9 @@ Limits on one request
   character in it cannot forge a line of the log.
 - `GET /health` reads the database once a second at most, however often it is asked. Every call
   took a pool connection and ran a catalog query, for anyone who asked.
+- Comments that said what the code does not do are fixed, and code that nothing used is gone: the
+  `is_numeric` flag of the type map, two functions of `introspection::types`, and a function of
+  the filter builder that only the tests called.
 - The cursor of a `bigint` or `numeric` term keeps every digit: it was read through a double,
   so rows whose values differ beyond the 17th digit looked alike to the next page. The value is
   written as text when a double cannot hold it, and as the number the TypeScript service writes
