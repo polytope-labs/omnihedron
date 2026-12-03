@@ -927,25 +927,81 @@ async fn f24_tables_without_id() {
 
 // ── Unsafe-mode limits ────────────────────────────────────────────────────────────────────
 
-/// U1, REPORT 3.8: nested lists in unsafe mode have no default limit, and an explicit `first` is
-/// clamped to the query limit. `o-2` has 230 events.
+/// U1, REPORT 3.8, and an intended difference. In unsafe mode a root connection has no default page
+/// size, as in the TypeScript service, and an explicit `first` is clamped to the query limit
+/// everywhere. A connection under a parent row has `--query-limit` as its default page size: the
+/// TypeScript service has none, so a list under a parent was every child, one per parent. `o-2` has
+/// 230 events.
 #[tokio::test]
 async fn u01_nested_lists_in_unsafe_mode() {
 	let Some(edge) = Pair::edge() else { return };
-	let all = edge
-		.ok(
-			"no first",
-			r#"{ owner(id: "o-2") { events { totalCount nodes { id } pageInfo { hasNextPage } } } }"#,
-		)
+	async fn events(client: &TestClient, args: &str) -> Value {
+		let query = format!(
+			r#"{{ owner(id: "o-2") {{ events{args} {{ totalCount nodes {{ id }} pageInfo {{ hasNextPage endCursor }} }} }} }}"#
+		);
+		client.query(&query).await["data"]["owner"]["events"].clone()
+	}
+	let length = |connection: &Value| connection["nodes"].as_array().unwrap().len();
+
+	// No `first`: every child in the TypeScript service, a page of `--query-limit` here, with the
+	// total and a next page to say so.
+	let (theirs, ours) = (events(&edge.ts, "").await, events(&edge.rs, "").await);
+	assert_eq!(length(&theirs), 230);
+	assert_eq!(length(&ours), 100, "{ours}");
+	assert_eq!(ours["totalCount"], 230);
+	assert_eq!(ours["pageInfo"]["hasNextPage"], true);
+	assert_eq!(theirs["pageInfo"]["hasNextPage"], false);
+	// A client pages on, and reads every child once.
+	let mut seen: Vec<String> = Vec::new();
+	let mut page = ours;
+	loop {
+		seen.extend(
+			page["nodes"]
+				.as_array()
+				.unwrap()
+				.iter()
+				.map(|n| n["id"].as_str().unwrap().to_string()),
+		);
+		if page["pageInfo"]["hasNextPage"] != true {
+			break;
+		}
+		let cursor = page["pageInfo"]["endCursor"].as_str().unwrap();
+		page = events(&edge.rs, &format!(r#"(after: "{cursor}")"#)).await;
+	}
+	let mut all: Vec<String> = theirs["nodes"]
+		.as_array()
+		.unwrap()
+		.iter()
+		.map(|n| n["id"].as_str().unwrap().to_string())
+		.collect();
+	seen.sort();
+	all.sort();
+	assert_eq!(seen, all);
+
+	// An explicit `first` is clamped to the limit, as before.
+	let (theirs, ours) =
+		(events(&edge.ts, "(first: 150)").await, events(&edge.rs, "(first: 150)").await);
+	assert_eq!((length(&theirs), length(&ours)), (100, 100));
+	assert_eq!(theirs, ours);
+	// `last` too, and `first: 0` is no `first`.
+	assert_eq!(length(&events(&edge.rs, "(last: 150)").await), 100);
+	assert_eq!(length(&events(&edge.rs, "(first: 0)").await), 100);
+
+	// A connection that is a field of the query has no default page size, in both services.
+	edge.ok("root, no first", "{ events { totalCount nodes { id } pageInfo { hasNextPage } } }")
 		.await;
-	assert_eq!(all["data"]["owner"]["events"]["nodes"].as_array().unwrap().len(), 230);
-	let clamped = edge
-		.ok(
-			"first: 150",
-			r#"{ owner(id: "o-2") { events(first: 150) { nodes { id } pageInfo { hasNextPage } } } }"#,
-		)
-		.await;
-	assert_eq!(clamped["data"]["owner"]["events"]["nodes"].as_array().unwrap().len(), 100);
+	let root = edge.rs.query("{ events { nodes { id } } }").await;
+	assert_eq!(root["data"]["events"]["nodes"].as_array().unwrap().len(), 250);
+	// A many-to-many connection is under a parent row.
+	let query = r#"{ owners(first: 1, orderBy: ID_ASC) { nodes { id ownersByTransferFromIdAndToId { nodes { id } pageInfo { hasNextPage } } } } }"#;
+	let nested = edge.rs.query(query).await;
+	assert!(
+		nested["data"]["owners"]["nodes"][0]["ownersByTransferFromIdAndToId"]["nodes"]
+			.as_array()
+			.unwrap()
+			.len() <= 100,
+		"{nested}"
+	);
 }
 
 // ── Many-to-many ──────────────────────────────────────────────────────────────────────────

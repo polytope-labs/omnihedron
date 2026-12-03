@@ -283,6 +283,7 @@ fn assemble(
 						relation_keys: &meta.relation_keys,
 						edge_extras: vec![],
 						extra_columns: vec![],
+						nested: false,
 					};
 					let value =
 						resolvers::connection::resolve_connection(&ctx, source, &cfg, &filter_ctx)

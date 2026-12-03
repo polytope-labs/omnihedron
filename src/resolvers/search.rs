@@ -69,6 +69,7 @@ pub async fn resolve_search(
 		relation_keys: &field.relation_keys,
 		edge_extras: vec![],
 		extra_columns: vec![],
+		nested: false,
 	};
 	resolve_connection(ctx, source, cfg, filter_ctx).await
 }

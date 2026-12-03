@@ -43,8 +43,8 @@ pub struct RawArgs {
 /// The arguments after PostGraphile's rules were applied.
 #[derive(Debug, PartialEq)]
 pub struct Page {
-	/// `first`, clamped to the query limit; in safe mode the query limit when neither
-	/// `first` nor `last` was given.
+	/// `first`, clamped to the query limit; the query limit when neither `first` nor `last` was
+	/// given, unless the connection is unbounded (see [`Page::new`]).
 	pub first: Option<i64>,
 	/// `last`, clamped to the query limit.
 	pub last: Option<i64>,
@@ -81,16 +81,21 @@ impl Page {
 	/// `0` and `""` count as "not given" (they are falsy in JavaScript). Negative
 	/// `first`/`last` are kept: PostgreSQL rejects them in `LIMIT` with the error
 	/// PostGraphile returns.
-	pub fn new(args: RawArgs, unsafe_mode: bool, query_limit: i64) -> Result<Page> {
+	///
+	/// A request that gives neither `first` nor `last` has the query limit as its page size, unless
+	/// the connection is `unbounded`: a connection of the query in `--unsafe` mode, which is how
+	/// PostGraphile reads it. The connections under a parent row are never unbounded, because there
+	/// is one for each parent and the rows of all of them are held at once.
+	pub fn new(args: RawArgs, unbounded: bool, query_limit: i64) -> Result<Page> {
 		let first = args.first.filter(|&n| n != 0);
 		let last = args.last.filter(|&n| n != 0);
 		let offset = args.offset.filter(|&n| n != 0);
 
-		// Without `--unsafe` an unbounded request is limited; an explicit one is clamped
-		// to the limit in either mode.
+		// An unbounded request is limited unless the connection may be unbounded; an explicit one
+		// is clamped to the limit whatever the connection is.
 		let first_limit = match first {
 			Some(n) => Some(n.min(query_limit)),
-			None if last.is_none() && !unsafe_mode => Some(query_limit),
+			None if last.is_none() && !unbounded => Some(query_limit),
 			None => None,
 		};
 
@@ -318,11 +323,14 @@ mod tests {
 	}
 
 	#[test]
-	fn safe_mode_limits_an_unbounded_request() {
+	fn a_request_with_no_page_size_has_the_limit_unless_the_connection_is_unbounded() {
 		let page = Page::new(raw(None, None, None), false, 100).unwrap();
 		assert_eq!(page.first, Some(100));
 		let page = Page::new(raw(None, None, None), true, 100).unwrap();
 		assert_eq!(page.first, None);
+		// `last` is a page size of its own, and `first: 0` is none.
+		assert_eq!(Page::new(raw(None, Some(5), None), false, 100).unwrap().first, None);
+		assert_eq!(Page::new(raw(Some(0), None, None), false, 100).unwrap().first, Some(100));
 	}
 
 	#[test]

@@ -32,7 +32,9 @@ Pagination and ordering
   default `null`.
 - **Breaking:** a negative `first`, `last` or `offset` is an error. `first: 0` and `last: 0` mean
   "not given". An empty `after` or `before` means no cursor.
-- **Breaking:** in unsafe mode, nested and search connections have no default page size.
+- **Breaking:** in unsafe mode, a root connection has no default page size, and a connection under a
+  parent row (nested, many-to-many or search) has `--query-limit`. The TypeScript service has none
+  for either, so a list under a parent was every child row: with `hasNextPage` a client can page on.
 - **Breaking:** `totalCount` and the aggregates cover the whole filtered set. Cursors, pagination
   and `distinct` do not change them.
 

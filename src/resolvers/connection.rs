@@ -84,6 +84,9 @@ pub struct ConnectionSource<'a> {
 	pub edge_extras: Vec<(String, Value)>,
 	/// Columns the rows carry although no field selects them.
 	pub extra_columns: Vec<String>,
+	/// The connection is a field of a row, one for each parent, and not a field of the query. With
+	/// no `first` or `last` it has `--query-limit` as its page size, in `--unsafe` mode too.
+	pub nested: bool,
 }
 
 /// What the client asked a connection for.
@@ -138,7 +141,9 @@ pub async fn resolve_connection(
 			after: string_arg(ctx, "after"),
 			before: string_arg(ctx, "before"),
 		},
-		cfg.unsafe_mode,
+		// A connection of the query is unbounded in `--unsafe` mode, as in PostGraphile. One under
+		// a parent row is a page, or the rows of every parent would be held at once.
+		cfg.unsafe_mode && !src.nested,
 		cfg.query_limit as i64,
 	)
 	.map_err(|e| async_graphql::Error::new(e.to_string()))?;

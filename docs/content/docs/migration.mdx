@@ -261,6 +261,7 @@ Here the TypeScript service has a defect that omnihedron does not copy.
 | The order of the groups of `groupedAggregates` | The order in which PostgreSQL's hash aggregate produces them, which follows the plan and changes when the table grows or `work_mem` does | By the values grouped on, the smallest first, `NULL` last (omnihedron 1.x did the same). The groups are the same set. |
 | Groups in one `groupedAggregates` | No bound | At most 10,000: more is an error that names the bound, and never a list that is cut |
 | `_metadata` without a `chainId`, when the schema has several metadata tables | The first table PostgreSQL lists, in an order nothing promises | The first by name (`_metadata`, else the lowest `_metadata_…`), found once for each schema |
+| A connection without `first` or `last` that sits under a parent row (a nested, many-to-many or search connection), with `--unsafe` | No page size: every child row is returned | `--query-limit` is the page size, and `pageInfo.hasNextPage` says there are more. A root connection has no default page size, as in the TypeScript service, and an explicit `first` or `last` is cut to `--query-limit` everywhere. |
 | A forward relation selected under `node(nodeId:)` or `{entity}ByNodeId`, on a historical table | `null` | The related row |
 | A full-text search field on a table without history | Gets a `blockHeight` argument and then fails in SQL | Has no such argument and works |
 | The plain variable `PLAYGROUND=false` | Turns the playground on, as any non-empty value does | Leaves it off |

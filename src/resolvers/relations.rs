@@ -221,6 +221,7 @@ pub async fn resolve_backward_relation(
 		relation_keys: &relation.relation_keys,
 		edge_extras: vec![],
 		extra_columns: vec![],
+		nested: true,
 	};
 	resolve_connection(ctx, source, cfg, filter_ctx).await
 }
@@ -282,6 +283,7 @@ pub async fn resolve_many_to_many(
 		relation_keys: &relation.relation_keys,
 		edge_extras: vec![(EDGE_LEFT_KEY.to_string(), key.clone())],
 		extra_columns: vec![relation.right_column.clone()],
+		nested: true,
 	};
 	let mut connection = resolve_connection(ctx, source, cfg, filter_ctx).await?;
 	if !relation.edge_columns.is_empty() {
@@ -425,6 +427,7 @@ pub async fn resolve_edge_junction(
 		relation_keys: &relation.relation_keys,
 		edge_extras: vec![],
 		extra_columns: vec![],
+		nested: true,
 	};
 	resolve_connection(ctx, source, cfg, filter_ctx).await
 }
