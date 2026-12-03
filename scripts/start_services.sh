@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # start_services.sh — Build the Rust binary on the host, package into Docker,
 #                     then start the query services via Docker Compose: one Rust
-#                     and one TypeScript service for each test schema.
+#                     and one TypeScript service for each of the three test schemas.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -28,9 +28,10 @@ echo "==> Building Rust Docker image..."
 docker compose -f docker/docker-compose.yml build omnihedron
 
 # 3. Start one Rust and one TypeScript service per schema
-echo "==> Starting omnihedron (3000, 3002) and subql-query-ts (3001, 3003)..."
+echo "==> Starting omnihedron (3000, 3002, 3006) and subql-query-ts (3001, 3003, 3005)..."
 docker compose -f docker/docker-compose.yml up -d \
-  omnihedron omnihedron-edge subql-query-ts subql-query-ts-edge
+  omnihedron omnihedron-edge omnihedron-omniplex \
+  subql-query-ts subql-query-ts-edge subql-query-ts-omniplex
 
 # 4. Wait for readiness
 # The TypeScript service has no /health, so every service is asked a query.
@@ -53,8 +54,11 @@ wait_for "Rust service ($SCHEMA_NAME)"       "http://localhost:3000" "omnihedron
 wait_for "TypeScript service ($SCHEMA_NAME)" "http://localhost:3001" "subql-query-ts"
 wait_for "Rust service (edge)"       "http://localhost:3002" "omnihedron-edge"
 wait_for "TypeScript service (edge)" "http://localhost:3003" "subql-query-ts-edge"
+wait_for "Rust service (omniplex)"       "http://localhost:3006" "omnihedron-omniplex"
+wait_for "TypeScript service (omniplex)" "http://localhost:3005" "subql-query-ts-omniplex"
 
 echo ""
 echo "==> All services running."
 echo "    Schema $SCHEMA_NAME : Rust http://localhost:3000   TS http://localhost:3001"
 echo "    Schema edge : Rust http://localhost:3002   TS http://localhost:3003"
+echo "    Schema omniplex : Rust http://localhost:3006   TS http://localhost:3005"

@@ -85,6 +85,25 @@ services:
     command: ["--name", "edge", "--port", "3003", "--unsafe"]
     restart: unless-stopped
 
+  # ── TypeScript @subql/query for the `omniplex` schema (tests/fixtures/omniplex.sql) ──
+  # Production's flags: no default page size, at most 1000 rows a page.
+  subql-query-ts-omniplex:
+    image: subquerynetwork/subql-query:latest
+    container_name: subql-query-ts-omniplex
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: postgres
+      DB_PASS: postgres
+      DB_DATABASE: indexer
+    ports:
+      - "3005:3005"
+    command: ["--name", "omniplex", "--port", "3005", "--unsafe", "--query-limit", "1000"]
+    restart: unless-stopped
+
   # ── Rust omnihedron ───────────────────────────────────────────────────────────
   omnihedron:
     build:
@@ -131,6 +150,30 @@ services:
     command: ["--name", "edge", "--port", "3002", "--unsafe"]
     healthcheck:
       test: ["CMD", "omnihedron", "healthcheck", "--port", "3002"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+
+  # ── Rust omnihedron for the `omniplex` schema, with production's flags ─────────
+  omnihedron-omniplex:
+    image: omnihedron:latest
+    container_name: omnihedron-omniplex
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: postgres
+      DB_PASS: postgres
+      DB_DATABASE: indexer
+    ports:
+      - "3006:3006"
+    command: ["--name", "omniplex", "--port", "3006", "--unsafe", "--query-limit", "1000"]
+    healthcheck:
+      test: ["CMD", "omnihedron", "healthcheck", "--port", "3006"]
       interval: 10s
       timeout: 5s
       retries: 3

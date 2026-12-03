@@ -68,3 +68,22 @@ services:
       - "3003:3003"
     command: ["--name", "edge", "--port", "3003", "--unsafe"]
     restart: unless-stopped
+
+  # ── TypeScript @subql/query for the `omniplex` schema (tests/fixtures/omniplex.sql) ──
+  # Production's flags: no default page size, at most 1000 rows a page.
+  subql-query-ts-omniplex:
+    image: subquerynetwork/subql-query:latest
+    container_name: subql-query-ts-omniplex
+    depends_on:
+      db-fixture:
+        condition: service_completed_successfully
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: postgres
+      DB_PASS: postgres
+      DB_DATABASE: indexer
+    ports:
+      - "3005:3005"
+    command: ["--name", "omniplex", "--port", "3005", "--unsafe", "--query-limit", "1000"]
+    restart: unless-stopped

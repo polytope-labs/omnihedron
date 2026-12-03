@@ -100,6 +100,19 @@ const ACCEPTED: &[(&str, &str, &str)] = &[
 		"named by `@singleForeignFieldName`",
 	),
 	(
+		"rust",
+		r"^(field|arg|input) RelayerV2(Filter)?\.latestActivity(Exists)?\b",
+		"named by `@singleForeignFieldName`",
+	),
+	(
+		"ts",
+		r"^(field|arg|input) RelayerV2(Filter)?\.relayerActivityByRelayerId(Exists)?\b",
+		"the name without `@singleForeignFieldName`",
+	),
+	// async-graphql lists its built-in scalars whether or not a field uses them. The `omniplex`
+	// schema has no float column, so the TypeScript service has no `Float` there.
+	("rust", r"^type Float SCALAR$", "a built-in scalar no field uses"),
+	(
 		"ts",
 		r"^(field|arg|input) TestAuthor(Filter)?\.authoredTestAuthorProfile(Exists)?\b",
 		"the name without `@singleForeignFieldName`",
@@ -253,12 +266,18 @@ async fn schema_matches_typescript() {
 		used.extend(assert_schema_parity("edge", &edge_ts_url(), &edge_rust_url()).await);
 		ran = true;
 	}
+	if omniplex_services_available() {
+		used.extend(
+			assert_schema_parity("omniplex", &omniplex_ts_url(), &omniplex_rust_url()).await,
+		);
+		ran = true;
+	}
 	if !ran {
 		eprintln!("SKIP: no service pair available.");
 		return;
 	}
-	// Only judge staleness when both pairs were compared: an entry may exist for one schema only.
-	if services_available() && edge_services_available() {
+	// Only judge staleness when every pair was compared: an entry may exist for one schema only.
+	if services_available() && edge_services_available() && omniplex_services_available() {
 		let stale: Vec<&str> = ACCEPTED
 			.iter()
 			.enumerate()

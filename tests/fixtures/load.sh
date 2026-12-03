@@ -16,6 +16,10 @@ for f in edge.sql edge_*.sql; do
 	psql -q -v ON_ERROR_STOP=1 -f "$f"
 done
 
+# Schema `omniplex`: the layout production runs on. Omniplex's tables and metadata tables, with a
+# sample of real rows that the client applications' queries are run against.
+psql -q -v ON_ERROR_STOP=1 -f omniplex.sql
+
 # A role that can only SELECT. `information_schema` hides constraints from such a role, so the
 # service must read them from `pg_catalog`; tests/parity_naming.rs checks that it does.
 psql -q -v ON_ERROR_STOP=1 <<'SQL'

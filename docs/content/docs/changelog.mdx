@@ -123,6 +123,8 @@ Command line, environment and HTTP
   answer. `tests/parity_schema.rs` compares the whole introspected schema.
 - A second test schema (`edge`) with edge-case rows, and one fixture loader
   (`tests/fixtures/load.sh`) for CI and local runs.
+- A third test schema (`omniplex`): the layout production runs on, with real rows and every
+  query the client applications send (`tests/parity_omniplex.rs`).
 
 ### Fixed
 

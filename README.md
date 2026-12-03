@@ -246,12 +246,13 @@ bash scripts/stop_services.sh
 bash scripts/stop_services.sh --with-db
 ```
 
-The fixtures create two schemas. Each is served by one omnihedron and one TypeScript service:
+The fixtures create three schemas. Each is served by one omnihedron and one TypeScript service:
 
 | Schema | omnihedron | TypeScript |
 |---|---|---|
 | `app` | `http://localhost:3000` | `http://localhost:3001` |
 | `edge` | `http://localhost:3002` | `http://localhost:3003` |
+| `omniplex` | `http://localhost:3006` | `http://localhost:3005` |
 
 #### Health check
 
@@ -350,26 +351,28 @@ bash scripts/run_integration_tests.sh
 
 # Or step by step
 bash scripts/setup_db.sh        # PostgreSQL on :5433, fixtures loaded by tests/fixtures/load.sh
-bash scripts/start_services.sh  # app: Rust :3000 / TS :3001, edge: Rust :3002 / TS :3003
+bash scripts/start_services.sh  # app: Rust :3000 / TS :3001, edge: :3002 / :3003, omniplex: :3006 / :3005
 cargo test
 ```
 
 The integration tests send the same request to omnihedron and to the TypeScript service and require the same answer. They skip when the services are not reachable, unless `CI` or `REQUIRE_SERVICES` is set.
 
-Two schemas are served, each by one omnihedron and one TypeScript service:
+Three schemas are served, each by one omnihedron and one TypeScript service:
 
 | Schema | Fixtures | What it is |
 |---|---|---|
 | `app` | `tests/fixtures/test_db.sql`, `type_coverage.sql` | A dump of a real multi-chain SubQuery database, with timestamp history |
 | `edge` | `tests/fixtures/edge*.sql` | Single-chain layout with block-height history and edge-case rows |
+| `omniplex` | `tests/fixtures/omniplex.sql` | The layout production runs on: Omniplex's tables with real rows, and the queries the client applications send |
 
 The tests:
 
 - `tests/parity_schema.rs` — the whole introspected schema of both services. An intended difference must be listed in its `ACCEPTED` table with a reason.
 - `tests/parity_naming.rs`, `parity_values.rs`, `parity_connection.rs`, `parity_filters.rs`, `parity_aggregates.rs`, `parity_http.rs` — one file per area. `data` must be identical, including row order and cursors.
+- `tests/parity_omniplex.rs` — every query the client applications send, on the Omniplex layout, and what that layout has that a SubQuery database does not.
 - `tests/test_*.rs` — older tests of single features against the schema `app`.
 
-The URLs come from `RUST_SERVICE_URL`, `TS_SERVICE_URL`, `RUST_EDGE_URL` and `TS_EDGE_URL`. See [Testing](docs/content/docs/testing.mdx).
+The URLs come from `RUST_SERVICE_URL`, `TS_SERVICE_URL`, `RUST_EDGE_URL`, `TS_EDGE_URL`, `RUST_OMNIPLEX_URL` and `TS_OMNIPLEX_URL`. See [Testing](docs/content/docs/testing.mdx).
 
 ### Running benchmarks
 

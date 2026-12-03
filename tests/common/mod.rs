@@ -133,6 +133,37 @@ pub fn edge_services_available() -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// Third service pair: the `omniplex` schema (tests/fixtures/omniplex.sql), the layout
+// production runs on
+// ---------------------------------------------------------------------------
+
+#[allow(dead_code)]
+pub fn omniplex_rust_url() -> String {
+	std::env::var("RUST_OMNIPLEX_URL").unwrap_or_else(|_| "http://localhost:3006".to_string())
+}
+
+#[allow(dead_code)]
+pub fn omniplex_ts_url() -> String {
+	std::env::var("TS_OMNIPLEX_URL").unwrap_or_else(|_| "http://localhost:3005".to_string())
+}
+
+/// Returns true if both services of the `omniplex` pair are reachable. Fails instead of
+/// returning false when [`services_required`].
+#[allow(dead_code)]
+pub fn omniplex_services_available() -> bool {
+	let (rust, ts) = (answers_graphql(&omniplex_rust_url()), answers_graphql(&omniplex_ts_url()));
+	let ok = rust && ts;
+	if !ok && services_required() {
+		panic!(
+			"omniplex services not reachable (rust={rust} at {}, ts={ts} at {}) and CI/REQUIRE_SERVICES is set",
+			omniplex_rust_url(),
+			omniplex_ts_url()
+		);
+	}
+	ok
+}
+
+// ---------------------------------------------------------------------------
 // Test client
 // ---------------------------------------------------------------------------
 

@@ -10,7 +10,7 @@ omnihedron must answer like the TypeScript `@subql/query` service. The tests pro
 | Kind | Where | Needs |
 |---|---|---|
 | Unit tests | `src/**`, in `#[cfg(test)]` modules | Nothing |
-| Parity tests | `tests/parity_*.rs` | Both services, for both schemas |
+| Parity tests | `tests/parity_*.rs` | Both services, for every schema |
 | Older integration tests | `tests/test_*.rs` | Both services, for the schema `app` |
 
 ```bash
@@ -23,14 +23,17 @@ cargo test
 
 An integration test **skips** when its services are not reachable, so `cargo test` works without Docker. When `CI` or `REQUIRE_SERVICES` is set, a missing service is a failure instead.
 
-## The two schemas
+## The three schemas
 
-The fixtures create two PostgreSQL schemas in one database. Each is served by one omnihedron and one TypeScript service.
+The fixtures create three PostgreSQL schemas in one database. Each is served by one omnihedron and one TypeScript service.
 
 | Schema | Fixture files | What it is | Rust | TypeScript |
 |---|---|---|---|---|
 | `app` | `tests/fixtures/test_db.sql`, `type_coverage.sql` | A dump of a real multi-chain SubQuery database, with timestamp history. Plus one table with a column of every PostgreSQL type. | `:3000` | `:3001` |
 | `edge` | `tests/fixtures/edge.sql`, `edge_*.sql` | SubQuery's single-chain layout with block-height history, and rows chosen for edge cases. Each parity test file adds its own tables in `edge_<area>.sql`. | `:3002` | `:3003` |
+| `omniplex` | `tests/fixtures/omniplex.sql`, `omniplex_client_queries.json` | The layout production runs on: the tables [Omniplex](https://github.com/polytope-labs/hyperbridge/tree/main/omniplex) writes, with about 5,000 real rows. The JSON file holds every query the client applications send, in every shape their call sites produce. | `:3006` | `:3005` |
+
+The `omniplex` pair runs with production's flags, `--unsafe --query-limit 1000`. `tests/parity_omniplex.rs` sends every recorded client query to both services, and checks the three places where an Omniplex database differs from a SubQuery one: the names of its metadata tables, `lastProcessedTimestamp` stored as text, and `@singleForeignFieldName`.
 
 `tests/fixtures/load.sh` loads every fixture. CI, the development compose file and `scripts/setup_db.sh` all use it, so they load the same data. It also creates the role `parity_ro`, which can only `SELECT`.
 
@@ -87,6 +90,8 @@ docker compose -f docker/docker-compose.yml down -v
 | `TS_SERVICE_URL` | `http://localhost:3001` | TypeScript service for the schema `app` |
 | `RUST_EDGE_URL` | `http://localhost:3002` | omnihedron for the schema `edge` |
 | `TS_EDGE_URL` | `http://localhost:3003` | TypeScript service for the schema `edge` |
+| `RUST_OMNIPLEX_URL` | `http://localhost:3006` | omnihedron for the schema `omniplex` |
+| `TS_OMNIPLEX_URL` | `http://localhost:3005` | TypeScript service for the schema `omniplex` |
 | `RUST_READ_ONLY_URL` | not set | omnihedron connected as a read-only role. The test that uses it skips when this is not set. |
 | `SCHEMA_NAME` | `app` | The schema the first pair of services is started for |
 | `CI` or `REQUIRE_SERVICES` | not set | When set, a missing service fails the tests instead of skipping them |
@@ -95,9 +100,9 @@ docker compose -f docker/docker-compose.yml down -v
 
 `.github/workflows/integration-tests.yml` does this on every pull request and on every push to `main`:
 
-1. Starts PostgreSQL and the two TypeScript services with `docker/docker-compose.ci.yml`.
+1. Starts PostgreSQL and the three TypeScript services with `docker/docker-compose.ci.yml`.
 2. Builds the binary with `cargo build --release --bin omnihedron`.
-3. Starts three omnihedron instances on the host: `app` on `3000`, `edge` on `3002`, and `app` as the role `parity_ro` on `3004`. All run with `--unsafe`, like the TypeScript services.
+3. Starts four omnihedron instances on the host: `app` on `3000`, `edge` on `3002`, `app` as the role `parity_ro` on `3004`, and `omniplex` on `3006`. All run with `--unsafe`, like the TypeScript services.
 4. Runs `cargo test --tests`.
 5. Restarts the `app` instance without `--unsafe` and runs the query-limit test, which is marked `#[ignore]`: `cargo test --test test_limits -- --ignored`.
 

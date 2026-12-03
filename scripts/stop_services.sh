@@ -15,7 +15,7 @@ for arg in "$@"; do
 done
 
 echo "==> Stopping query services..."
-SERVICES="omnihedron omnihedron-edge subql-query-ts subql-query-ts-edge"
+SERVICES="omnihedron omnihedron-edge omnihedron-omniplex subql-query-ts subql-query-ts-edge subql-query-ts-omniplex"
 # shellcheck disable=SC2086
 docker compose -f docker/docker-compose.yml stop $SERVICES 2>/dev/null || true
 # shellcheck disable=SC2086
