@@ -21,6 +21,8 @@ pub mod inflector;
 pub mod metadata;
 pub mod ordering;
 pub mod subscriptions;
+#[cfg(test)]
+pub mod testing;
 pub mod value_types;
 
 pub use builder::build_schema;

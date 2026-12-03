@@ -193,11 +193,9 @@ mod tests {
 
 	use super::{RelationKey, RelationLoader};
 	use crate::{
-		config::Cli,
 		db::RequestClient,
-		introspection::{Introspection, introspect},
 		pipeline::apollo::{ApqCache, Ctx, run_http_query},
-		schema::build_schema,
+		schema::testing::database_schema,
 	};
 
 	/// A request holds the connection of its first statement while it waits for the loader, so a
@@ -206,38 +204,9 @@ mod tests {
 	#[tokio::test]
 	async fn more_requests_than_connections_can_each_load_a_forward_relation() {
 		let Some(pool) = crate::db::pool::database_pool(2).await else { return };
-		let args = [
-			"omnihedron",
-			"--name",
-			"omniplex",
-			"--unsafe",
-			"--query-limit",
-			"1000",
-			"--max-connection",
-			"2",
-			"--query-timeout",
-			"2000",
-		];
-		let Cli::Serve(cfg) = Cli::try_parse_from(args).expect("flags") else {
-			panic!("a server command line");
-		};
-		let (pool, cfg) = (Arc::new(pool), Arc::new(*cfg));
-		let Introspection { tables, enums, search_functions } =
-			introspect(&pool, "omniplex").await.expect("introspection");
-		if tables.is_empty() {
-			assert!(std::env::var("CI").is_err(), "the omniplex schema is missing and CI is set");
-			eprintln!("SKIP: no omniplex schema");
-			return;
-		}
-		let schema = build_schema(
-			&tables,
-			&enums,
-			pool.clone(),
-			cfg.clone(),
-			"blockHeight",
-			&search_functions,
-		)
-		.expect("schema");
+		let pool = Arc::new(pool);
+		let flags = ["--unsafe", "--query-limit", "1000", "--query-timeout", "2000"];
+		let Some((schema, cfg)) = database_schema(&pool, "omniplex", &flags).await else { return };
 		let apq = ApqCache::default();
 		let ctx = Ctx { schema, cfg: &cfg, pool: Some(&pool), apq: &apq };
 

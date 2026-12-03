@@ -23,7 +23,9 @@
 //! `queryFromResolveDataFactory.js` and `QueryBuilder.js`.
 //!
 //! Column and table names come from introspection and are quoted; every client value is
-//! bound as a parameter.
+//! bound as a parameter, the numbers of a page (`LIMIT`, `OFFSET`, the base of a row number)
+//! included: a statement's text is the same for every `first` and `offset`, so one prepared
+//! statement serves them all.
 
 use anyhow::Result;
 use serde_json::Value;
@@ -158,7 +160,7 @@ impl ConnectionQuery {
 
 	/// `WHERE …` over the base conditions and, optionally, the `after` (`lower`) and
 	/// `before` (`upper`) cursor conditions. Parameters continue the base numbering.
-	fn where_clause(&self, lower: bool, upper: bool) -> Result<(String, Vec<Value>)> {
+	fn where_clause(&self, lower: bool, upper: bool) -> Result<(String, Params)> {
 		let mut params = Params::from_values(self.base_params.clone());
 		let mut conditions = self.base.clone();
 		if !self.ordering.terms.is_empty() {
@@ -169,24 +171,24 @@ impl ConnectionQuery {
 				conditions.push(cursor_condition(&self.ordering, cursor, false, &mut params)?);
 			}
 		}
-		Ok((where_sql(&conditions), params.into_vec()))
+		Ok((where_sql(&conditions), params))
 	}
 
 	/// The condition of one cursor alone, for the "is there anything beyond it" checks.
-	fn bound(&self, is_after: bool) -> Result<(String, Vec<Value>)> {
+	fn bound(&self, is_after: bool) -> Result<(String, Params)> {
 		let cursor = if is_after { &self.page.after } else { &self.page.before };
 		let mut params = Params::from_values(self.base_params.clone());
 		let condition = match cursor {
 			Some(cursor) => cursor_condition(&self.ordering, cursor, is_after, &mut params)?,
 			None => "true".to_string(),
 		};
-		Ok((condition, params.into_vec()))
+		Ok((condition, params))
 	}
 
 	/// The expression PostGraphile selects as `__cursor`:
 	/// `json_build_array('prefix', json_build_array(expr, …))`, or, when the order does not
 	/// identify a row, the row's number: `json_build_array('prefix', n)`.
-	fn cursor_expression(&self) -> String {
+	fn cursor_expression(&self, params: &mut Params) -> String {
 		let prefix: Vec<String> = self
 			.ordering
 			.prefix
@@ -194,10 +196,10 @@ impl ConnectionQuery {
 			.map(|p| format!("'{}'", p.replace('\'', "''")))
 			.collect();
 		if !self.keyset() {
+			let base = params.push(Value::from(self.window.offset));
 			return format!(
-				"json_build_array({}, ({} + row_number() OVER (PARTITION BY 1)))::text",
-				prefix.join(", "),
-				self.window.offset
+				"json_build_array({}, ({base}::bigint + row_number() OVER (PARTITION BY 1)))::text",
+				prefix.join(", ")
 			);
 		}
 		let values: Vec<String> = self.ordering.terms.iter().map(cursor_value).collect();
@@ -212,7 +214,7 @@ impl ConnectionQuery {
 	/// [`CURSOR_COLUMN`]. A `last` request is returned in reverse order.
 	pub fn rows(&self, cursors: bool) -> Result<(String, Vec<Value>)> {
 		let window = &self.window;
-		let (where_clause, params) = self.where_clause(true, true)?;
+		let (where_clause, mut params) = self.where_clause(true, true)?;
 
 		let distinct = if self.distinct.is_empty() {
 			String::new()
@@ -222,7 +224,7 @@ impl ConnectionQuery {
 			format!("DISTINCT ON ({}) ", columns.join(", "))
 		};
 		let cursor = if cursors {
-			format!(", {} AS \"{CURSOR_COLUMN}\"", self.cursor_expression())
+			format!(", {} AS \"{CURSOR_COLUMN}\"", self.cursor_expression(&mut params))
 		} else {
 			String::new()
 		};
@@ -233,16 +235,22 @@ impl ConnectionQuery {
 				self.ordering.terms.iter().map(|t| t.sql(window.flip)).collect();
 			format!("ORDER BY {}", terms.join(", "))
 		};
-		let limit = window.limit.map(|n| format!("LIMIT {n}")).unwrap_or_default();
-		let offset =
-			if window.offset != 0 { format!("OFFSET {}", window.offset) } else { String::new() };
+		let limit = window
+			.limit
+			.map(|n| format!("LIMIT {}", params.push(Value::from(n))))
+			.unwrap_or_default();
+		let offset = if window.offset != 0 {
+			format!("OFFSET {}", params.push(Value::from(window.offset)))
+		} else {
+			String::new()
+		};
 
 		let sql = format!(
 			"SELECT {distinct}{select}{cursor} FROM {from} AS t {where_clause} {order} {limit} {offset}",
 			select = self.select,
 			from = self.from,
 		);
-		Ok((sql, params))
+		Ok((sql, params.into_vec()))
 	}
 
 	/// `totalCount`: every row of the connection, without cursors, pagination and
@@ -265,13 +273,14 @@ impl ConnectionQuery {
 		}
 		if !self.keyset() {
 			let Some(limit) = self.window.limit else { return Ok(Flag::Known(false)) };
-			let skip = self.window.skip(limit)?;
+			let mut params = Params::from_values(self.base_params.clone());
+			let skip = params.push(Value::from(self.window.skip(limit)?));
 			let sql = format!(
 				"SELECT EXISTS (SELECT 1 FROM {} AS t {} OFFSET {skip})",
 				self.from,
 				where_sql(&self.base)
 			);
-			return Ok(Flag::Query(sql, self.base_params.clone()));
+			return Ok(Flag::Query(sql, params.into_vec()));
 		}
 		let (has_first, has_before) = (self.page.first.is_some(), self.page.before.is_some());
 		if !has_before && !has_first {
@@ -284,15 +293,15 @@ impl ConnectionQuery {
 				self.from,
 				where_prefix(&self.base)
 			);
-			return Ok(Flag::Query(sql, params));
+			return Ok(Flag::Query(sql, params.into_vec()));
 		}
-		let (where_clause, params) = self.where_clause(true, false)?;
-		let skip = self.window.skip(page_len as i64)?;
+		let (where_clause, mut params) = self.where_clause(true, false)?;
+		let skip = params.push(Value::from(self.window.skip(page_len as i64)?));
 		let sql = format!(
 			"SELECT EXISTS (SELECT 1 FROM {} AS t {where_clause} OFFSET {skip})",
 			self.from
 		);
-		Ok(Flag::Query(sql, params))
+		Ok(Flag::Query(sql, params.into_vec()))
 	}
 
 	/// `pageInfo.hasPreviousPage`, the mirror image of [`Self::has_next_page`]. An
@@ -318,14 +327,15 @@ impl ConnectionQuery {
 				self.from,
 				where_prefix(&self.base)
 			);
-			return Ok(Flag::Query(sql, params));
+			return Ok(Flag::Query(sql, params.into_vec()));
 		}
-		let (where_clause, params) = self.where_clause(false, true)?;
+		let (where_clause, mut params) = self.where_clause(false, true)?;
+		let skip = params.push(Value::from(page_len));
 		let sql = format!(
-			"SELECT EXISTS (SELECT 1 FROM {} AS t {where_clause} OFFSET {page_len})",
+			"SELECT EXISTS (SELECT 1 FROM {} AS t {where_clause} OFFSET {skip})",
 			self.from
 		);
-		Ok(Flag::Query(sql, params))
+		Ok(Flag::Query(sql, params.into_vec()))
 	}
 }
 
@@ -425,17 +435,18 @@ mod tests {
 		let (sql, params) = query(a).rows(true).unwrap();
 		assert_eq!(
 			sql,
-			"SELECT t.\"id\", json_build_array('primary_key_asc', json_build_array(t.\"_id\"))::text AS \"__cursor\" FROM \"app\".\"books\" AS t WHERE t._block_range @> $1::bigint ORDER BY t.\"_id\" ASC LIMIT 3 OFFSET 2"
+			"SELECT t.\"id\", json_build_array('primary_key_asc', json_build_array(t.\"_id\"))::text AS \"__cursor\" FROM \"app\".\"books\" AS t WHERE t._block_range @> $1::bigint ORDER BY t.\"_id\" ASC LIMIT $2 OFFSET $3"
 		);
-		assert_eq!(params.len(), 1);
+		assert_eq!(params[1..], [json!(3), json!(2)]);
 	}
 
 	#[test]
 	fn last_flips_the_order() {
 		let mut a = args();
 		a.last = Some(2);
-		let (sql, _) = query(a).rows(false).unwrap();
-		assert!(sql.contains("ORDER BY t.\"_id\" DESC LIMIT 2"), "{sql}");
+		let (sql, params) = query(a).rows(false).unwrap();
+		assert!(sql.contains("ORDER BY t.\"_id\" DESC LIMIT $2"), "{sql}");
+		assert_eq!(params[1], json!(2));
 	}
 
 	#[test]
@@ -481,8 +492,9 @@ mod tests {
 		let mut a = args();
 		a.first = Some(2);
 		a.offset = Some(1);
-		let Flag::Query(sql, _) = query(a).has_next_page(2).unwrap() else { panic!() };
-		assert!(sql.ends_with("OFFSET 3)"), "{sql}");
+		let Flag::Query(sql, params) = query(a).has_next_page(2).unwrap() else { panic!() };
+		assert!(sql.ends_with("OFFSET $2)"), "{sql}");
+		assert_eq!(params[1], json!(3));
 	}
 
 	#[test]
@@ -514,15 +526,17 @@ mod tests {
 		let mut a = args();
 		a.first = Some(2);
 		a.offset = Some(1);
-		let (sql, _) = query_over(a, unordered()).rows(true).unwrap();
+		let (sql, params) = query_over(a, unordered()).rows(true).unwrap();
 		assert!(
 			sql.contains(
-				"json_build_array('natural', (1 + row_number() OVER (PARTITION BY 1)))::text"
+				"json_build_array('natural', ($2::bigint + row_number() OVER (PARTITION BY 1)))::text"
 			),
 			"{sql}"
 		);
-		assert!(sql.ends_with("LIMIT 2 OFFSET 1"), "{sql}");
+		assert!(sql.ends_with("LIMIT $3 OFFSET $4"), "{sql}");
 		assert!(!sql.contains("ORDER BY"), "{sql}");
+		// The base of the row numbers, the limit and the offset.
+		assert_eq!(params[1..], [json!(1), json!(2), json!(1)]);
 	}
 
 	#[test]
@@ -531,18 +545,19 @@ mod tests {
 		a.after = Some(encode_value(&json!(["natural", 3])));
 		a.before = Some(encode_value(&json!(["natural", 7])));
 		let (sql, params) = query_over(a, unordered()).rows(false).unwrap();
-		assert!(sql.ends_with("LIMIT 3 OFFSET 3"), "{sql}");
-		assert_eq!(params.len(), 1);
+		assert!(sql.ends_with("LIMIT $2 OFFSET $3"), "{sql}");
+		assert_eq!(params[1..], [json!(3), json!(3)]);
 	}
 
 	#[test]
 	fn an_unordered_set_has_a_next_page_when_it_is_longer_than_the_window() {
 		let mut a = args();
 		a.first = Some(2);
-		let Flag::Query(sql, _) = query_over(a, unordered()).has_next_page(2).unwrap() else {
+		let Flag::Query(sql, params) = query_over(a, unordered()).has_next_page(2).unwrap() else {
 			panic!()
 		};
-		assert!(sql.ends_with("OFFSET 2)"), "{sql}");
+		assert!(sql.ends_with("OFFSET $2)"), "{sql}");
+		assert_eq!(params[1], json!(2));
 		let mut a = args();
 		a.first = Some(2);
 		a.offset = Some(1);
@@ -579,8 +594,48 @@ mod tests {
 		);
 		// What fits is still added.
 		let fits = RawArgs { first: Some(2), offset: Some(i64::MAX - 2), ..args() };
-		let Flag::Query(sql, _) = query(fits).has_next_page(2).unwrap() else { panic!() };
-		assert!(sql.ends_with(&format!("OFFSET {})", i64::MAX)), "{sql}");
+		let Flag::Query(sql, params) = query(fits).has_next_page(2).unwrap() else { panic!() };
+		assert!(sql.ends_with("OFFSET $2)"), "{sql}");
+		assert_eq!(params[1], json!(i64::MAX));
+	}
+
+	/// Every number of a page is a parameter. A statement that wrote them into its text would be
+	/// prepared again for every `first` and `offset` a client sends, and each stays on the server.
+	#[test]
+	fn the_text_of_a_statement_does_not_depend_on_the_page() {
+		let page = |first: i64, offset: i64, ordering: fn() -> Ordering| {
+			let mut a = args();
+			a.first = Some(first);
+			a.offset = Some(offset);
+			let query = query_over(a, ordering());
+			let rows = query.rows(true).unwrap().0;
+			let Flag::Query(next, _) = query.has_next_page(first as usize).unwrap() else {
+				panic!()
+			};
+			(rows, next)
+		};
+		for ordering in [ordering, unordered] {
+			let first = page(1, 1, ordering);
+			for (n, offset) in [(2, 5), (10, 100), (100, 9_999), (1_000, 123_456_789)] {
+				assert_eq!(page(n, offset, ordering), first, "first {n} offset {offset}");
+			}
+			assert!(!first.0.contains("123456789"));
+		}
+		// And the flag of the page before.
+		let before = |last: i64| {
+			let mut a = args();
+			a.last = Some(last);
+			a.before = Some(cursor("b"));
+			let Flag::Query(sql, params) = query(a).has_previous_page(last as usize).unwrap()
+			else {
+				panic!()
+			};
+			(sql, params.last().cloned())
+		};
+		let (sql, offset) = before(2);
+		assert!(sql.ends_with("OFFSET $4)"), "{sql}");
+		assert_eq!(offset, Some(json!(2)));
+		assert_eq!(before(50).0, sql);
 	}
 
 	#[test]

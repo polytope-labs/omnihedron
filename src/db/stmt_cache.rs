@@ -123,3 +123,56 @@ impl StmtCache {
 		Ok(stmt)
 	}
 }
+
+#[cfg(test)]
+mod tests {
+	use std::sync::Arc;
+
+	use axum::http::Method;
+	use serde_json::json;
+
+	use crate::{
+		db::pool::database_pool,
+		pipeline::apollo::{ApqCache, Ctx, run_http_query},
+		schema::testing::database_schema,
+	};
+
+	/// The statements prepared on the one connection of a pool, not counting the test's own.
+	async fn prepared(pool: &deadpool_postgres::Pool) -> i64 {
+		let connection = pool.get().await.unwrap();
+		connection
+			.query_one(
+				"SELECT count(*) FROM pg_prepared_statements WHERE statement NOT LIKE '%pg_prepared%'",
+				&[],
+			)
+			.await
+			.unwrap()
+			.get(0)
+	}
+
+	/// A statement that wrote `first` and `offset` into its text would be prepared again for each
+	/// pair a client sends, and every one stays on the server for as long as the connection lives.
+	#[tokio::test]
+	async fn every_page_a_client_asks_for_has_the_same_prepared_statements() {
+		let Some(pool) = database_pool(1).await else { return };
+		let pool = Arc::new(pool);
+		let flags = ["--unsafe", "--query-limit", "1000"];
+		let Some((schema, cfg)) = database_schema(&pool, "omniplex", &flags).await else { return };
+		let apq = ApqCache::default();
+		let ctx = Ctx { schema, cfg: &cfg, pool: Some(&pool), apq: &apq };
+
+		for first in 1..=40 {
+			for offset in [0, first * 7] {
+				let query = format!(
+					"{{ iOrderV3s(first: {first}, offset: {offset}) {{ totalCount nodes {{ id }} \
+					 pageInfo {{ hasNextPage hasPreviousPage endCursor }} }} }}"
+				);
+				let reply = run_http_query(&ctx, &Method::POST, json!({ "query": query })).await;
+				assert_eq!(reply.status, 200, "{}", reply.body);
+			}
+		}
+		// The rows with and without an `OFFSET`, the count, and the flag.
+		let statements = prepared(&pool).await;
+		assert!(statements <= 6, "{statements} statements for 80 pages");
+	}
+}

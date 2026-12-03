@@ -189,6 +189,9 @@ Limits on one request
 - A connection goes back to the pool only when it is idle. When a client hangs up or the deadline
   passes during a statement, the connection is held until that statement ends, instead of serving
   the next request behind it.
+- `first`, `last` and `offset` are parameters of the SQL statement, not part of its text. Each
+  value a client sent made a new prepared statement on every pooled connection (1.0.16 did the
+  same), and PostgreSQL keeps one for as long as the connection lives.
 - A failing forward relation reports PostgreSQL's message, and logs it, instead of `db error`.
 - A forward relation reads a column whose name starts with a digit.
 - Start-up and a schema reload read the schema on one connection. With `--max-connection 1`
