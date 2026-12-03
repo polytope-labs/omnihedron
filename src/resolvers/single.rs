@@ -42,13 +42,11 @@ use crate::{
 		inflector::{column_field_name, node_id_alias, table_to_type_name},
 	},
 	sql::{
+		height::LATEST,
 		qualified, quote,
 		values::{row_to_json, select_list},
 	},
 };
-
-/// The value of the historical argument when none is given: the open version.
-const LATEST: &str = "9223372036854775807";
 
 /// `"schema"."table" AS t`.
 fn from_table(cfg: &Config, table: &TableInfo) -> String {

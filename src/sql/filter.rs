@@ -33,7 +33,7 @@ use serde_json::{Map, Value};
 use crate::{
 	introspection::model::TableInfo,
 	schema::inflector::table_to_type_name,
-	sql::{qualified, quote},
+	sql::{height::LATEST, qualified, quote},
 };
 
 pub mod operators;
@@ -121,10 +121,6 @@ impl FilterContext {
 		if self.aggregates { &AGGREGATES } else { &[] }
 	}
 }
-
-/// The height a historical table is read at when the request gives none: the open end of
-/// every `_block_range`, i.e. the latest version.
-const LATEST: &str = "9223372036854775807";
 
 /// Most conditions one filter may have: every key of every object in it, `and`, `or`, `not`, a
 /// column, an operator or a relation, each counted once. A client application's filters have
