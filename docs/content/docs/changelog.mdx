@@ -192,6 +192,9 @@ Limits on one request
 - `first`, `last` and `offset` are parameters of the SQL statement, not part of its text. Each
   value a client sent made a new prepared statement on every pooled connection (1.0.16 did the
   same), and PostgreSQL keeps one for as long as the connection lives.
+- The list of `in`, `notIn`, `inInsensitive` and `notInInsensitive` is one array parameter
+  (`= ANY`, `<> ALL`) whatever its length. A parameter for each item made one prepared statement
+  for each length a client sent. The rows an operator matches are the same, `NULL` items included.
 - A failing forward relation reports PostgreSQL's message, and logs it, instead of `db error`.
 - A forward relation reads a column whose name starts with a digit.
 - Start-up and a schema reload read the schema on one connection. With `--max-connection 1`

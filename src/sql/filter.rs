@@ -602,15 +602,21 @@ impl FilterBuilder<'_> {
 				if items.is_empty() {
 					return Ok(if negated { "TRUE" } else { "FALSE" }.to_string());
 				}
-				let operands = items
-					.iter()
-					.map(|item| self.operand(operator, column, item))
-					.collect::<anyhow::Result<Vec<_>>>()?;
-				Ok(format!(
-					"{subject} {}IN ({})",
-					if negated { "NOT " } else { "" },
-					operands.join(", ")
-				))
+				// The list is one array parameter, whatever its length: a placeholder for each
+				// item made the text of the statement depend on the length, and one prepared
+				// statement for each length. `= ANY` and `<> ALL` are `IN` and `NOT IN` for every
+				// element, `NULL` ones included, and PostgreSQL types the array as the column's.
+				self.spend_values(items.len())?;
+				let list = self.bind(Value::String(array_literal(column.family, items)?));
+				let (op, quantifier) = if negated { ("<>", "ALL") } else { ("=", "ANY") };
+				Ok(match operator.case {
+					// Both sides through `lower()`: the elements as text, then lowered by the
+					// database, which a conversion here would not match for every alphabet.
+					Case::Lower if !column.citext => format!(
+						"{subject} {op} {quantifier} (ARRAY(SELECT lower(item) FROM unnest({list}::text[]) AS item))"
+					),
+					_ => format!("{subject} {op} {quantifier} ({list})"),
+				})
 			},
 		}
 	}
@@ -830,18 +836,63 @@ mod tests {
 	}
 
 	#[test]
-	fn lists_bind_one_parameter_per_value_in_the_columns_type() {
+	fn a_list_is_one_array_parameter_in_the_columns_type() {
 		let (conditions, params) = compile(
 			"orders",
 			json!({ "createdAt": { "in": ["2024-10-22T08:47:48", "2024-10-23T00:00:00"], "notIn": "x" } }),
 		);
 		assert_eq!(
 			conditions,
-			vec![r#"((t."created_at" IN ($1, $2)) AND (t."created_at" NOT IN ($3)))"#]
+			vec![r#"((t."created_at" = ANY ($1)) AND (t."created_at" <> ALL ($2)))"#]
 		);
 		assert_eq!(
 			params,
-			vec![json!("2024-10-22T08:47:48"), json!("2024-10-23T00:00:00"), json!("x")]
+			vec![json!(r#"{"2024-10-22T08:47:48","2024-10-23T00:00:00"}"#), json!(r#"{"x"}"#)]
+		);
+	}
+
+	/// A placeholder for each item made one prepared statement for each length of a list.
+	#[test]
+	fn the_text_of_a_statement_does_not_depend_on_the_length_of_a_list() {
+		let text = |items: usize| {
+			let list = vec!["a"; items];
+			compile(
+				"orders",
+				json!({ "chain": { "in": list, "notIn": list, "inInsensitive": list }, "kind": { "in": list } }),
+			)
+			.0
+		};
+		let one = text(1);
+		for items in [2, 3, 10, 500] {
+			assert_eq!(text(items), one);
+		}
+	}
+
+	/// `NULL` elements, and the types of the columns that need a cast on the array: a `citext`
+	/// column is compared as `text` when the operator is case-sensitive, and as itself when it is
+	/// not.
+	#[test]
+	fn lists_keep_their_nulls_and_the_citext_casts() {
+		let (conditions, params) = compile(
+			"orders",
+			json!({ "chain": { "in": ["a", null], "notIn": [null] },
+				"kind": { "in": ["a", "B"], "inInsensitive": ["c"], "notIn": ["d"] } }),
+		);
+		assert_eq!(
+			conditions,
+			vec![
+				r#"((((t."chain" = ANY ($1)) AND (t."chain" <> ALL ($2)))) AND (((t."kind"::text = ANY ($3)) AND (t."kind" = ANY ($4)) AND (t."kind"::text <> ALL ($5)))))"#
+			]
+		);
+		assert_eq!(
+			params,
+			vec![
+				json!(r#"{"a",NULL}"#),
+				json!("{NULL}"),
+				json!(r#"{"a","B"}"#),
+				json!(r#"{"c"}"#),
+				json!(r#"{"d"}"#)
+			]
 		);
 	}
 
@@ -870,8 +921,8 @@ mod tests {
 			"orders",
 			json!({ "and": { "chain": { "in": "Bob" } }, "or": { "chain": { "equalTo": "x" } } }),
 		);
-		assert_eq!(conditions, vec![r#"((t."chain" IN ($1)) AND (t."chain" = $2))"#]);
-		assert_eq!(params, vec![json!("Bob"), json!("x")]);
+		assert_eq!(conditions, vec![r#"((t."chain" = ANY ($1)) AND (t."chain" = $2))"#]);
+		assert_eq!(params, vec![json!(r#"{"Bob"}"#), json!("x")]);
 	}
 
 	#[test]
@@ -903,8 +954,9 @@ mod tests {
 	#[test]
 	fn a_filter_is_bounded_in_values() {
 		let list = |items: usize| json!({ "chain": { "in": vec!["a"; items] } });
+		// A list is one parameter, and counts for everything it holds.
 		let (_, params) = compile("orders", list(MAX_VALUES));
-		assert_eq!(params.len(), MAX_VALUES);
+		assert_eq!(params.len(), 1);
 		assert_eq!(
 			compile_err("orders", list(MAX_VALUES + 1)),
 			format!("The filter binds more than {MAX_VALUES} values.")
@@ -1018,16 +1070,17 @@ mod tests {
 
 	#[test]
 	fn insensitive_operators_lower_both_sides_unless_the_column_is_citext() {
-		let (conditions, _) = compile(
+		let (conditions, params) = compile(
 			"orders",
-			json!({ "chain": { "equalToInsensitive": "A", "inInsensitive": ["A", "B"] } }),
+			json!({ "chain": { "equalToInsensitive": "A", "inInsensitive": ["A", "B"], "notInInsensitive": ["c"] } }),
 		);
 		assert_eq!(
 			conditions,
 			vec![
-				r#"((lower(t."chain") = lower($1)) AND (lower(t."chain") IN (lower($2), lower($3))))"#
+				r#"((lower(t."chain") = lower($1)) AND (lower(t."chain") = ANY (ARRAY(SELECT lower(item) FROM unnest($2::text[]) AS item))) AND (lower(t."chain") <> ALL (ARRAY(SELECT lower(item) FROM unnest($3::text[]) AS item))))"#
 			]
 		);
+		assert_eq!(params, vec![json!("A"), json!(r#"{"A","B"}"#), json!(r#"{"c"}"#)]);
 		let (conditions, _) = compile(
 			"orders",
 			json!({ "kind": { "equalToInsensitive": "A", "equalTo": "a", "includesInsensitive": "a" } }),

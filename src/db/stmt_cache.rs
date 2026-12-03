@@ -175,4 +175,30 @@ mod tests {
 		let statements = prepared(&pool).await;
 		assert!(statements <= 6, "{statements} statements for 80 pages");
 	}
+
+	/// An `in` list with a placeholder for each item made one prepared statement for each length.
+	#[tokio::test]
+	async fn lists_of_every_length_have_the_same_prepared_statements() {
+		let Some(pool) = database_pool(1).await else { return };
+		let pool = Arc::new(pool);
+		let flags = ["--unsafe", "--query-limit", "1000"];
+		let Some((schema, cfg)) = database_schema(&pool, "omniplex", &flags).await else { return };
+		let apq = ApqCache::default();
+		let ctx = Ctx { schema, cfg: &cfg, pool: Some(&pool), apq: &apq };
+
+		for length in 1..=40 {
+			let list = vec!["\"0xaa\""; length].join(", ");
+			let query = format!(
+				"{{ iOrderV3s(first: 5, filter: {{ id: {{ in: [{list}], notIn: [{list}] }}, \
+				 user: {{ inInsensitive: [{list}] }} }}) {{ totalCount nodes {{ id }} \
+				 pageInfo {{ hasNextPage }} }} }}"
+			);
+			let reply = run_http_query(&ctx, &Method::POST, json!({ "query": query })).await;
+			assert_eq!(reply.status, 200, "{}", reply.body);
+			assert!(!reply.body.contains("errors"), "{}", reply.body);
+		}
+		// The rows, the count and the flag.
+		let statements = prepared(&pool).await;
+		assert!(statements <= 4, "{statements} statements for 40 lengths");
+	}
 }

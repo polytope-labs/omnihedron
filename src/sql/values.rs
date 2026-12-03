@@ -450,8 +450,7 @@ pub fn json_to_pg_params(params: &[Value]) -> Vec<Box<dyn ToSql + Sync + Send>> 
 				// numeric columns.  TextParam sends in text format, letting PG's
 				// text input function handle the conversion.
 				Value::String(s) => Box::new(TextParam(s.clone())),
-				// Arrays / objects are serialised to JSON text (used by `in` filter
-				// which casts $N::jsonb on the SQL side).  TextParam accepts any
+				// Arrays / objects are serialised to JSON text.  TextParam accepts any
 				// server type (including JSONB) and sends bytes in text format.
 				Value::Array(_) | Value::Object(_) => Box::new(TextParam(v.to_string())),
 			}

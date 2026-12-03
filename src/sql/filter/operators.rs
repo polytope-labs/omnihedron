@@ -55,7 +55,7 @@ pub enum Operand {
 pub enum Sql {
 	/// `{column} {operator} {operand}`.
 	Infix(&'static str),
-	/// `{column} IN ({operands})`, or `NOT IN`.
+	/// `{column} = ANY ({list})`, or `<> ALL`, over one array parameter.
 	In { negated: bool },
 	/// `{column} IS NULL`, or `IS NOT NULL` for `false`.
 	IsNull,
