@@ -235,8 +235,8 @@ async fn fetch_entity(
 		(None, None) => ("t.id = $1", vec![event_id(event)]),
 	};
 	let sql = format!(
-		r#"SELECT {select} FROM "{schema}"."{}" AS t WHERE {condition} LIMIT 1"#,
-		table.name
+		"SELECT {select} FROM {} AS t WHERE {condition} LIMIT 1",
+		crate::sql::qualified(schema, &table.name)
 	);
 	let client = crate::db::checkout(pool).await?;
 	let params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =

@@ -34,7 +34,7 @@ use crate::{
 		RequestClient,
 		hash::{blake2_as_hex_64, keccak_as_hex_64},
 	},
-	sql::filter::FilterContext,
+	sql::{filter::FilterContext, qualified, quote},
 };
 
 /// What `typeof` a stored value must be for the schema to expose it (`METADATA_TYPES`).
@@ -117,10 +117,6 @@ fn metadata_table_name(chain_id: &str) -> String {
 	format!("_metadata_{}", blake2_as_hex_64(chain_id))
 }
 
-fn quote(identifier: &str) -> String {
-	format!("\"{}\"", identifier.replace('"', "\"\""))
-}
-
 /// The metadata table of the chain `chain_id`: the one SubQuery names after it, or the one Omniplex
 /// names after it when the schema holds only that. Omniplex was built against omnihedron 1.x, which
 /// found a chain's table by the `chain` key inside it, and names its tables after its own hash of
@@ -134,11 +130,10 @@ async fn chain_metadata_table(
 ) -> async_graphql::Result<String> {
 	let subquery = metadata_table_name(chain_id);
 	let omniplex = format!("_metadata_{}", keccak_as_hex_64(chain_id));
-	let qualified = |table: &str| format!("{}.{}", quote(schema), quote(table));
 	let only_omniplex: bool = client
 		.query_one(
 			"SELECT to_regclass($1) IS NULL AND to_regclass($2) IS NOT NULL",
-			&[&qualified(&subquery), &qualified(&omniplex)],
+			&[&qualified(schema, &subquery), &qualified(schema, &omniplex)],
 		)
 		.await
 		.map_err(pg_to_gql_error)?

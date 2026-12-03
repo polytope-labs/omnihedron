@@ -44,7 +44,7 @@ use crate::{
 		model::{BLOCK_RANGE, ColumnInfo},
 		types::{RANGE_TYPES, column_shape},
 	},
-	sql::filter::FilterContext,
+	sql::{filter::FilterContext, quote},
 };
 
 // ── SELECT list ──────────────────────────────────────────────────────────────
@@ -125,10 +125,6 @@ fn column_expr(col: &ColumnInfo, alias: &str) -> String {
 		Rendering::Text => format!("{} AS {name}", tweak(udt_name, &fragment)),
 		Rendering::Json => format!("to_json({}) AS {name}", tweak(udt_name, &fragment)),
 	}
-}
-
-fn quote(identifier: &str) -> String {
-	format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
 /// The `SELECT` list that returns the rows of `table` (aliased `alias`) the way PostGraphile
@@ -596,11 +592,6 @@ mod tests {
 		// Asked for by name, a hidden column is still rendered the way its type needs.
 		let wanted = vec!["_id".to_string()];
 		assert_eq!(select_list(&table, Some(&wanted), "t"), "to_json(t.\"_id\") AS \"_id\"");
-	}
-
-	#[test]
-	fn quotes_in_a_column_name_are_escaped() {
-		assert_eq!(quote("a\"b"), "\"a\"\"b\"");
 	}
 
 	#[test]

@@ -35,13 +35,14 @@ use crate::{
 	config::Config,
 	introspection::model::TableInfo,
 	resolvers::{
-		connection::{ConnectionSource, Fixed, RowSource, qualified, resolve_connection},
+		connection::{ConnectionSource, Fixed, RowSource, resolve_connection},
 		dataloader::{RelationKey, RelationLoader},
 	},
 	sql::{
 		filter::FilterContext,
 		height::Height,
 		ordering::OrderItem,
+		qualified, quote,
 		values::{json_to_pg_params, row_to_json, select_list, table_info},
 	},
 };
@@ -419,10 +420,6 @@ fn value_param(value: &Value) -> Value {
 		Value::Null => Value::Null,
 		other => Value::String(value_text(other)),
 	}
-}
-
-pub(super) fn quote(name: &str) -> String {
-	format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 #[cfg(test)]

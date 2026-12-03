@@ -44,6 +44,7 @@ use crate::{
 	sql::{
 		aggregates::Specs,
 		ordering::{OrderItem, OrderSpec, column_expr},
+		qualified, quote,
 	},
 };
 
@@ -124,10 +125,10 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 		if let Some(parent) = ctx.all_tables.iter().find(|t| t.name == fk.foreign_table) {
 			let prefix = related_order_prefix(&parent.name, &fk.column);
 			let matches = format!(
-				"(t.\"{}\" = {}.\"{}\")",
-				fk.column,
+				"(t.{} = {}.{})",
+				quote(&fk.column),
 				qualified(ctx.schema, &parent.name),
-				fk.foreign_column
+				quote(&fk.foreign_column)
 			);
 			values.extend(related_column_values(&prefix, parent, &matches, ctx.schema));
 		}
@@ -135,10 +136,10 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 
 	for (child, fk) in backward_relations(table, ctx.all_tables) {
 		let matches = format!(
-			"(t.\"{}\" = {}.\"{}\")",
-			fk.foreign_column,
+			"(t.{} = {}.{})",
+			quote(&fk.foreign_column),
 			qualified(ctx.schema, &child.name),
-			fk.column
+			quote(&fk.column)
 		);
 		if child.is_unique_constraint(&[fk.column.as_str()]) {
 			let prefix = related_order_prefix(&child.name, &fk.column);
@@ -220,7 +221,7 @@ fn aggregate_values(
 	let from = qualified(ctx.schema, &child.name);
 	// The rows counted are those visible at the height of the request. The condition is
 	// present when the table that is ordered is historical, as in the plugin.
-	let mut conditions = format!("_agg.\"{}\" = t.\"{}\"", fk.column, fk.foreign_column);
+	let mut conditions = format!("_agg.{} = t.{}", quote(&fk.column), quote(&fk.foreign_column));
 	if historical {
 		conditions.push_str(" AND _agg._block_range @> {H}");
 	}
@@ -234,7 +235,7 @@ fn aggregate_values(
 	// `--aggregate=false` empties the specs but keeps the count.
 	for spec in Specs::new(ctx.aggregates).aggregates {
 		for column in &child.columns {
-			let aggregate = spec.expression(&format!("_agg.\"{}\"", column.name));
+			let aggregate = spec.expression(&format!("_agg.{}", quote(&column.name)));
 			values.extend(directed(
 				&constant_case(&format!("{relation}-{}-{}", spec.id, column.name)),
 				&format!("(SELECT {aggregate} FROM {from} _agg WHERE ({conditions}))"),
@@ -257,8 +258,8 @@ fn related_column_values(
 	let mut values = Vec::new();
 	for column in related.columns.iter().filter(|c| !c.omit.order) {
 		let expr = format!(
-			"(SELECT \"{}\" FROM {} WHERE {matches})",
-			column.name,
+			"(SELECT {} FROM {} WHERE {matches})",
+			quote(&column.name),
 			qualified(schema, &related.name)
 		);
 		let name = format!("{prefix}__{}", column_enum_name(&column.name));
@@ -303,10 +304,6 @@ fn backward_relations<'a>(
 /// A column whose values may not survive a round trip through a double.
 fn is_wide(column: &ColumnInfo) -> bool {
 	matches!(column.udt_name.as_str(), "int8" | "numeric")
-}
-
-fn qualified(schema: &str, table: &str) -> String {
-	format!("\"{}\".\"{}\"", schema.replace('"', "\"\""), table.replace('"', "\"\""))
 }
 
 /// `orderBy` values by name, for the resolvers. [`order_values`] has already left out the repeats.
@@ -481,5 +478,88 @@ mod tests {
 		assert_eq!(distinct_values(&t), ["ID", "CHAINID"]);
 		assert_eq!(distinct_column(&t, "ID"), Some("id"));
 		assert_eq!(distinct_column(&t, "CHAINID"), None);
+	}
+
+	/// Whether every `"` of `sql` is a quoted identifier that is closed, with a `"` inside one
+	/// written twice.
+	fn quotes_balance(sql: &str) -> bool {
+		let (mut inside, mut chars) = (false, sql.chars().peekable());
+		while let Some(c) = chars.next() {
+			match (c, inside) {
+				('"', false) => inside = true,
+				('"', true) if chars.peek() == Some(&'"') => {
+					chars.next();
+				},
+				('"', true) => inside = false,
+				_ => {},
+			}
+		}
+		!inside
+	}
+
+	/// A schema, a table and a column may have a `"` in their names, and nothing about them may end
+	/// the identifier a statement has them in: the `orderBy` expressions of every kind quote them.
+	#[test]
+	fn the_names_in_order_expressions_are_quoted_with_the_quote_doubled() {
+		let mut parent = table(
+			"par\"ents",
+			&[("id", "text"), ("na\"me", "int8"), ("_id", "uuid"), ("_block_range", "int8range")],
+			"_id",
+			vec![],
+		);
+		parent.is_historical = true;
+		let mut child = table(
+			"chi\"ldren",
+			&[("id", "text"), ("par\"ent_id", "text"), ("we\"ight", "int8")],
+			"id",
+			vec![ForeignKey {
+				constraint_name: String::new(),
+				column: "par\"ent_id".to_string(),
+				foreign_table: "par\"ents".to_string(),
+				foreign_column: "id".to_string(),
+				smart_tags: SmartTags::default(),
+			}],
+		);
+		child.is_historical = false;
+		let all = [parent, child];
+		let ctx = OrderContext {
+			schema: "sch\"ema",
+			all_tables: &all,
+			aggregates: true,
+			no_historical: false,
+		};
+		let mut expressions = 0;
+		for table in &all {
+			for value in order_values(table, &ctx) {
+				for spec in &value.item.specs {
+					expressions += 1;
+					assert!(quotes_balance(&spec.expr), "{}: {}", value.name, spec.expr);
+				}
+			}
+		}
+		assert!(expressions > 40, "{expressions}");
+		// What names the related rows is quoted as one identifier each: the schema, the table, the
+		// key and the column.
+		let by_parent = order_values(&all[1], &ctx);
+		let name = by_parent
+			.iter()
+			.find(|v| v.name.ends_with("__NA_ME_ASC") || v.name.contains("NA_ME"))
+			.expect("a value that orders by the column of the parent");
+		assert!(
+			name.item.specs[0]
+				.expr
+				.contains(r#"SELECT "na""me" FROM "sch""ema"."par""ents""#),
+			"{}",
+			name.item.specs[0].expr
+		);
+		let by_children = order_values(&all[0], &ctx);
+		let weight = by_children
+			.iter()
+			.find(|v| v.name.contains("MAX_WE_IGHT") || v.name.contains("MAX_WEIGHT"));
+		assert!(
+			weight.is_some_and(|v| v.item.specs[0].expr.contains(r#"max(_agg."we""ight")"#)),
+			"{:?}",
+			by_children.iter().map(|v| &v.name).collect::<Vec<_>>()
+		);
 	}
 }

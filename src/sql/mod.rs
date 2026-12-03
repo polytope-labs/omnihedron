@@ -32,3 +32,28 @@ pub mod ordering;
 pub mod pagination;
 pub mod search;
 pub mod values;
+
+/// A SQL identifier, quoted: PostgreSQL writes a `"` inside one twice. Every identifier that
+/// reaches a statement goes through this or [`qualified`]. The names come from the database, not
+/// from a request, but a table or a column may be called anything.
+pub fn quote(identifier: &str) -> String {
+	format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+/// `"schema"."name"`.
+pub fn qualified(schema: &str, name: &str) -> String {
+	format!("{}.{}", quote(schema), quote(name))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_quote_in_an_identifier_is_written_twice() {
+		assert_eq!(quote("plain"), "\"plain\"");
+		assert_eq!(quote("a\"b"), "\"a\"\"b\"");
+		assert_eq!(quote("\"; DROP TABLE t; --"), "\"\"\"; DROP TABLE t; --\"");
+		assert_eq!(qualified("my\"schema", "t\"able"), "\"my\"\"schema\".\"t\"\"able\"");
+	}
+}

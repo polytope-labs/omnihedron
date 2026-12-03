@@ -30,7 +30,11 @@ use std::{collections::HashMap, sync::Arc};
 use anyhow::{anyhow, bail};
 use serde_json::{Map, Value};
 
-use crate::{introspection::model::TableInfo, schema::inflector::table_to_type_name};
+use crate::{
+	introspection::model::TableInfo,
+	schema::inflector::table_to_type_name,
+	sql::{qualified, quote},
+};
 
 pub mod operators;
 
@@ -203,14 +207,6 @@ struct FilterBuilder<'a> {
 	/// What the filter has asked for so far, against [`MAX_CONDITIONS`] and [`MAX_VALUES`].
 	conditions: usize,
 	values: usize,
-}
-
-fn quote(name: &str) -> String {
-	format!("\"{}\"", name.replace('"', "\"\""))
-}
-
-fn table_ref(schema: &str, table: &str) -> String {
-	format!("{}.{}", quote(schema), quote(table))
 }
 
 fn unable(key: &str) -> anyhow::Error {
@@ -418,7 +414,7 @@ impl FilterBuilder<'_> {
 		Ok(Some(format!(
 			"{}EXISTS (SELECT 1 FROM {} AS {sub} WHERE {condition})",
 			if exists { "" } else { "NOT " },
-			table_ref(schema, table)
+			qualified(schema, table)
 		)))
 	}
 
@@ -436,7 +432,7 @@ impl FilterBuilder<'_> {
 		let range = self.range(&sub, rel.is_historical);
 		Ok(Some(format!(
 			"EXISTS (SELECT 1 FROM {} AS {sub} WHERE {sub}.{} = {alias}.{}{range} AND ({condition}))",
-			table_ref(&rel.schema, &rel.foreign_table),
+			qualified(&rel.schema, &rel.foreign_table),
 			quote(&rel.foreign_pk),
 			quote(&rel.fk_column)
 		)))
@@ -467,7 +463,7 @@ impl FilterBuilder<'_> {
 		};
 		Ok(Some(format!(
 			"{negate_exists}EXISTS (SELECT 1 FROM {} AS {sub} WHERE {sub}.{} = {alias}.{}{range} AND {negate_condition}({condition}))",
-			table_ref(&rel.schema, &rel.child_table),
+			qualified(&rel.schema, &rel.child_table),
 			quote(&rel.fk_column),
 			quote(&rel.parent_pk)
 		)))
@@ -544,7 +540,7 @@ impl FilterBuilder<'_> {
 
 		Ok(Some(format!(
 			"(SELECT {conditions} FROM (SELECT * FROM {} AS {sub} WHERE ({sub}.{} = {alias}.{}) AND ({})) AS {sub})",
-			table_ref(&rel.schema, &rel.child_table),
+			qualified(&rel.schema, &rel.child_table),
 			quote(&rel.fk_column),
 			quote(&rel.parent_pk),
 			narrowed.as_deref().unwrap_or("TRUE")

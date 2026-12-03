@@ -36,6 +36,7 @@ use crate::{
 		types::pg_type_to_graphql,
 	},
 	schema::inflector::{column_enum_name, column_field_name},
+	sql::quote,
 };
 
 // ── Column types ─────────────────────────────────────────────────────────────
@@ -574,11 +575,6 @@ impl HavingKind {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-/// A quoted SQL identifier.
-pub fn quote(identifier: &str) -> String {
-	format!("\"{}\"", identifier.replace('"', "\"\""))
-}
 
 /// `String(Number(text))` in JavaScript: how the TS service shows a PostgreSQL `numeric` it
 /// received as a JSON number. Text that is not a number is returned unchanged.

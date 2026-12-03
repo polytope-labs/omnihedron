@@ -236,6 +236,9 @@ Limits on one request
   built off the async workers, and a panic in the build is an error. A rebuild that takes longer
   than 60 s has failed. The history mode that cannot be read fails the rebuild instead of
   becoming `blockHeight`. A change announced while the first schema is read is not lost.
+- Every identifier in a statement is quoted by one function (`sql::quote`). The `orderBy`
+  expressions, the subscription lookup and the `LISTEN` statement wrote their own, and a schema,
+  table or column name with a `"` in it broke them.
 - A column the schema hides (tagged `@omit`, or the internal `_id` and `_block_range`) is hidden
   everywhere. It was offered in the aggregate types, in `having`, in `distinct`, in the `aggregates`
   filter of a relation and in the aggregate values of `orderBy`, so that a client could read its

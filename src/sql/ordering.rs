@@ -98,7 +98,7 @@ pub struct OrderingInput<'a> {
 
 /// `t."column"`, the expression that orders or compares by a column.
 pub fn column_expr(column: &str) -> String {
-	format!("t.\"{}\"", column.replace('"', "\"\""))
+	format!("t.{}", crate::sql::quote(column))
 }
 
 /// Combine the items of a request into the final ordering.

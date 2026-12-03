@@ -92,7 +92,7 @@ impl Notifier {
 }
 
 pub fn listen_statement(channel: &str) -> String {
-	format!("LISTEN \"{}\"", channel.replace('"', "\"\""))
+	format!("LISTEN {}", crate::sql::quote(channel))
 }
 
 async fn run(

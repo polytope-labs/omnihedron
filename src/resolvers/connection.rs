@@ -41,6 +41,7 @@ use crate::{
 		height::Height,
 		ordering::{OrderItem, OrderingInput, build_ordering},
 		pagination::{Page, RawArgs},
+		qualified,
 		values::select_list as value_select_list,
 	},
 };
@@ -443,10 +444,6 @@ fn nulls_first(ctx: &ResolverContext<'_>) -> Option<bool> {
 		async_graphql::Value::String(name) => Some(name == "NULLS_FIRST"),
 		_ => None,
 	}
-}
-
-pub fn qualified(schema: &str, name: &str) -> String {
-	format!("\"{}\".\"{}\"", schema.replace('"', "\"\""), name.replace('"', "\"\""))
 }
 
 // ── Selection ─────────────────────────────────────────────────────────────────

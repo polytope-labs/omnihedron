@@ -28,13 +28,10 @@ use tracing::trace;
 
 use crate::{
 	db::RequestClient,
-	resolvers::{
-		connection::qualified,
-		relations::{array_param, quote},
-		statement_failed,
-	},
+	resolvers::{relations::array_param, statement_failed},
 	sql::{
 		height::Height,
+		qualified, quote,
 		values::{json_to_pg_params, row_to_json},
 	},
 };

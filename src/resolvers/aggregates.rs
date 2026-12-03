@@ -32,7 +32,10 @@ use tracing::trace;
 
 use crate::{
 	resolvers::{connection::json_to_pg_params, pg_to_gql_error},
-	sql::aggregates::{AggColumn, AggregateSpec, AggregateTable, GroupBy, quote},
+	sql::{
+		aggregates::{AggColumn, AggregateSpec, AggregateTable, GroupBy},
+		quote,
+	},
 };
 
 /// The table a connection selects from, and the WHERE clause that defines its rows.
@@ -137,7 +140,7 @@ impl<'a> Plan<'a> {
 		let count = self.count.then(|| "COUNT(*)::text AS \"_count\"".to_string());
 		let items = self.items.iter().map(|item| {
 			let column = format!("t.{}", quote(&item.column.name));
-			format!("{} AS \"{}\"", item.spec.select_text(&column), item.alias)
+			format!("{} AS {}", item.spec.select_text(&column), quote(&item.alias))
 		});
 		count.into_iter().chain(items).collect()
 	}
