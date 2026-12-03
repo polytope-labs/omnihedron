@@ -22,8 +22,8 @@
 //! each outcome looks like on the wire.
 
 use std::{
-	collections::HashMap,
-	sync::{Arc, Mutex, atomic::Ordering},
+	collections::{BTreeMap, HashMap},
+	sync::{Arc, Mutex, PoisonError, atomic::Ordering},
 };
 
 use async_graphql::{
@@ -35,6 +35,7 @@ use async_graphql::{
 	},
 };
 use axum::http::Method;
+use futures::StreamExt;
 use serde::Serialize;
 use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
@@ -98,26 +99,88 @@ struct Body<'a> {
 }
 
 /// Automatic persisted queries: Apollo Server keeps registered queries in memory, by hash. This
-/// one is bounded, so a client cannot grow it without limit; an evicted query is simply
+/// one holds at most [`ApqCache::CAPACITY`] bytes of them, and when it is full drops the query
+/// that was used longest ago, so a client can neither grow it without limit nor push out the
+/// queries other clients use by registering many of its own. An evicted query is simply
 /// registered again by the client's next full request.
-#[derive(Default)]
-pub struct ApqCache(Mutex<HashMap<String, String>>);
+pub struct ApqCache(Mutex<Lru>);
 
 impl ApqCache {
-	const CAPACITY: usize = 10_000;
+	/// The bytes of hashes and queries kept: room for thousands of the queries client
+	/// applications send, which are a few kilobytes at most. A query is at most the 100 kB a
+	/// body can hold.
+	const CAPACITY: usize = 16 * 1024 * 1024;
+
+	fn with_capacity(capacity: usize) -> Self {
+		Self(Mutex::new(Lru { capacity, ..Lru::default() }))
+	}
+
+	fn lock(&self) -> std::sync::MutexGuard<'_, Lru> {
+		// Nothing in `Lru` can panic half way through an update.
+		self.0.lock().unwrap_or_else(PoisonError::into_inner)
+	}
 
 	fn get(&self, hash: &str) -> Option<String> {
-		self.0.lock().expect("apq lock").get(hash).cloned()
+		self.lock().get(hash)
 	}
 
 	fn set(&self, hash: String, query: String) {
-		let mut cache = self.0.lock().expect("apq lock");
-		if cache.len() >= Self::CAPACITY &&
-			let Some(evicted) = cache.keys().next().cloned()
-		{
-			cache.remove(&evicted);
+		self.lock().set(hash, query);
+	}
+}
+
+impl Default for ApqCache {
+	fn default() -> Self {
+		Self::with_capacity(Self::CAPACITY)
+	}
+}
+
+/// Queries by hash, in the order they were last used.
+#[derive(Default)]
+struct Lru {
+	/// The query of each hash, and when it was last used.
+	entries: HashMap<String, (String, u64)>,
+	/// The hash used at each moment, oldest first. Moments are a counter, not a clock.
+	order: BTreeMap<u64, String>,
+	moment: u64,
+	/// What `entries` hold: every hash and query.
+	bytes: usize,
+	capacity: usize,
+}
+
+impl Lru {
+	fn get(&mut self, hash: &str) -> Option<String> {
+		let (query, used) = self.entries.get_mut(hash)?;
+		self.moment += 1;
+		self.order.remove(used);
+		self.order.insert(self.moment, hash.to_owned());
+		*used = self.moment;
+		Some(query.clone())
+	}
+
+	fn remove(&mut self, hash: &str) {
+		if let Some((query, used)) = self.entries.remove(hash) {
+			self.bytes -= hash.len() + query.len();
+			self.order.remove(&used);
 		}
-		cache.insert(hash, query);
+	}
+
+	fn set(&mut self, hash: String, query: String) {
+		self.remove(&hash);
+		let size = hash.len() + query.len();
+		if size > self.capacity {
+			return;
+		}
+		while self.bytes + size > self.capacity {
+			let Some((_, oldest)) = self.order.pop_first() else { break };
+			if let Some((query, _)) = self.entries.remove(&oldest) {
+				self.bytes -= oldest.len() + query.len();
+			}
+		}
+		self.moment += 1;
+		self.order.insert(self.moment, hash.clone());
+		self.bytes += size;
+		self.entries.insert(hash, (query, self.moment));
 	}
 }
 
@@ -221,6 +284,9 @@ pub async fn run_http_query(ctx: &Ctx<'_>, method: &Method, payload: Json) -> Re
 		},
 	}
 
+	// The operations of a request share one deadline.
+	let deadline = tokio::time::Instant::now() + ctx.cfg.request_deadline();
+
 	if let Json::Array(items) = payload {
 		let mut requests = Vec::with_capacity(items.len());
 		for item in &items {
@@ -229,22 +295,26 @@ pub async fn run_http_query(ctx: &Ctx<'_>, method: &Method, payload: Json) -> Re
 				Err(reply) => return reply,
 			}
 		}
-		// Apollo runs the items concurrently. The response headers are those of whichever item
-		// finishes last, which is how `query-complexity` and `cache-control` end up there.
+		// Apollo runs the items concurrently, and so does this, a few at a time. The response
+		// headers are those of whichever item finishes last, which is how `query-complexity` and
+		// `cache-control` end up there.
 		let headers: Mutex<Vec<(&'static str, String)>> = Mutex::default();
-		let responses = futures::future::join_all(requests.into_iter().map(|params| {
-			let headers = &headers;
-			async move {
-				let done = process(ctx, params, true, method).await;
-				let mut merged = headers.lock().expect("batch headers lock");
-				for (name, value) in done.headers {
-					merged.retain(|(n, _)| *n != name);
-					merged.push((name, value));
+		let responses: Vec<String> = futures::stream::iter(requests)
+			.map(|params| {
+				let headers = &headers;
+				async move {
+					let done = process(ctx, params, true, method, deadline).await;
+					let mut merged = headers.lock().expect("batch headers lock");
+					for (name, value) in done.headers {
+						merged.retain(|(n, _)| *n != name);
+						merged.push((name, value));
+					}
+					done.body
 				}
-				done.body
-			}
-		}))
-		.await;
+			})
+			.buffered(batch_width(ctx))
+			.collect()
+			.await;
 		let body = format!("[{}]", responses.join(","));
 		return Reply {
 			status: 200,
@@ -258,7 +328,7 @@ pub async fn run_http_query(ctx: &Ctx<'_>, method: &Method, payload: Json) -> Re
 		Ok(p) => p,
 		Err(reply) => return reply,
 	};
-	let done = process(ctx, params, false, method).await;
+	let done = process(ctx, params, false, method, deadline).await;
 	let status = done.status.unwrap_or(if done.data.is_none() { 400 } else { 200 });
 	let mut reply = if done.data.is_none() && !done.errors.is_empty() {
 		Reply::errors(status, &done.errors, done.headers)
@@ -269,6 +339,14 @@ pub async fn run_http_query(ctx: &Ctx<'_>, method: &Method, payload: Json) -> Re
 		reply.status = status;
 	}
 	reply
+}
+
+/// Most operations of a batch that run at the same time. Each holds a connection of the pool for
+/// as long as it runs, and one request must not hold them all: a batch gets half the pool, and
+/// never more than four, which keeps the operations a batching client sends busy enough.
+fn batch_width(ctx: &Ctx<'_>) -> usize {
+	const MOST: usize = 4;
+	ctx.pool.map_or(MOST, |pool| (pool.status().max_size / 2).clamp(1, MOST))
 }
 
 /// The outcome of one operation.
@@ -283,10 +361,17 @@ struct Processed {
 }
 
 /// `processGraphQLRequest`.
-async fn process(ctx: &Ctx<'_>, params: Params, batched: bool, method: &Method) -> Processed {
+async fn process(
+	ctx: &Ctx<'_>,
+	params: Params,
+	batched: bool,
+	method: &Method,
+	deadline: tokio::time::Instant,
+) -> Processed {
 	let mut complexity: Option<usize> = None;
 	let mut headers: Vec<(&'static str, String)> = Vec::new();
-	let outcome = process_inner(ctx, params, batched, method, &mut complexity, &mut headers).await;
+	let outcome =
+		process_inner(ctx, params, batched, method, deadline, &mut complexity, &mut headers).await;
 
 	// The complexity plugin's `willSendResponse`: runs for every response, with `undefined` when
 	// the operation never got far enough to be measured.
@@ -329,6 +414,7 @@ async fn process_inner(
 	params: Params,
 	batched: bool,
 	method: &Method,
+	deadline: tokio::time::Instant,
 	complexity: &mut Option<usize>,
 	headers: &mut Vec<(&'static str, String)>,
 ) -> Outcome {
@@ -476,26 +562,20 @@ async fn process_inner(
 		request.operation_name = Some(name.clone());
 	}
 	let mut request = request.data(ctx.cfg.name.clone()).data(state.clone());
-	// Resolvers share one pooled connection per request. Without a pool (tests with a schema
-	// that never touches the database) there is nothing to hand them.
+	// Resolvers share one pooled connection per request, which the first statement takes. Without
+	// a pool (tests with a schema that never touches the database) there is nothing to hand them.
 	if let Some(pool) = ctx.pool {
 		let loader = async_graphql::dataloader::DataLoader::new(
 			RelationLoader::new(pool.clone()),
 			tokio::spawn,
 		);
-		let client = match crate::db::RequestClient::with_explain(pool, ctx.cfg.query_explain).await
-		{
-			Ok(c) => Arc::new(c),
-			Err(e) => {
-				return Outcome::failed(
-					vec![coded(format!("Database unavailable: {e}"), None, INTERNAL_SERVER_ERROR)],
-					Some(500),
-				);
-			},
-		};
+		let client = Arc::new(crate::db::RequestClient::with_explain(pool, ctx.cfg.query_explain));
 		request = request.data(loader).data(client);
 	}
-	let mut response = ctx.schema.execute(request).await;
+	// Past the deadline the operation is dropped, wherever it is: waiting for a connection or for
+	// a statement. A statement already sent runs on until PostgreSQL's statement timeout ends it,
+	// and its connection goes back to the pool and serves the next request after it.
+	let execution = tokio::time::timeout_at(deadline, ctx.schema.execute(request)).await;
 
 	*complexity = *state.complexity.lock().expect("complexity lock");
 	if state.hooks_passed.load(Ordering::Acquire) &&
@@ -503,6 +583,15 @@ async fn process_inner(
 	{
 		ctx.apq.set(hash, query);
 	}
+	let Ok(mut response) = execution else {
+		crate::metrics::record_graphql_error();
+		let message = format!(
+			"The request did not finish within {} ms, {} times --query-timeout, and was cancelled.",
+			ctx.cfg.request_deadline().as_millis(),
+			crate::config::REQUEST_DEADLINE_FACTOR
+		);
+		return Outcome::failed(vec![coded(message, None, INTERNAL_SERVER_ERROR)], Some(500));
+	};
 
 	let executed = state.executed.load(Ordering::Acquire);
 	let duration = start.elapsed();
@@ -712,8 +801,9 @@ mod tests {
 		})
 	}
 
-	/// `Query { ok slow boom boomNn obj list(first: Int) eq(first: Int) }`, where `boom*` fail,
-	/// `slow` finishes after everything else and `obj { x bad badNn }` fails below the root.
+	/// `Query { ok slow hang db boom boomNn obj list(first: Int) eq(first: Int) }`, where `boom*`
+	/// fail, `slow` finishes after everything else, `hang` never finishes, `db` runs a statement
+	/// and `obj { x bad badNn }` fails below the root.
 	fn schema() -> Schema {
 		let int = || TypeRef::named(TypeRef::INT);
 		let obj = Object::new("Obj")
@@ -733,6 +823,24 @@ mod tests {
 				Ok(Some(FieldValue::value(2)))
 			})
 		});
+		// Never finishes, as a statement that waits for a lock does.
+		let hang = Field::new("hang", int(), |_| {
+			FieldFuture::new(async {
+				std::future::pending::<()>().await;
+				Ok(None::<FieldValue>)
+			})
+		});
+		// Runs a statement: the first one takes the request's connection from the pool.
+		let db = Field::new("db", int(), |ctx| {
+			FieldFuture::new(async move {
+				let client = ctx.data::<Arc<crate::db::RequestClient>>()?;
+				client
+					.query("SELECT 1", &[])
+					.await
+					.map_err(|e| async_graphql::Error::new(format!("statement failed: {e}")))?;
+				Ok(Some(FieldValue::value(1)))
+			})
+		});
 		let eq = Field::new("eq", int(), |ctx| {
 			FieldFuture::new(async move {
 				let first = ctx.args.get("first").map(|v| v.i64()).transpose()?;
@@ -743,6 +851,8 @@ mod tests {
 		let query = Object::new("Query")
 			.field(value_field("ok", int(), Ok(1)))
 			.field(slow)
+			.field(hang)
+			.field(db)
 			.field(value_field("boom", int(), Err("boom")))
 			.field(value_field("boomNn", TypeRef::named_nn(TypeRef::INT), Err("boom non-null")))
 			.field(Field::new("obj", TypeRef::named("Obj"), |_| {
@@ -1162,5 +1272,178 @@ mod tests {
 		)
 		.await;
 		assert_eq!(r.status, 200);
+	}
+
+	// ── Bounds on one request ────────────────────────────────────────────────────────────────
+
+	async fn run_with_pool(pool: &deadpool_postgres::Pool, body: Json) -> Run {
+		let (cfg, apq) = (config(&[]), ApqCache::default());
+		let ctx = Ctx { schema: schema(), cfg: &cfg, pool: Some(pool), apq: &apq };
+		let reply = run_http_query(&ctx, &Method::POST, body).await;
+		Run {
+			status: reply.status,
+			headers: reply.headers,
+			body: serde_json::from_str(&reply.body).unwrap_or(Json::Null),
+			text: reply.body,
+		}
+	}
+
+	/// A request takes its connection when it first needs one: what is refused before it runs, and
+	/// what asks nothing of the database, is answered with the database down.
+	#[tokio::test]
+	async fn a_connection_is_taken_by_the_first_statement() {
+		let pool = crate::db::unreachable_pool(10);
+		let post = |q: &str| json!({ "query": q });
+		let r = run_with_pool(&pool, post("{ __typename ok }")).await;
+		assert_eq!((r.status, &r.body["data"]), (200, &json!({ "__typename": "Query", "ok": 1 })));
+		let r = run_with_pool(&pool, post("{ nope }")).await;
+		assert_eq!((r.status, code(&r)), (400, "GRAPHQL_VALIDATION_FAILED"));
+		let r = run_with_pool(&pool, post("{ ok")).await;
+		assert_eq!((r.status, code(&r)), (400, "GRAPHQL_PARSE_FAILED"));
+		let r = run_with_pool(&pool, post("{ __schema { queryType { name } } }")).await;
+		assert_eq!(r.status, 200);
+		// A statement needs it, and the failure is the statement's.
+		let r = run_with_pool(&pool, post("{ ok db }")).await;
+		assert_eq!((r.status, &r.body["data"]), (200, &json!({ "ok": 1, "db": null })));
+		assert!(r.body["errors"][0]["message"].as_str().unwrap().starts_with("statement failed"));
+		assert_eq!(r.body["errors"][0]["path"], json!(["db"]));
+	}
+
+	/// The deadline is three times `--query-timeout`: 60 ms for a timeout of 20 ms.
+	#[tokio::test(start_paused = true)]
+	async fn a_request_that_does_not_finish_in_time_is_cancelled() {
+		let flags = ["--query-timeout", "20"];
+		let post = |q: &str| json!({ "query": q });
+		// `slow` takes 50 ms.
+		let r = run_with(&flags, Method::POST, post("{ slow }")).await;
+		assert_eq!((r.status, &r.body["data"]), (200, &json!({ "slow": 2 })));
+		let r = run_with(&flags, Method::POST, post("{ ok hang }")).await;
+		assert_eq!((r.status, code(&r)), (500, INTERNAL_SERVER_ERROR));
+		assert_eq!(
+			r.body["errors"][0]["message"],
+			"The request did not finish within 60 ms, 3 times --query-timeout, and was cancelled."
+		);
+		assert!(r.body.get("data").is_none(), "{}", r.text);
+		// The deadline is on the request, however it is spent.
+		let flags = ["--query-timeout", "40"];
+		let r = run_with(&flags, Method::POST, post("{ slow }")).await;
+		assert_eq!(r.status, 200);
+		let two = "{ a: slow b: hang }";
+		assert_eq!(run_with(&flags, Method::POST, post(two)).await.status, 500);
+	}
+
+	/// The items of a batch share the deadline of the request: those that are not done are
+	/// errors, and the others answer.
+	#[tokio::test(start_paused = true)]
+	async fn the_items_of_a_batch_share_one_deadline() {
+		let batch =
+			json!([{ "query": "{ ok }" }, { "query": "{ hang }" }, { "query": "{ slow }" }]);
+		let r = run_with(&["--query-timeout", "20"], Method::POST, batch).await;
+		assert_eq!(r.status, 200);
+		let items = r.body.as_array().unwrap();
+		assert_eq!(items[0], json!({ "data": { "ok": 1 } }));
+		assert!(items[1]["errors"][0]["message"].as_str().unwrap().contains("did not finish"));
+		assert_eq!(items[2], json!({ "data": { "slow": 2 } }));
+	}
+
+	/// How many operations of a batch ran at the same time.
+	#[tokio::test]
+	async fn a_batch_runs_a_few_operations_at_a_time() {
+		use std::sync::atomic::AtomicUsize;
+		let (running, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+		let field = {
+			let (running, most) = (running.clone(), most.clone());
+			Field::new("track", TypeRef::named(TypeRef::INT), move |_| {
+				let (running, most) = (running.clone(), most.clone());
+				FieldFuture::new(async move {
+					let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+					most.fetch_max(now, Ordering::SeqCst);
+					tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+					running.fetch_sub(1, Ordering::SeqCst);
+					Ok(Some(FieldValue::value(1)))
+				})
+			})
+		};
+		let schema = Schema::build("Query", None, None)
+			.register(Object::new("Query").field(field))
+			.extension(PipelineExtension)
+			.finish()
+			.unwrap();
+		let (cfg, apq) = (config(&[]), ApqCache::default());
+		let batch = json!(vec![json!({ "query": "{ track }" }); 12]);
+		let reply = run_batch(&schema, &cfg, &apq, None, batch.clone()).await;
+		assert_eq!(
+			serde_json::from_str::<Json>(&reply.body).unwrap().as_array().unwrap().len(),
+			12
+		);
+		assert_eq!(most.swap(0, Ordering::SeqCst), 4);
+		// Half the pool, and no more than four.
+		for (pool_size, width) in [(1, 1), (3, 1), (4, 2), (7, 3), (10, 4), (50, 4)] {
+			let pool = crate::db::unreachable_pool(pool_size);
+			run_batch(&schema, &cfg, &apq, Some(&pool), batch.clone()).await;
+			assert_eq!(most.swap(0, Ordering::SeqCst), width, "pool of {pool_size}");
+		}
+	}
+
+	async fn run_batch(
+		schema: &Schema,
+		cfg: &Config,
+		apq: &ApqCache,
+		pool: Option<&deadpool_postgres::Pool>,
+		body: Json,
+	) -> Reply {
+		let ctx = Ctx { schema: schema.clone(), cfg, pool, apq };
+		run_http_query(&ctx, &Method::POST, body).await
+	}
+
+	#[test]
+	fn persisted_queries_are_bounded_by_bytes_and_the_least_recently_used_goes_first() {
+		// Each entry is a 4-byte hash and a 6-byte query.
+		let cache = ApqCache::with_capacity(30);
+		let query = |n: u32| format!("{{ q{n} }}");
+		for n in 1..=3 {
+			cache.set(format!("h{n:03}"), query(n));
+		}
+		assert_eq!(cache.get("h001"), Some(query(1)));
+		// The fourth does not fit: the one used least recently, `h002`, makes room.
+		cache.set("h004".into(), query(4));
+		assert_eq!(cache.get("h002"), None);
+		for n in [1, 3, 4] {
+			assert_eq!(cache.get(&format!("h{n:03}")), Some(query(n)));
+		}
+		// A flood evicts by age, and never holds more than it may.
+		for n in 10..1000 {
+			cache.set(format!("h{n:03}"), query(n));
+			assert!(cache.lock().bytes <= 30);
+		}
+		assert_eq!(cache.get("h001"), None);
+		// The newer queries are longer, and two of them fill it.
+		assert_eq!(cache.lock().entries.len(), 2);
+		assert_eq!(cache.get("h999"), Some(query(999)));
+		// Registering a hash again replaces it, and an entry too large for the cache is not kept.
+		cache.set("h999".into(), "{ replaced }".into());
+		assert_eq!(cache.get("h999"), Some("{ replaced }".into()));
+		cache.set("big!".into(), "x".repeat(100));
+		assert_eq!(cache.get("big!"), None);
+		let held = cache.lock();
+		assert_eq!(
+			held.bytes,
+			held.entries.iter().map(|(h, (q, _))| h.len() + q.len()).sum::<usize>()
+		);
+	}
+
+	/// The default holds 16 MiB: thousands of the documents clients send, and a flood of 100 kB
+	/// documents keeps the newest of them.
+	#[test]
+	fn the_default_persisted_query_store_holds_16_mib() {
+		let cache = ApqCache::default();
+		let big = "x".repeat(100 * 1024);
+		for n in 0..1000 {
+			cache.set(format!("{n:064}"), big.clone());
+		}
+		let held = cache.lock().entries.len();
+		assert!((150..=165).contains(&held), "{held} entries of 100 kB");
+		assert_eq!(cache.get(&format!("{:064}", 999)), Some(big));
+		assert_eq!(cache.get(&format!("{:064}", 0)), None);
 	}
 }

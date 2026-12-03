@@ -278,7 +278,30 @@ impl Cli {
 	}
 }
 
+/// Most operations in one batch request when `--query-batch-limit` does not say. The batching link
+/// of Apollo Client sends at most ten at a time; each operation of a batch is a request of its
+/// own for everything that bounds one, and a batch is one request to a proxy that rate-limits.
+pub const DEFAULT_QUERY_BATCH_LIMIT: usize = 50;
+
+/// A request has this many times `--query-timeout` to finish. The timeout bounds each statement;
+/// an operation runs several, one after the other, and nothing else bounds their sum.
+pub const REQUEST_DEADLINE_FACTOR: u64 = 3;
+
 impl Config {
+	/// Most operations a batch request may hold: `--query-batch-limit`, or the default when it is
+	/// not given or is 0. The TypeScript service reads 0 as no limit; a batch of any size is
+	/// something no deployment should have.
+	pub fn batch_limit(&self) -> usize {
+		self.query_batch_limit
+			.filter(|limit| *limit > 0)
+			.unwrap_or(DEFAULT_QUERY_BATCH_LIMIT)
+	}
+
+	/// How long a request may take altogether, whatever it is waiting for.
+	pub fn request_deadline(&self) -> std::time::Duration {
+		std::time::Duration::from_millis(self.query_timeout.saturating_mul(REQUEST_DEADLINE_FACTOR))
+	}
+
 	/// The plain environment variables the TypeScript service reads through its `Config` class
 	/// (`process.env[KEY.toUpperCase()] ?? flag`): `NAME` replaces the project name, `PLAYGROUND`
 	/// turns the playground on, and `NODE_ENV` set to `production` turns introspection off.
@@ -466,6 +489,37 @@ mod tests {
 			panic!("1 is a timeout and a pool size");
 		};
 		assert_eq!((cfg.query_timeout, cfg.max_connection), (1, 1));
+	}
+
+	#[test]
+	fn a_batch_has_a_limit_when_none_is_given() {
+		let limit = |flags: &[&str]| match Cli::try_parse_from(
+			["omnihedron", "--name", "app"].iter().chain(flags).copied(),
+		) {
+			Ok(Cli::Serve(cfg)) => cfg.batch_limit(),
+			other => panic!("{other:?}"),
+		};
+		assert_eq!(limit(&[]), DEFAULT_QUERY_BATCH_LIMIT);
+		assert_eq!(limit(&["--query-batch-limit", "5"]), 5);
+		assert_eq!(limit(&["--query-batch-limit", "5000"]), 5000);
+		// 0 is "not given" here, where the TypeScript service reads it as no limit.
+		assert_eq!(limit(&["--query-batch-limit", "0"]), DEFAULT_QUERY_BATCH_LIMIT);
+	}
+
+	#[test]
+	fn a_request_has_three_times_the_statement_timeout() {
+		let deadline = |flags: &[&str]| match Cli::try_parse_from(
+			["omnihedron", "--name", "app"].iter().chain(flags).copied(),
+		) {
+			Ok(Cli::Serve(cfg)) => cfg.request_deadline(),
+			other => panic!("{other:?}"),
+		};
+		assert_eq!(deadline(&[]), std::time::Duration::from_secs(30));
+		assert_eq!(deadline(&["--query-timeout", "20"]), std::time::Duration::from_millis(60));
+		assert_eq!(
+			deadline(&["--query-timeout", "18446744073709551615"]).as_millis(),
+			u64::MAX as u128
+		);
 	}
 
 	#[test]

@@ -307,3 +307,62 @@ async fn a_search_is_bounded() {
 	assert_eq!(over.message(), "The search nests groups more than 16 deep.");
 	alive().await;
 }
+
+/// 50 operations in a batch is the default limit.
+#[tokio::test]
+async fn a_batch_has_at_most_50_operations_unless_the_flag_says_otherwise() {
+	let batch = |n: usize| json!(vec![json!({ "query": "{ __typename }" }); n]);
+	let Some(under) = send(&batch(50)).await else { return };
+	assert_eq!(under.status, 200);
+	assert_eq!(under.body.as_array().map(Vec::len), Some(50));
+	let over = send(&batch(51)).await.unwrap();
+	assert_eq!(over.status, 500);
+	assert_eq!(over.message(), "Batch query limit exceeded");
+	assert_eq!(over.code(), "BAD_USER_INPUT");
+	alive().await;
+}
+
+/// A compressed body is read up to the limit and a kilobyte over, not 8 MiB.
+#[tokio::test]
+async fn a_compressed_body_is_bounded_like_a_plain_one() {
+	use std::io::Write;
+	let url = rust_url();
+	let client = reqwest::Client::new();
+	if client.get(format!("{url}/health")).send().await.is_err() {
+		assert!(!services_required(), "the Rust service is not running at {url}");
+		return;
+	}
+	let post = |body: Vec<u8>| {
+		let (client, url) = (client.clone(), url.clone());
+		async move {
+			let response = client
+				.post(url)
+				.header("content-type", "application/json")
+				.header("content-encoding", "gzip")
+				.body(body)
+				.send()
+				.await
+				.unwrap();
+			(response.status().as_u16(), response.text().await.unwrap())
+		}
+	};
+	// Stored blocks, as data that does not compress: the body is the size of what it holds.
+	let gzip = |len: usize| {
+		let mut text = String::from(r#"{"query":"{ __typename } #"#);
+		text.push_str(&"x".repeat(len - text.len() - 2));
+		text.push_str("\"}");
+		let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+		e.write_all(text.as_bytes()).unwrap();
+		e.finish().unwrap()
+	};
+	let (status, body) = post(gzip(100 * 1024)).await;
+	assert_eq!((status, body.trim()), (200, r#"{"data":{"__typename":"Query"}}"#));
+	let (status, body) = post(gzip(100 * 1024 + 2048)).await;
+	assert_eq!(
+		(status, body.as_str()),
+		(413, r#"{"statusCode":413,"message":"request entity too large"}"#)
+	);
+	let (status, _) = post(vec![0; 4 * 1024 * 1024]).await;
+	assert_eq!(status, 413);
+	alive().await;
+}

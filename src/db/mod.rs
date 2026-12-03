@@ -27,6 +27,8 @@ pub mod schema_discovery;
 pub mod stmt_cache;
 
 pub use pool::create_pool;
+#[cfg(test)]
+pub use pool::unreachable_pool;
 pub use schema_discovery::discover_schema;
 pub use stmt_cache::StmtCache;
 
@@ -59,10 +61,18 @@ pub struct RequestClient {
 }
 
 enum Source {
-	/// One connection for the whole request, with its statement cache.
-	Held { client: deadpool_postgres::Client, cache: tokio::sync::Mutex<StmtCache> },
+	/// One connection for the whole request, with its statement cache. The first statement takes
+	/// it from the pool, so a request that is refused before it runs, or that asks for nothing
+	/// from the database, never waits for a connection.
+	Held { pool: deadpool_postgres::Pool, held: tokio::sync::OnceCell<Held> },
 	/// A connection for as long as one statement runs, for clients that outlive a request.
 	Pooled(deadpool_postgres::Pool),
+}
+
+/// The connection of a [`Source::Held`] client, and the statements prepared on it.
+struct Held {
+	client: deadpool_postgres::Client,
+	cache: tokio::sync::Mutex<StmtCache>,
 }
 
 /// A pool error as the statement error callers handle. Only a failing connection carries a
@@ -75,19 +85,15 @@ fn pool_error(error: deadpool_postgres::PoolError) -> tokio_postgres::Error {
 }
 
 impl RequestClient {
-	/// Checkout a connection from the pool and create a per-request client.
-	pub async fn new(pool: &deadpool_postgres::Pool) -> Result<Self, deadpool_postgres::PoolError> {
-		Self::with_explain(pool, false).await
+	/// A client for one request. It takes no connection until it runs a statement.
+	pub fn new(pool: &deadpool_postgres::Pool) -> Self {
+		Self::with_explain(pool, false)
 	}
 
 	/// [`Self::new`], logging each statement at info level when `explain` is set.
-	pub async fn with_explain(
-		pool: &deadpool_postgres::Pool,
-		explain: bool,
-	) -> Result<Self, deadpool_postgres::PoolError> {
-		let client = checkout(pool).await?;
-		let cache = tokio::sync::Mutex::new(StmtCache::new());
-		Ok(Self { source: Source::Held { client, cache }, explain })
+	pub fn with_explain(pool: &deadpool_postgres::Pool, explain: bool) -> Self {
+		let source = Source::Held { pool: pool.clone(), held: tokio::sync::OnceCell::new() };
+		Self { source, explain }
 	}
 
 	/// A client that takes a connection from the pool for each statement and gives it back at
@@ -103,6 +109,20 @@ impl RequestClient {
 		}
 	}
 
+	/// The connection of a request, taken from the pool by the first statement that needs it.
+	/// Statements that run at the same time wait for that one checkout.
+	async fn connection<'a>(
+		pool: &deadpool_postgres::Pool,
+		held: &'a tokio::sync::OnceCell<Held>,
+	) -> Result<&'a Held, tokio_postgres::Error> {
+		held.get_or_try_init(|| async {
+			let client = checkout(pool).await?;
+			Ok(Held { client, cache: tokio::sync::Mutex::new(StmtCache::new()) })
+		})
+		.await
+		.map_err(pool_error)
+	}
+
 	/// Execute a query using the shared connection and statement cache.
 	pub async fn query(
 		&self,
@@ -111,7 +131,10 @@ impl RequestClient {
 	) -> Result<Vec<tokio_postgres::Row>, tokio_postgres::Error> {
 		self.explain(sql, params);
 		match &self.source {
-			Source::Held { client, cache } => cache.lock().await.query(client, sql, params).await,
+			Source::Held { pool, held } => {
+				let Held { client, cache } = Self::connection(pool, held).await?;
+				cache.lock().await.query(client, sql, params).await
+			},
 			Source::Pooled(pool) => {
 				let client = checkout(pool).await.map_err(pool_error)?;
 				StmtCache::new().query(&client, sql, params).await
@@ -127,8 +150,10 @@ impl RequestClient {
 	) -> Result<tokio_postgres::Row, tokio_postgres::Error> {
 		self.explain(sql, params);
 		match &self.source {
-			Source::Held { client, cache } =>
-				cache.lock().await.query_one(client, sql, params).await,
+			Source::Held { pool, held } => {
+				let Held { client, cache } = Self::connection(pool, held).await?;
+				cache.lock().await.query_one(client, sql, params).await
+			},
 			Source::Pooled(pool) => {
 				let client = checkout(pool).await.map_err(pool_error)?;
 				StmtCache::new().query_one(&client, sql, params).await
@@ -145,8 +170,10 @@ impl RequestClient {
 	) -> Result<Option<tokio_postgres::Row>, tokio_postgres::Error> {
 		self.explain(sql, params);
 		match &self.source {
-			Source::Held { client, cache } =>
-				cache.lock().await.query_opt(client, sql, params).await,
+			Source::Held { pool, held } => {
+				let Held { client, cache } = Self::connection(pool, held).await?;
+				cache.lock().await.query_opt(client, sql, params).await
+			},
 			Source::Pooled(pool) => {
 				let client = checkout(pool).await.map_err(pool_error)?;
 				StmtCache::new().query_opt(&client, sql, params).await

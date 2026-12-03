@@ -2334,7 +2334,7 @@ curl -X POST http://localhost:3000/ \
 
 A batch always answers HTTP 200. An operation that fails has `errors` in its own item.
 
-`--query-batch-limit` sets the most operations in one batch. A larger batch answers HTTP 500 with the message `Batch query limit exceeded`.
+`--query-batch-limit` sets the most operations in one batch, 50 when it is not given. A larger batch answers HTTP 500 with the message `Batch query limit exceeded`.
 
 ---
 
@@ -2539,7 +2539,7 @@ A database error is reported with PostgreSQL's own message, such as `invalid inp
 
 ## Query Limits
 
-These flags protect the service. All are off until you set them, except `--query-limit`.
+These flags protect the service. All are off until you set them, except `--query-limit` and `--query-batch-limit`.
 
 | Flag | Limit | Answer when passed |
 |---|---|---|
@@ -2547,8 +2547,8 @@ These flags protect the service. All are off until you set them, except `--query
 | `--query-depth-limit` | Depth of field nesting. Root fields have depth 0. | HTTP 400, `Query is too deep. Maximum depth allowed is N.` |
 | `--query-complexity` | Complexity score. Each field costs 1. | HTTP 400, `Sorry, too complicated query! Current N is over M that is the max allowed complexity.` |
 | `--query-alias-limit` | Number of aliased fields in the document | HTTP 400, `Alias limit exceeded` |
-| `--query-batch-limit` | Operations in one batch | HTTP 500, `Batch query limit exceeded` |
-| `--query-timeout` | Time one SQL statement may run, in ms (default 10000) | The field fails with PostgreSQL's timeout message |
+| `--query-batch-limit` | Operations in one batch (default 50) | HTTP 500, `Batch query limit exceeded` |
+| `--query-timeout` | Time one SQL statement may run, in ms (default 10000). A request has three times that. | The field fails with PostgreSQL's timeout message. A request past its deadline answers HTTP 500. |
 
 `--unsafe` removes only the default page size. The other limits still apply when they are set.
 

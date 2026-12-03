@@ -16,11 +16,11 @@ omnihedron takes the same command line and environment as the TypeScript `@subql
 | `--aggregate` | `OMNIHEDRON_AGGREGATE` | on | Enable the aggregate functions (`sum`, `min`, `average`, …) |
 | `--unsafe` | `OMNIHEDRON_UNSAFE` | off | Remove the default page size. Alias: `--unsafe-mode`. |
 | `--query-limit` | `OMNIHEDRON_QUERY_LIMIT` | `100` | Largest page a connection returns |
-| `--query-batch-limit` | `OMNIHEDRON_QUERY_BATCH_LIMIT` | — | Most operations in one batch request |
+| `--query-batch-limit` | `OMNIHEDRON_QUERY_BATCH_LIMIT` | `50` | Most operations in one batch request. `0` means the default. |
 | `--query-depth-limit` | `OMNIHEDRON_QUERY_DEPTH_LIMIT` | — | Deepest field nesting |
 | `--query-alias-limit` | `OMNIHEDRON_QUERY_ALIAS_LIMIT` | — | Most aliased fields in one document |
 | `--query-complexity` | `OMNIHEDRON_QUERY_COMPLEXITY` | — | Highest complexity score |
-| `--query-timeout` | `OMNIHEDRON_QUERY_TIMEOUT` | `10000` | Statement timeout in ms, at least 1 |
+| `--query-timeout` | `OMNIHEDRON_QUERY_TIMEOUT` | `10000` | Statement timeout in ms, at least 1. A request has three times this to finish altogether. |
 | `--max-connection` | `OMNIHEDRON_MAX_CONNECTION` | `10` | PostgreSQL pool size, at least 1 |
 | `--disable-hot-schema` | `OMNIHEDRON_DISABLE_HOT_SCHEMA` | off | Do not reload the schema when the indexer changes it |
 | `--sl-keep-alive-interval` | `OMNIHEDRON_SL_KEEP_ALIVE_INTERVAL` | `180000` | Keep-alive interval of the schema listener, in ms |
@@ -45,7 +45,7 @@ omnihedron takes the same command line and environment as the TypeScript `@subql
 - Without it, a connection queried with neither `first` nor `last` returns at most `--query-limit` rows.
 - With it, such a connection returns every row.
 - An explicit `first` or `last` is capped at `--query-limit` in both modes.
-- The depth, alias, complexity and batch limits apply in both modes, when they are set.
+- The depth, alias and complexity limits apply in both modes, when they are set. So does the batch limit, which has a default.
 
 ### Fixed limits
 
@@ -64,8 +64,16 @@ These bound the cost of one request. They apply in `--unsafe` mode too. Each is 
 | Values in `groupBy`. Each is a key of its own, repeats included. | 32 | `groupBy takes at most 32 values, and this one has 33.` |
 | Characters in a full-text `search` | 500 | `The search is longer than 500 characters.` |
 | Nesting of groups, `(…)` and `[…]`, in a full-text `search` | 16 | `The search nests groups more than 16 deep.` |
+| Time a request may take, whatever it waits for: a pool connection, a statement, or several statements one after the other | 3 × `--query-timeout` (30 s by default) | HTTP 500, ``The request did not finish within 30000 ms, 3 times --query-timeout, and was cancelled.`` The operations of a batch share it. |
+| Bytes read of a compressed request body (`Content-Encoding: gzip` or `deflate`), before it is inflated | 101,376 (the 100 kB limit and 1 kB) | HTTP 413, `request entity too large` |
 | Errors reported for the variables of one operation | 50 | `Too many errors processing variables, error limit reached. Execution aborted.` is the 51st. |
 | Characters of a value that a variable error quotes | 200 | The value ends in `…`. |
+
+Three more bounds have no message, because nothing is refused:
+
+- The operations of a batch run at most four at a time, and at most half the pool at a time, so one batch cannot hold every connection.
+- A request takes its pool connection when its first statement runs. A request that is refused, or that asks nothing of the database (`{ __typename }`), never waits for one.
+- The persisted-query store holds at most 16 MiB of queries. When it is full the query used longest ago is dropped, and the client that sent it registers it again.
 
 ### How the command line is read
 

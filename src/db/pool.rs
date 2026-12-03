@@ -87,3 +87,23 @@ pub fn build_tls_connector(cfg: &Config) -> Result<MakeTlsConnector> {
 
 	Ok(MakeTlsConnector::new(builder.build().context("Failed to build TLS connector")?))
 }
+
+/// A pool that cannot connect (nothing listens on port 1), for tests of what must not need a
+/// connection: building the pool connects to nothing.
+#[cfg(test)]
+pub fn unreachable_pool(max_connection: usize) -> Pool {
+	let args = ["omnihedron", "--name", "t", "--max-connection", &max_connection.to_string()];
+	let crate::config::Cli::Serve(cfg) = crate::config::Cli::try_parse_from(args).expect("flags")
+	else {
+		panic!("a server command line");
+	};
+	let db = DbConfig {
+		host: "127.0.0.1".into(),
+		host_read: None,
+		port: 1,
+		user: "u".into(),
+		password: String::new(),
+		database: "d".into(),
+	};
+	create_pool(&db, &cfg, false).expect("a pool is built without connecting")
+}

@@ -354,7 +354,7 @@ async fn merge_indexer_metadata(meta: &mut Map<String, Value>, indexer_url: &str
 pub async fn historical_arg_name(pool: &deadpool_postgres::Pool, schema: &str) -> String {
 	*DEFAULT_TABLE.lock().await = None;
 	let timestamp = async {
-		let client = RequestClient::new(pool).await.ok()?;
+		let client = RequestClient::new(pool);
 		let table = default_metadata_table(&client, schema).await.ok()??;
 		let metadata = read_metadata(&client, schema, &table, false).await.ok()?;
 		Some(metadata.get("historicalStateEnabled").and_then(Value::as_str) == Some("timestamp"))

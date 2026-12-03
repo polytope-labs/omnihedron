@@ -18,14 +18,44 @@
 //! The TypeScript service's logger writes to a file *instead of* stdout when `--log-path` is set,
 //! and with `--log-rotate` starts a new file every day or at 1 GiB and keeps the last seven
 //! (`rotating-file-stream` with `interval: '1d', maxFiles: 7, maxSize: '1G'`).
+//!
+//! A panic goes to the same log, see [`log_panics`].
 
 use std::{
+	any::Any,
 	fs::{self, File, OpenOptions},
 	io::{self, Write},
+	panic::Location,
 	path::{Path, PathBuf},
 };
 
 use chrono::{DateTime, NaiveDate, Utc};
+
+/// Send panics to the log, where `--log-path` and `--output-fmt` apply. By default a panic is
+/// printed to stderr, outside both, and an operator reading the log never sees it.
+pub fn log_panics() {
+	std::panic::set_hook(Box::new(|info| {
+		let thread = std::thread::current();
+		tracing::error!(
+			thread = thread.name().unwrap_or("<unnamed>"),
+			"panic: {}",
+			describe_panic(info.payload(), info.location())
+		);
+	}));
+}
+
+/// What a panic says: its message, which is a `&str` or a `String`, and where it happened.
+fn describe_panic(payload: &(dyn Any + Send), location: Option<&Location<'_>>) -> String {
+	let message = payload
+		.downcast_ref::<&str>()
+		.map(|message| (*message).to_owned())
+		.or_else(|| payload.downcast_ref::<String>().cloned())
+		.unwrap_or_else(|| "no message".to_owned());
+	match location {
+		Some(at) => format!("{message} at {}:{}", at.file(), at.line()),
+		None => message,
+	}
+}
 
 /// How many rotated files are kept next to the live one.
 const KEEP: usize = 7;
@@ -119,6 +149,15 @@ mod tests {
 	use chrono::TimeZone;
 
 	use super::*;
+
+	#[test]
+	fn a_panic_is_described_by_its_message_and_place() {
+		let here = Location::caller();
+		let at = format!("{}:{}", here.file(), here.line());
+		assert_eq!(describe_panic(&"boom", Some(here)), format!("boom at {at}"));
+		assert_eq!(describe_panic(&String::from("index 3"), None), "index 3");
+		assert_eq!(describe_panic(&42_u32, None), "no message");
+	}
 
 	fn scratch(name: &str) -> PathBuf {
 		let dir =

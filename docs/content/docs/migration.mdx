@@ -102,7 +102,7 @@ Every flag of the TypeScript service is accepted with the same name, the same de
 | `--subscription` | off | Enable WebSocket subscriptions |
 | `--aggregate` | on | Enable the aggregate functions (`sum`, `min`, `average`, …) |
 | `--query-limit` | `100` | Largest page a connection returns |
-| `--query-batch-limit` | none | Most operations in one batch request |
+| `--query-batch-limit` | `50` (none in the TypeScript service) | Most operations in one batch request |
 | `--query-depth-limit` | none | Deepest field nesting |
 | `--query-alias-limit` | none | Most aliased fields in one document |
 | `--query-complexity` | none | Highest complexity score |
@@ -261,6 +261,9 @@ Here the TypeScript service has a defect that omnihedron does not copy.
 | `_metadata { queryNodeVersion }` | Version of `@subql/query` | Version of omnihedron |
 | A value quoted in a variable error, such as `Variable "$f" got invalid value { … }` | The whole value, however large | The first 200 characters, then `…` |
 | A `filter`, `orderBy` or `groupBy` that is very large | No limit: PostgreSQL's own (65,535 parameters, 1,664 select-list entries), then an error | At most 5,000 conditions, 10,000 values and 100 relations in a `filter`, 32 values in `orderBy` and in `groupBy`, with an error that names the limit. An `orderBy` value that repeats an earlier one is dropped, so its cursor is the one of the shorter list. |
+| `--query-batch-limit` not given, or `0` | No limit | At most 50 operations in a batch. The operations run four at a time, not all at once. |
+| A request that runs for a long time | No limit on the request: `--query-timeout` bounds each statement | HTTP 500 after three times `--query-timeout`, and the work is cancelled |
+| A compressed request body | Read as it arrives, bounded after inflating | Read up to 101,376 bytes, then HTTP 413 |
 | `--query-timeout 0` (or an empty value), `--max-connection 0` | Accepted. PostgreSQL reads a statement timeout of 0 as no timeout, and a pool of no connections never answers. | Refused at startup: both must be at least 1 |
 | A full-text `search` that is very long or nests groups deeply | No limit (`pg-tsquery`) | At most 500 characters and 16 levels of `(…)` or `[…]`, with an error that names the limit |
 | `--query-depth-limit` and an operation named `IntrospectionQuery` | Skips every operation with that name, whatever it selects | Skips it only when it selects nothing but `__schema`, `__type` and `__typename` |
@@ -375,7 +378,7 @@ Check each group below against your client and your deployment.
 | Subscriptions are served on `/` and on `/ws`. The payload type is `{Entity}Payload`. | Rename the type in typed clients. |
 | The notification channel names are SubQuery's, so hot reload and subscriptions react to a real indexer. | No action. |
 | The query limits are ports of the TypeScript plugins. They apply in unsafe mode too. | Review the limits you set. |
-| A batch over `--query-batch-limit` answers HTTP 500 with code `BAD_USER_INPUT`. | No action. |
+| A batch over `--query-batch-limit` (50 when it is not given) answers HTTP 500 with code `BAD_USER_INPUT`. | Send fewer operations at a time. |
 | `--dictionary-optimisation` takes effect. | No action. |
 | `Cache-Control: max-age=5, public` is sent only for a single successful query. | No action. |
 | `--log-path` and `--log-rotate` take effect. The log goes to the file, not to stdout. | Read the file. |
@@ -574,7 +577,7 @@ Tokio starts one worker thread per CPU core. Set `TOKIO_WORKER_THREADS=8` (or 16
 
 ### Query timeout errors
 
-Every pool connection has PostgreSQL's `statement_timeout` set to `--query-timeout` (default 10,000 ms). If you see `canceling statement due to statement timeout`:
+Every pool connection has PostgreSQL's `statement_timeout` set to `--query-timeout` (default 10,000 ms), and a request has three times that to finish altogether. If you see `canceling statement due to statement timeout`, or `The request did not finish within …`:
 
 ```bash
 # Increase to 30 seconds

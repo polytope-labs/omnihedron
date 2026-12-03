@@ -135,7 +135,8 @@ pub fn build_router(state: AppState) -> Router {
 	let mut app_router = Router::new()
 		.route("/", any(graphql_entry))
 		.route("/ws", any(graphql_entry))
-		.fallback(graphql_entry);
+		.fallback(graphql_entry)
+		.layer(middleware::from_fn(catch_panics));
 
 	// In-flight request tracking middleware
 	app_router =
@@ -177,9 +178,10 @@ pub fn build_router(state: AppState) -> Router {
 	if cfg.metrics {
 		infra_router = infra_router.route("/metrics", any(metrics_or_graphql));
 	}
+	let infra_router = infra_router.layer(middleware::from_fn(catch_panics));
 
 	// Infra routes get trace-level request tracing
-	infra_router = infra_router.layer(
+	let infra_router = infra_router.layer(
 		TraceLayer::new_for_http()
 			.make_span_with(|req: &axum::http::Request<_>| {
 				let request_id = &uuid::Uuid::new_v4().to_string()[..8];
@@ -222,6 +224,21 @@ async fn metrics_or_graphql(
 		metrics_handler(State(state)).await.into_response()
 	} else {
 		graphql_entry(State(state), req).await
+	}
+}
+
+/// A handler that panics still answers. Without this the task of the connection unwinds, and the
+/// client sees the connection close with no answer. The panic itself is logged by the hook of
+/// [`crate::logging::log_panics`]; nothing it held is kept, so the next request is served as usual.
+async fn catch_panics(req: axum::extract::Request, next: middleware::Next) -> Response {
+	use futures::FutureExt;
+	match std::panic::AssertUnwindSafe(next.run(req)).catch_unwind().await {
+		Ok(response) => response,
+		Err(_) => early(Reply::raw_json(
+			500,
+			r#"{"errors":[{"message":"Internal server error","extensions":{"code":"INTERNAL_SERVER_ERROR"}}]}"#
+				.into(),
+		)),
 	}
 }
 
@@ -268,7 +285,8 @@ async fn graphql_entry(State(state): State<AppState>, req: axum::extract::Reques
 		.and_then(|v| v.to_str().ok())
 		.and_then(|v| v.parse::<usize>().ok());
 	let header_str = |name| parts.headers.get(name).and_then(|v| v.to_str().ok());
-	// A compressed body is bounded after inflating; its own size only needs a sane cap.
+	// A compressed body is held in memory until it is inflated, and the limit applies to what it
+	// inflates to as well.
 	let compressed = header_str(header::CONTENT_ENCODING)
 		.is_some_and(|e| !e.trim().eq_ignore_ascii_case("identity"));
 	let cap = if compressed { COMPRESSED_BODY_CAP } else { BODY_LIMIT + 1 };
@@ -286,9 +304,8 @@ async fn graphql_entry(State(state): State<AppState>, req: axum::extract::Reques
 	};
 
 	if parts.method == Method::POST &&
-		let (Some(limit), Some(batch)) =
-			(state.cfg.query_batch_limit.filter(|l| *l > 0), payload.as_array()) &&
-		batch.len() > limit
+		let Some(batch) = payload.as_array() &&
+		batch.len() > state.cfg.batch_limit()
 	{
 		return early(Reply::raw_json(
 			500,
@@ -335,8 +352,11 @@ async fn graphql_entry(State(state): State<AppState>, req: axum::extract::Reques
 	response
 }
 
-/// Most bytes of a compressed request body that are read before it is refused.
-const COMPRESSED_BODY_CAP: usize = 8 * 1024 * 1024;
+/// Most bytes of a compressed request body that are read before it is refused: what a body may
+/// inflate to, and a kilobyte for the headers and framing of the compression, which adds a few
+/// bytes to a body it cannot make smaller. A longer one is not one a client has any reason to
+/// send, and every byte of it is one a client can park in memory for as long as it likes.
+const COMPRESSED_BODY_CAP: usize = BODY_LIMIT + 1024;
 
 /// Most bytes of a refused request body that are read and discarded, so that the client sees the
 /// refusal instead of a reset connection.
@@ -617,6 +637,148 @@ mod tests {
 	use tower::ServiceExt;
 
 	use super::*;
+
+	/// The whole router over a schema with one field and a pool that cannot connect: what is
+	/// decided before a statement runs can be tried without a database.
+	fn app(flags: &[&str]) -> Router {
+		use async_graphql::dynamic::{Field, FieldFuture, FieldValue, Object, TypeRef};
+
+		let args = ["omnihedron", "--name", "t"].into_iter().chain(flags.iter().copied());
+		let crate::config::Cli::Serve(cfg) = crate::config::Cli::try_parse_from(args).unwrap()
+		else {
+			panic!("a server command line");
+		};
+		let ok = Field::new("ok", TypeRef::named(TypeRef::INT), |_| {
+			FieldFuture::new(async { Ok(Some(FieldValue::value(1))) })
+		});
+		let schema = Schema::build("Query", None, None)
+			.register(Object::new("Query").field(ok))
+			.extension(crate::pipeline::ext::PipelineExtension)
+			.finish()
+			.unwrap();
+		build_router(AppState {
+			schema: Arc::new(RwLock::new(schema)),
+			cfg: Arc::new(*cfg),
+			pool: Arc::new(crate::db::unreachable_pool(10)),
+			metrics_handle: None,
+			schema_state: Arc::new(SchemaState::new("t".into(), 0)),
+			shutting_down: Default::default(),
+			in_flight: Default::default(),
+			apq: Default::default(),
+		})
+	}
+
+	async fn post(router: Router, encoding: Option<&str>, body: Vec<u8>) -> (StatusCode, String) {
+		let mut request = axum::http::Request::builder()
+			.method("POST")
+			.uri("/")
+			.header("content-type", "application/json");
+		if let Some(encoding) = encoding {
+			request = request.header("content-encoding", encoding);
+		}
+		let response = router.oneshot(request.body(Body::from(body)).unwrap()).await.unwrap();
+		let status = response.status();
+		let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		(status, String::from_utf8_lossy(&body).into_owned())
+	}
+
+	fn batch(n: usize) -> Vec<u8> {
+		serde_json::to_vec(&vec![serde_json::json!({ "query": "{ ok }" }); n]).unwrap()
+	}
+
+	const BATCH_LIMIT_EXCEEDED: &str = r#"{"errors":[{"message":"Batch query limit exceeded","extensions":{"code":"BAD_USER_INPUT"}}]}"#;
+
+	/// A batch has a limit without a flag, and the flag changes it. 0 is not "no limit".
+	#[tokio::test]
+	async fn a_batch_is_limited_by_default() {
+		let limit = crate::config::DEFAULT_QUERY_BATCH_LIMIT;
+		let (status, body) = post(app(&[]), None, batch(limit)).await;
+		assert_eq!(status, StatusCode::OK, "{body}");
+		let (status, body) = post(app(&[]), None, batch(limit + 1)).await;
+		assert_eq!(
+			(status, body.as_str()),
+			(StatusCode::INTERNAL_SERVER_ERROR, BATCH_LIMIT_EXCEEDED)
+		);
+		let (status, _) = post(app(&["--query-batch-limit", "3"]), None, batch(3)).await;
+		assert_eq!(status, StatusCode::OK);
+		let (status, body) = post(app(&["--query-batch-limit", "3"]), None, batch(4)).await;
+		assert_eq!(
+			(status, body.as_str()),
+			(StatusCode::INTERNAL_SERVER_ERROR, BATCH_LIMIT_EXCEEDED)
+		);
+		let (status, _) = post(app(&["--query-batch-limit", "0"]), None, batch(limit + 1)).await;
+		assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+	}
+
+	/// What is held in memory for a compressed body is what it may inflate to, not 8 MiB.
+	#[tokio::test]
+	async fn a_compressed_body_is_read_up_to_the_limit_and_a_little_over() {
+		use std::io::Write;
+		let gzip = |data: &[u8]| {
+			// Stored blocks: the body does not get smaller, as with data that does not compress.
+			let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+			e.write_all(data).unwrap();
+			e.finish().unwrap()
+		};
+		let json_of = |len: usize| {
+			let mut text = String::from(r#"{"query":"{ ok } #"#);
+			text.push_str(&"x".repeat(len - text.len() - 2));
+			text.push_str("\"}");
+			text.into_bytes()
+		};
+		// A body of the limit's size, compressed to not much over it, is served.
+		let at_the_limit = gzip(&json_of(BODY_LIMIT));
+		assert!(at_the_limit.len() > BODY_LIMIT && at_the_limit.len() <= COMPRESSED_BODY_CAP);
+		let (status, body) = post(app(&[]), Some("gzip"), at_the_limit).await;
+		assert_eq!((status, body.as_str()), (StatusCode::OK, "{\"data\":{\"ok\":1}}\n"));
+		// One that is larger than any such body is refused as soon as that many bytes are read,
+		// whether or not it would have inflated to less.
+		let too_long = gzip(&json_of(BODY_LIMIT + 2048));
+		assert!(too_long.len() > COMPRESSED_BODY_CAP);
+		let refused = r#"{"statusCode":413,"message":"request entity too large"}"#;
+		let (status, body) = post(app(&[]), Some("gzip"), too_long).await;
+		assert_eq!((status, body.as_str()), (StatusCode::PAYLOAD_TOO_LARGE, refused));
+		let (status, body) = post(app(&[]), Some("deflate"), vec![0; 4 * 1024 * 1024]).await;
+		assert_eq!((status, body.as_str()), (StatusCode::PAYLOAD_TOO_LARGE, refused));
+		// What inflates to more than the limit is still refused.
+		let bomb = {
+			let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+			e.write_all(&json_of(BODY_LIMIT + 1)).unwrap();
+			e.finish().unwrap()
+		};
+		assert!(bomb.len() < 1024);
+		let (status, _) = post(app(&[]), Some("gzip"), bomb).await;
+		assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+	}
+
+	/// A handler that panics is a 500 with a body, not a connection that closes, and the router
+	/// serves the next request.
+	#[tokio::test]
+	async fn a_panic_in_a_handler_is_answered_with_500() {
+		let router = Router::new()
+			.route(
+				"/",
+				any(|| async {
+					if true {
+						panic!("a handler failed");
+					}
+					"never"
+				}),
+			)
+			.route("/fine", any(|| async { "fine" }))
+			.layer(middleware::from_fn(catch_panics));
+		let request =
+			|uri: &str| axum::http::Request::builder().uri(uri).body(Body::empty()).unwrap();
+		let response = router.clone().oneshot(request("/")).await.unwrap();
+		assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+		let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		assert_eq!(
+			std::str::from_utf8(&body).unwrap(),
+			r#"{"errors":[{"message":"Internal server error","extensions":{"code":"INTERNAL_SERVER_ERROR"}}]}"#
+		);
+		let response = router.oneshot(request("/fine")).await.unwrap();
+		assert_eq!(response.status(), StatusCode::OK);
+	}
 
 	/// Mirrors the layering in `build_router`, exposing the computed labels as
 	/// response headers instead of recording them.

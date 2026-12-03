@@ -306,11 +306,11 @@ Each flag can be set on the command line, by `SUBQL_QUERY_<FLAG>` as in the Type
 | `--aggregate` | `OMNIHEDRON_AGGREGATE` | on | Enable the aggregate functions |
 | `--unsafe` | `OMNIHEDRON_UNSAFE` | off | Remove the default page size. Alias: `--unsafe-mode`. |
 | `--query-limit` | `OMNIHEDRON_QUERY_LIMIT` | `100` | Largest page a connection returns |
-| `--query-batch-limit` | `OMNIHEDRON_QUERY_BATCH_LIMIT` | unlimited | Max queries per batch |
+| `--query-batch-limit` | `OMNIHEDRON_QUERY_BATCH_LIMIT` | `50` | Max queries per batch |
 | `--query-depth-limit` | `OMNIHEDRON_QUERY_DEPTH_LIMIT` | unlimited | Max field nesting depth |
 | `--query-alias-limit` | `OMNIHEDRON_QUERY_ALIAS_LIMIT` | unlimited | Max field aliases |
 | `--query-complexity` | `OMNIHEDRON_QUERY_COMPLEXITY` | unlimited | Max query complexity score |
-| `--query-timeout` | `OMNIHEDRON_QUERY_TIMEOUT` | `10000` | Statement timeout (ms) |
+| `--query-timeout` | `OMNIHEDRON_QUERY_TIMEOUT` | `10000` | Statement timeout (ms); a request has three times this |
 | `--max-connection` | `OMNIHEDRON_MAX_CONNECTION` | `10` | PostgreSQL pool size |
 | `--indexer` | `OMNIHEDRON_INDEXER` | none | Indexer API URL for metadata fallback |
 | `--dictionary-optimisation` | `OMNIHEDRON_DICTIONARY_OPTIMISATION` | off | Treat any `orderBy` as unique |

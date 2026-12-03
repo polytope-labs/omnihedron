@@ -115,6 +115,17 @@ Limits on one request
 - A full-text `search` has at most 500 characters and nests groups at most 16 deep. The
   `pg-tsquery` parser it is ported from has no limit, and a search of a few kilobytes took it
   minutes, or overflowed its stack.
+- A request has three times `--query-timeout` to finish, and is cancelled with HTTP 500 after that;
+  the operations of a batch share that time. A request takes its pool connection when its first
+  statement runs, so one that is refused, or asks nothing of the database, never waits for one.
+- A batch has at most 50 operations when `--query-batch-limit` is not given or is `0`, and its
+  operations run four at a time, at most half the pool. The TypeScript service has no default
+  limit, and reads `0` as none.
+- A compressed request body is read up to 101,376 bytes before it is inflated, instead of 8 MiB.
+  The persisted-query store holds at most 16 MiB and drops the query used longest ago, instead of
+  holding 10,000 queries and dropping any one.
+- A handler that panics answers HTTP 500, and the panic goes to the log (`--log-path`,
+  `--output-fmt`) instead of stderr.
 - The variables of one operation report at most 50 errors, then
   `Too many errors processing variables, error limit reached. Execution aborted.`, as graphql-js
   does. An error quotes at most 200 characters of a value; the TypeScript service quotes all of it.

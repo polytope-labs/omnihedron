@@ -64,6 +64,7 @@ fn main() -> anyhow::Result<()> {
 
 async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 	setup_logging(&cfg)?;
+	logging::log_panics();
 
 	info!(version = env!("CARGO_PKG_VERSION"), "Starting omnihedron");
 
