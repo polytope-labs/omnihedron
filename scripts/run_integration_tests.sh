@@ -30,8 +30,11 @@ source "$PROJECT_ROOT/.env.test"
 TEST_EXIT_CODE=0
 RUST_SERVICE_URL=http://localhost:3000 \
 TS_SERVICE_URL=http://localhost:3001 \
+RUST_EDGE_URL=http://localhost:3002 \
+TS_EDGE_URL=http://localhost:3003 \
+REQUIRE_SERVICES=1 \
 SCHEMA_NAME="$SCHEMA_NAME" \
-  cargo test --test integration_test -- --nocapture 2>&1 || TEST_EXIT_CODE=$?
+  cargo test --tests 2>&1 || TEST_EXIT_CODE=$?
 
 # Step 4: Stop services
 echo ""

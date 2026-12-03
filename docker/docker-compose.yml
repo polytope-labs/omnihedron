@@ -26,15 +26,17 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      PGHOST: postgres
+      PGUSER: postgres
       PGPASSWORD: postgres
+      PGDATABASE: indexer
     volumes:
-      - ../tests/fixtures/test_db.sql:/tmp/test_db.sql:ro
-      - ../tests/fixtures/type_coverage.sql:/tmp/type_coverage.sql:ro
+      - ../tests/fixtures:/fixtures:ro
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         set -e
-        COUNT=$$(psql -h postgres -U postgres -d indexer -t -c \
+        COUNT=$$(psql -t -c \
           "SELECT COUNT(*) FROM information_schema.tables \
            WHERE table_schema NOT IN ('public','information_schema','pg_catalog') \
            AND table_schema NOT LIKE 'pg_%';" | tr -d '[:space:]')
@@ -42,8 +44,7 @@ services:
           echo "==> DB already loaded ($$COUNT tables). Skipping."
         else
           echo "==> Loading fixture data..."
-          psql -h postgres -U postgres -d indexer -f /tmp/test_db.sql
-          psql -h postgres -U postgres -d indexer -f /tmp/type_coverage.sql
+          sh /fixtures/load.sh
           echo "==> Fixture loaded."
         fi
     restart: "no"
@@ -66,6 +67,24 @@ services:
     command: ["--name", "${SCHEMA_NAME:-app}", "--port", "3001", "--unsafe"]
     restart: unless-stopped
 
+  # ── TypeScript @subql/query for the `edge` schema ─────────────────────────────
+  subql-query-ts-edge:
+    image: subquerynetwork/subql-query:latest
+    container_name: subql-query-ts-edge
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: postgres
+      DB_PASS: postgres
+      DB_DATABASE: indexer
+    ports:
+      - "3003:3003"
+    command: ["--name", "edge", "--port", "3003", "--unsafe"]
+    restart: unless-stopped
+
   # ── Rust omnihedron ───────────────────────────────────────────────────────────
   omnihedron:
     build:
@@ -85,9 +104,33 @@ services:
       OMNIHEDRON_LOG_LEVEL: debug
     ports:
       - "3000:3000"
-    command: ["--name", "${SCHEMA_NAME:-app}", "--port", "3000", "--unsafe-mode"]
+    command: ["--name", "${SCHEMA_NAME:-app}", "--port", "3000", "--unsafe"]
     healthcheck:
       test: ["CMD", "omnihedron", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+
+  # ── Rust omnihedron for the `edge` schema ─────────────────────────────────────
+  omnihedron-edge:
+    image: omnihedron:latest
+    container_name: omnihedron-edge
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: postgres
+      DB_PASS: postgres
+      DB_DATABASE: indexer
+    ports:
+      - "3002:3002"
+    command: ["--name", "edge", "--port", "3002", "--unsafe"]
+    healthcheck:
+      test: ["CMD", "omnihedron", "healthcheck", "--port", "3002"]
       interval: 10s
       timeout: 5s
       retries: 3

@@ -23,7 +23,9 @@ SET row_security = off;
 -- Name: app; Type: SCHEMA; Schema: -; Owner: -
 --
 
-CREATE EXTENSION IF NOT EXISTS btree_gist;
+-- The GiST indexes below cover plain columns together with `_block_range`; that needs btree_gist.
+-- The schema is named because this dump runs with an empty search_path.
+CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;
 
 CREATE SCHEMA app;
 

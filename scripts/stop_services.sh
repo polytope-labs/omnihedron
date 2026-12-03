@@ -15,8 +15,11 @@ for arg in "$@"; do
 done
 
 echo "==> Stopping query services..."
-docker compose -f docker/docker-compose.yml stop omnihedron subql-query-ts 2>/dev/null || true
-docker compose -f docker/docker-compose.yml rm -f omnihedron subql-query-ts 2>/dev/null || true
+SERVICES="omnihedron omnihedron-edge subql-query-ts subql-query-ts-edge"
+# shellcheck disable=SC2086
+docker compose -f docker/docker-compose.yml stop $SERVICES 2>/dev/null || true
+# shellcheck disable=SC2086
+docker compose -f docker/docker-compose.yml rm -f $SERVICES 2>/dev/null || true
 
 if [ "$WITH_DB" = true ]; then
   echo "==> Stopping PostgreSQL..."
