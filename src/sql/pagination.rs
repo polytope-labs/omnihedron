@@ -158,11 +158,16 @@ pub fn cursor_condition(
 		return Ok("false".to_string());
 	}
 
-	// Values past the last term are ignored; only referenced ones may be bound.
+	// Values past the last term are ignored; only referenced ones may be bound. A `null` is
+	// written as `NULL` rather than bound: a bound null has the type of text, which no other
+	// type accepts.
 	let placeholders: Vec<String> = values
 		.iter()
 		.take(ordering.terms.len())
-		.map(|v| params.push(cursor_param(v)))
+		.map(|v| match cursor_param(v) {
+			Value::Null => "NULL".to_string(),
+			param => params.push(param),
+		})
 		.collect();
 	let value_sql = |i: usize| placeholders.get(i).map_or("NULL", String::as_str);
 
@@ -178,7 +183,13 @@ pub fn cursor_condition(
 
 	let own: Vec<String> =
 		ordering.prefix.iter().map(|p| format!("'{}'", p.replace('\'', "''"))).collect();
-	let theirs: Vec<String> = prefixes.iter().map(|p| params.push(cursor_param(p))).collect();
+	let theirs: Vec<String> = prefixes
+		.iter()
+		.map(|p| match cursor_param(p) {
+			Value::Null => "NULL".to_string(),
+			param => params.push(param),
+		})
+		.collect();
 	Ok(format!("((({}) = ({})) AND ({filter}))", own.join(", "), theirs.join(", ")))
 }
 
@@ -307,6 +318,16 @@ mod tests {
 		let mut params = Params::default();
 		let sql = cursor_condition(&ordering, &json!(["x_asc", [1]]), true, &mut params).unwrap();
 		assert!(sql.contains("t.b > NULL"), "{sql}");
+	}
+
+	#[test]
+	fn a_null_in_the_cursor_is_not_bound() {
+		let ordering = ord(&[("t.a", true), ("t.b", true)]);
+		let mut params = Params::default();
+		let sql =
+			cursor_condition(&ordering, &json!(["x_asc", [null, 2]]), true, &mut params).unwrap();
+		assert!(sql.contains("t.a > NULL"), "{sql}");
+		assert_eq!(params.into_vec(), vec![json!("2"), json!("x_asc")]);
 	}
 
 	#[test]
