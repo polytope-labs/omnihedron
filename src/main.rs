@@ -167,6 +167,7 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 		shutting_down: shutting_down.clone(),
 		in_flight: in_flight.clone(),
 		apq: Default::default(),
+		database_check: Default::default(),
 	});
 
 	let shutdown_signal = {

@@ -25,7 +25,7 @@ Omnihedron is a high-performance Rust GraphQL query service for SubQuery Network
 | `/` | `GET` | GraphQL query in the URL (`?query=…`) |
 | `/` | `GET` from a browser | GraphiQL playground (when `--playground` enabled) |
 | `/` and `/ws` | WebSocket | Subscriptions (when `--subscription` enabled) |
-| `/health` | `GET` | Liveness probe (checks DB connectivity, returns pool stats, and says whether the schema is stale and why) |
+| `/health` | `GET` | Liveness probe (checks DB connectivity, returns pool stats, and says whether the schema is stale and why). The check of the database is at most a second old, however often it is asked. |
 | `/metrics` | `GET` | Prometheus metrics (when `--metrics` enabled, which is the default) |
 | `/.well-known/apollo/server-health` | `GET` | Apollo Server's health check, answers `{"status":"pass"}` |
 

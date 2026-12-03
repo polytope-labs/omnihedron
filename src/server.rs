@@ -47,7 +47,7 @@ use axum::{
 	response::{Html, IntoResponse, Json, Response},
 	routing::any,
 };
-use tokio::sync::RwLock;
+use tokio::sync::{OnceCell, RwLock};
 use tower_http::{
 	compression::{
 		CompressionLayer,
@@ -85,6 +85,49 @@ pub struct AppState {
 	pub in_flight: Arc<AtomicUsize>,
 	/// Persisted queries registered by clients.
 	pub apq: Arc<ApqCache>,
+	/// What the last check of the database for `/health` found.
+	pub database_check: Arc<DatabaseCheck>,
+}
+
+/// How long what `/health` found in the database is kept. A load balancer asks every few seconds,
+/// and anyone may ask as often as they like, and each answer used to take a pool connection and run
+/// a catalog query.
+const HEALTH_TTL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What `/health` learns from the database: whether it answered, with how many tables, and how
+/// long that took.
+#[derive(Clone, Copy)]
+struct Checked {
+	up: bool,
+	tables: Option<usize>,
+	latency_ms: f64,
+}
+
+/// The check of the database for `/health`, kept for [`HEALTH_TTL`]. Callers that come while it is
+/// being made wait for that one answer, and none holds a lock while it waits.
+#[derive(Default)]
+pub struct DatabaseCheck(std::sync::Mutex<Option<(tokio::time::Instant, Arc<OnceCell<Checked>>)>>);
+
+impl DatabaseCheck {
+	/// The last check, or the one `check` makes when it is older than [`HEALTH_TTL`] or there is
+	/// none.
+	async fn get<Fut: std::future::Future<Output = Checked>>(
+		&self,
+		check: impl FnOnce() -> Fut,
+	) -> Checked {
+		let entry = {
+			let mut last = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+			match last.as_ref() {
+				Some((at, entry)) if at.elapsed() <= HEALTH_TTL => entry.clone(),
+				_ => {
+					let entry = Arc::new(OnceCell::new());
+					*last = Some((tokio::time::Instant::now(), entry.clone()));
+					entry
+				},
+			}
+		};
+		*entry.get_or_init(check).await
+	}
 }
 
 /// Apollo's health check path; it answers for itself and everything below it.
@@ -471,22 +514,31 @@ async fn health_handler(State(state): State<AppState>) -> Response {
 	let reload = schema_state.snapshot();
 
 	// Single DB round-trip: connectivity check + schema staleness detection
-	let db_start = std::time::Instant::now();
-	let (db_ok, tables_now) = match tokio::time::timeout(std::time::Duration::from_secs(2), async {
-		let client = state.pool.get().await.map_err(|_| ())?;
-		// Count the same set of tables the schema was built from. Counting
-		// every table would never match: introspection leaves out SubQuery's
-		// internal tables.
-		crate::introspection::count_tables(&client, &schema_state.schema_name)
+	let Checked { up: db_ok, tables: tables_now, latency_ms: db_latency_ms } = state
+		.database_check
+		.get(|| async {
+			let started = std::time::Instant::now();
+			let found = match tokio::time::timeout(std::time::Duration::from_secs(2), async {
+				let client = state.pool.get().await.map_err(|_| ())?;
+				// Count the same set of tables the schema was built from. Counting
+				// every table would never match: introspection leaves out SubQuery's
+				// internal tables.
+				crate::introspection::count_tables(&client, &schema_state.schema_name)
+					.await
+					.map_err(|_| ())
+			})
 			.await
-			.map_err(|_| ())
-	})
-	.await
-	{
-		Ok(Ok(current_count)) => (true, Some(current_count)),
-		_ => (false, None),
-	};
-	let db_latency_ms = db_start.elapsed().as_secs_f64() * 1000.0;
+			{
+				Ok(Ok(count)) => Some(count),
+				_ => None,
+			};
+			Checked {
+				up: found.is_some(),
+				tables: found,
+				latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+			}
+		})
+		.await;
 
 	// The schema is stale when a reload has failed since it was built, or when the database has
 	// another number of tables than it was built from. Either way, say why.
@@ -728,6 +780,7 @@ mod tests {
 			shutting_down: Default::default(),
 			in_flight: Default::default(),
 			apq: Default::default(),
+			database_check: Default::default(),
 		};
 		(build_router(state.clone()), state)
 	}
@@ -826,6 +879,31 @@ mod tests {
 		let status = response.status();
 		let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		(status, String::from_utf8_lossy(&body).into_owned())
+	}
+
+	/// `GET /health` asks the database once a second, however often it is asked, and the callers
+	/// that come while it is asked share the one answer.
+	#[tokio::test(start_paused = true)]
+	async fn the_database_is_checked_once_a_second_whoever_asks() {
+		use std::{sync::atomic::AtomicUsize, time::Duration};
+		let (check, made) = (DatabaseCheck::default(), AtomicUsize::new(0));
+		let ask = || {
+			check.get(|| async {
+				made.fetch_add(1, Ordering::SeqCst);
+				tokio::time::sleep(Duration::from_millis(50)).await;
+				Checked { up: true, tables: Some(3), latency_ms: 50.0 }
+			})
+		};
+		let answers = futures::future::join_all((0..20).map(|_| ask())).await;
+		assert!(answers.iter().all(|a| a.up && a.tables == Some(3)));
+		assert_eq!(made.load(Ordering::SeqCst), 1);
+		// Within the second it is not asked again, after it it is.
+		tokio::time::advance(Duration::from_millis(900)).await;
+		ask().await;
+		assert_eq!(made.load(Ordering::SeqCst), 1);
+		tokio::time::advance(Duration::from_millis(200)).await;
+		ask().await;
+		assert_eq!(made.load(Ordering::SeqCst), 2);
 	}
 
 	/// Past its bound the server answers 503 at once, whichever way a GraphQL request came in, and

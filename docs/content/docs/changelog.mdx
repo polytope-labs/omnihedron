@@ -342,6 +342,8 @@ Limits on one request
   is an `error`. What the log is given from a request (the message of PostgreSQL, which quotes the
   value, the query of `--query-explain`) is written escaped, so a line break or an escape
   character in it cannot forge a line of the log.
+- `GET /health` reads the database once a second at most, however often it is asked. Every call
+  took a pool connection and ran a catalog query, for anyone who asked.
 - The cursor of a `bigint` or `numeric` term keeps every digit: it was read through a double,
   so rows whose values differ beyond the 17th digit looked alike to the next page. The value is
   written as text when a double cannot hold it, and as the number the TypeScript service writes
