@@ -324,8 +324,8 @@ mod tests {
 			columns: columns.iter().map(|(n, t)| column(n, t)).collect(),
 			primary_keys: vec![pk.to_string()],
 			foreign_keys: fks,
-			unique_constraints: vec![],
 			is_historical: true,
+			..Default::default()
 		}
 	}
 
@@ -337,7 +337,7 @@ mod tests {
 			foreign_column: "id".to_string(),
 			smart_tags: SmartTags {
 				foreign_field_name: tag.map(str::to_string),
-				single_foreign_field_name: None,
+				..Default::default()
 			},
 		}
 	}

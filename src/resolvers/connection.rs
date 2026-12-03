@@ -528,8 +528,7 @@ mod tests {
 			pg_type: "text".to_string(),
 			udt_name: "text".to_string(),
 			is_nullable: true,
-			ordinal_position: 1,
-			enum_display_name: None,
+			..Default::default()
 		};
 		TableInfo {
 			name: "t".to_string(),
