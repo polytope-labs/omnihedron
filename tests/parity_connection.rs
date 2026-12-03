@@ -229,8 +229,8 @@ async fn f02_page_walks_over_every_kind_of_ordering() {
 				let rows =
 					edge.same_walk("events", "events", &[], order, size, backwards).await;
 				// A NULL sort value cannot be compared with a cursor, so a walk over a column that
-				// has NULLs (`grp`, `label`) leaves those rows out, on both services.
-				if order.contains("GRP") || order.contains("LABEL") {
+				// has NULLs (`grp`, `label`, the owner's `rank`) leaves those rows out, on both services.
+				if ["GRP", "LABEL", "RANK"].iter().any(|c| order.contains(c)) {
 					assert!(rows > 0 && rows <= 250, "'{order}'");
 				} else {
 					assert_eq!(rows, 250, "'{order}' must visit every row once");
@@ -251,7 +251,11 @@ async fn f02_page_walks_over_every_kind_of_ordering() {
 					backwards,
 				)
 				.await;
-			assert_eq!(rows, 230);
+			if order.contains("GRP") || order.contains("LABEL") {
+				assert!(rows > 0 && rows <= 230, "'{order}'");
+			} else {
+				assert_eq!(rows, 230, "'{order}'");
+			}
 		}
 	}
 }
