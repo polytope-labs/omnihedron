@@ -98,10 +98,13 @@ impl PgKind {
 		matches!(
 			self,
 			Self::Int2 |
-				Self::Int4 | Self::Int8 |
-				Self::Float4 | Self::Float8 |
+				Self::Int4 |
+				Self::Int8 |
+				Self::Float4 |
+				Self::Float8 |
 				Self::Numeric |
-				Self::Oid | Self::Money |
+				Self::Oid |
+				Self::Money |
 				Self::Reg(_)
 		)
 	}

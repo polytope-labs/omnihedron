@@ -371,7 +371,8 @@ fn word_ordinal(cs: &[char], i: usize, upper: bool) -> Option<usize> {
 		// `(?=\b|[A-Z_])` (lower) or `(?=\b|[a-z_])` (upper); `\b` is ASCII.
 		let ends_word = cs.get(end).is_none_or(|&c| {
 			!(c.is_ascii_alphanumeric() || c == '_') ||
-				c == '_' || if upper { c.is_ascii_lowercase() } else { c.is_ascii_uppercase() }
+				c == '_' ||
+				if upper { c.is_ascii_lowercase() } else { c.is_ascii_uppercase() }
 		});
 		ends_word.then_some(end)
 	})
