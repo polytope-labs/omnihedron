@@ -30,6 +30,7 @@ use async_graphql::{Value as GqlValue, dynamic::*};
 use serde_json::Value;
 
 use crate::{
+	pipeline::shape::lookahead,
 	resolvers,
 	schema::inflector::{table_to_type_name, to_pascal_case},
 	sql::{
@@ -217,6 +218,9 @@ fn having_filter(kind: HavingKind) -> InputObject {
 /// The `aggregates` and `groupedAggregates` fields for a connection of this table. Every kind
 /// of connection of the table (root, nested, many-to-many, search) carries both; the
 /// resolvers need only the connection's `_agg_ctx`.
+///
+/// PostGraphile computes the aggregates inside the root field's one SQL statement, so a failure
+/// here (`avg` of a type that has none, `having` without `groupBy`) fails the root field.
 pub fn connection_fields(at: Arc<AggregateTable>) -> Vec<Field> {
 	let container = container_name(&at);
 	let aggregates = {
@@ -224,7 +228,9 @@ pub fn connection_fields(at: Arc<AggregateTable>) -> Vec<Field> {
 		Field::new("aggregates", TypeRef::named(&container), move |ctx| {
 			let at = at.clone();
 			FieldFuture::new(async move {
-				let value = resolvers::aggregates::resolve_aggregates(&ctx, &at).await?;
+				let value = resolvers::aggregates::resolve_aggregates(&ctx, &at)
+					.await
+					.map_err(lookahead)?;
 				Ok(Some(FieldValue::owned_any(value)))
 			})
 		})
@@ -239,8 +245,9 @@ pub fn connection_fields(at: Arc<AggregateTable>) -> Vec<Field> {
 				move |ctx| {
 					let at = at.clone();
 					FieldFuture::new(async move {
-						let groups =
-							resolvers::aggregates::resolve_grouped_aggregates(&ctx, &at).await?;
+						let groups = resolvers::aggregates::resolve_grouped_aggregates(&ctx, &at)
+							.await
+							.map_err(lookahead)?;
 						Ok(Some(FieldValue::list(groups.into_iter().map(FieldValue::owned_any))))
 					})
 				}

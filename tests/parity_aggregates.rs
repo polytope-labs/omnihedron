@@ -573,6 +573,25 @@ async fn f20_what_ts_rejects() {
 	.await;
 }
 
+/// PostGraphile computes the aggregates in the root field's one statement, so a database error
+/// in them fails the root field: it is `null`, the error has its path and PostgreSQL's message.
+#[tokio::test]
+async fn a_failing_aggregate_fails_the_root_field() {
+	let Some(p) = Pair::app() else { return };
+	for (name, gql) in [
+		("avg of oid", "{ typeCoverages { nodes { id } aggregates { average { colOid } } } }"),
+		("group by json", "{ typeCoverages { groupedAggregates(groupBy: [COL_JSON]) { keys } } }"),
+		(
+			"the sibling root field still answers",
+			"{ a: testAuthors(first: 1) { totalCount } b: typeCoverages { aggregates { sum { colOid } } } }",
+		),
+	] {
+		let resp = p.same(name, gql).await;
+		assert!(has_graphql_errors(&resp), "'{name}' must fail: {resp}");
+		p.same_data_and_messages(name, gql).await;
+	}
+}
+
 /// F21: `groupBy` is resolved through the real column name, so camelCase columns work.
 #[tokio::test]
 async fn f21_camel_case_column_group_by() {

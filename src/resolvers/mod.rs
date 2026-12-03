@@ -48,9 +48,11 @@ pub fn pg_error_detail(e: &tokio_postgres::Error) -> String {
 	}
 }
 
-/// Convert a `tokio_postgres::Error` into an `async_graphql::Error` with a
-/// human-readable message extracted from the underlying `DbError`.
+/// Convert a `tokio_postgres::Error` into an `async_graphql::Error`. The message is PostgreSQL's
+/// own, with nothing added, which is what the TypeScript service sends.
 pub fn pg_to_gql_error(e: tokio_postgres::Error) -> async_graphql::Error {
-	let detail = pg_error_detail(&e);
-	async_graphql::Error::new(format!("db error: {detail}"))
+	async_graphql::Error::new(match e.as_db_error() {
+		Some(db) => db.message().to_string(),
+		None => e.to_string(),
+	})
 }
