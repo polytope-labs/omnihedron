@@ -48,9 +48,11 @@ Roughly ordered from highest impact to diminishing returns:
 
 Omnihedron supports `DB_HOST_READ`. Point read traffic at a replica to offload the primary. The primary only needs to handle writes from the indexer. This is probably the **single biggest win** for scaling.
 
+The replica is used when subscriptions are off. With `--subscription`, every connection goes to `DB_HOST`.
+
 ### 2. Add database indexes
 
-Omnihedron generates `WHERE` clauses from filters. Without an index on the filtered column, Postgres does a sequential scan. Use `--query-explain` to identify slow queries, then:
+Omnihedron generates `WHERE` clauses from filters. Without an index on the filtered column, Postgres does a sequential scan. Run with `--query-explain` to log every SQL statement, run a slow one through `EXPLAIN ANALYZE`, then:
 
 ```sql
 CREATE INDEX CONCURRENTLY ON "app"."transfers" ("chain");
@@ -65,7 +67,9 @@ Don't blindly crank up `--max-connection`. On a 4-core Postgres box, 10–15 con
 
 ### 4. Put a cache in front
 
-Omnihedron sets `Cache-Control: public, max-age=5` on responses. Put a CDN or reverse proxy (nginx, Varnish, Cloudflare) in front of it. For read-heavy workloads where data updates every few seconds, a 5-second cache eliminates the vast majority of redundant queries.
+Omnihedron sets `Cache-Control: max-age=5, public` on the response to a single successful query. A batch, or a response with errors, has no such header. Put a CDN or reverse proxy (nginx, Varnish, Cloudflare) in front of it. For read-heavy workloads where data updates every few seconds, a 5-second cache eliminates the vast majority of redundant queries.
+
+Queries can be sent as `GET /?query=…`, which is the form caches handle most easily.
 
 ### 5. Tune Tokio worker threads
 
@@ -73,7 +77,7 @@ Omnihedron sets `Cache-Control: public, max-age=5` on responses. Put a CDN or re
 TOKIO_WORKER_THREADS=8
 ```
 
-Tokio defaults to one thread per CPU core. On many-core machines this wastes memory on idle thread stacks (128 cores × 2MB = 256MB). For a Postgres-bound service, 8–16 threads is plenty since most time is spent waiting on I/O.
+Tokio defaults to one thread per CPU core. Each worker thread has its own stack, of up to 8 MiB. On many-core machines this wastes memory on threads the service does not need. For a Postgres-bound service, 8–16 threads is plenty since most time is spent waiting on I/O.
 
 ### 6. PostgreSQL server tuning
 

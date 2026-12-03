@@ -3,39 +3,98 @@ title: Configuration
 description: CLI flags, environment variables, and database settings
 ---
 
-All CLI flags accept environment variables with the `OMNIHEDRON_` prefix.
+omnihedron takes the same command line and environment as the TypeScript `@subql/query` service. It also has a few flags of its own.
 
 ## CLI flags
 
 | Flag | Env var | Default | Description |
 |---|---|---|---|
-| `--name` / `-n` | `OMNIHEDRON_NAME` | required | PostgreSQL schema name |
-| `--port` / `-p` | `OMNIHEDRON_PORT` | `3000` | HTTP port |
-| `--playground` | `OMNIHEDRON_PLAYGROUND` | off | Enable GraphiQL UI |
+| `--name` / `-n` | `OMNIHEDRON_NAME` | required | Project name: the PostgreSQL schema, or a name in `public.subqueries` |
+| `--port` / `-p` | `OMNIHEDRON_PORT` | first free port from 3000 to 3010 | HTTP port |
+| `--playground` | `OMNIHEDRON_PLAYGROUND` | off | Serve the GraphiQL page to browsers |
 | `--subscription` | `OMNIHEDRON_SUBSCRIPTION` | off | Enable WebSocket subscriptions |
-| `--aggregate` | `OMNIHEDRON_AGGREGATE` | on | Enable aggregation queries |
-| `--unsafe-mode` | `OMNIHEDRON_UNSAFE` | off | Disable all query limits |
-| `--query-limit` | `OMNIHEDRON_QUERY_LIMIT` | `100` | Max records per query |
-| `--query-batch-limit` | `OMNIHEDRON_QUERY_BATCH_LIMIT` | — | Max queries in a single batch request |
-| `--query-depth-limit` | `OMNIHEDRON_QUERY_DEPTH_LIMIT` | — | Max query nesting depth |
-| `--query-alias-limit` | `OMNIHEDRON_QUERY_ALIAS_LIMIT` | — | Max field aliases per query |
-| `--query-complexity` | `OMNIHEDRON_QUERY_COMPLEXITY` | — | Max query complexity score |
-| `--query-timeout` | `OMNIHEDRON_QUERY_TIMEOUT` | `10000` | Query timeout in ms |
+| `--aggregate` | `OMNIHEDRON_AGGREGATE` | on | Enable the aggregate functions (`sum`, `min`, `average`, …) |
+| `--unsafe` | `OMNIHEDRON_UNSAFE` | off | Remove the default page size. Alias: `--unsafe-mode`. |
+| `--query-limit` | `OMNIHEDRON_QUERY_LIMIT` | `100` | Largest page a connection returns |
+| `--query-batch-limit` | `OMNIHEDRON_QUERY_BATCH_LIMIT` | — | Most operations in one batch request |
+| `--query-depth-limit` | `OMNIHEDRON_QUERY_DEPTH_LIMIT` | — | Deepest field nesting |
+| `--query-alias-limit` | `OMNIHEDRON_QUERY_ALIAS_LIMIT` | — | Most aliased fields in one document |
+| `--query-complexity` | `OMNIHEDRON_QUERY_COMPLEXITY` | — | Highest complexity score |
+| `--query-timeout` | `OMNIHEDRON_QUERY_TIMEOUT` | `10000` | Statement timeout in ms |
 | `--max-connection` | `OMNIHEDRON_MAX_CONNECTION` | `10` | PostgreSQL pool size |
-| `--disable-hot-schema` | `OMNIHEDRON_DISABLE_HOT_SCHEMA` | off | Disable schema hot reload |
-| `--sl-keep-alive-interval` | `OMNIHEDRON_SL_KEEP_ALIVE_INTERVAL` | `180000` | Schema listener keep-alive interval in ms |
-| `--metrics` | `OMNIHEDRON_METRICS` | on | Enable Prometheus metrics endpoint at `/metrics` |
-| `--shutdown-timeout` | `OMNIHEDRON_SHUTDOWN_TIMEOUT` | `30` | Graceful shutdown timeout in seconds |
-| `--dictionary-optimisation` | `OMNIHEDRON_DICTIONARY_OPTIMISATION` | off | Enable dictionary optimisation for distinct queries |
-| `--query-explain` | `OMNIHEDRON_QUERY_EXPLAIN` | off | Log SQL EXPLAIN output |
-| `--indexer` | `OMNIHEDRON_INDEXER` | — | Metadata HTTP fallback URL |
+| `--disable-hot-schema` | `OMNIHEDRON_DISABLE_HOT_SCHEMA` | off | Do not reload the schema when the indexer changes it |
+| `--sl-keep-alive-interval` | `OMNIHEDRON_SL_KEEP_ALIVE_INTERVAL` | `180000` | Keep-alive interval of the schema listener, in ms |
+| `--metrics` | `OMNIHEDRON_METRICS` | on | Serve Prometheus metrics at `/metrics` |
+| `--shutdown-timeout` | `OMNIHEDRON_SHUTDOWN_TIMEOUT` | `30` | Seconds to wait for running requests on shutdown |
+| `--dictionary-optimisation` | `OMNIHEDRON_DICTIONARY_OPTIMISATION` | off | Treat any `orderBy` as unique, so no primary key is added to the `ORDER BY` |
+| `--no-historical` | `OMNIHEDRON_NO_HISTORICAL` | off | Skip the `_block_range` condition and the historical argument |
+| `--query-explain` | `OMNIHEDRON_QUERY_EXPLAIN` | off | Log every GraphQL query and every SQL statement at info level |
+| `--indexer` | `OMNIHEDRON_INDEXER` | — | Indexer URL, used for `_metadata` when the schema has no metadata table |
 | `--pg-ca` | `OMNIHEDRON_PG_CA` | — | Path to PostgreSQL CA certificate |
 | `--pg-key` | `OMNIHEDRON_PG_KEY` | — | Path to PostgreSQL client key |
 | `--pg-cert` | `OMNIHEDRON_PG_CERT` | — | Path to PostgreSQL client certificate |
-| `--log-level` | `OMNIHEDRON_LOG_LEVEL` | `info` | `fatal\|error\|warn\|info\|debug\|trace` |
+| `--log-level` | `OMNIHEDRON_LOG_LEVEL` | `info` | `fatal\|error\|warn\|info\|debug\|trace\|silent` |
 | `--output-fmt` | `OMNIHEDRON_OUTPUT_FMT` | `colored` | `json\|colored` |
-| `--log-path` | `OMNIHEDRON_LOG_PATH` | — | Path to log file |
-| `--log-rotate` | `OMNIHEDRON_LOG_ROTATE` | off | Enable log file rotation |
+| `--log-path` | `OMNIHEDRON_LOG_PATH` | — | Write the log to this file instead of stdout |
+| `--log-rotate` | `OMNIHEDRON_LOG_ROTATE` | off | Rotate the log file daily or at 1 GiB, and keep seven files |
+
+`--metrics`, `--shutdown-timeout`, `--no-historical` and the `--unsafe-mode` alias exist only in omnihedron. Every other flag is also a flag of the TypeScript service.
+
+### What `--unsafe` does
+
+- Without it, a connection queried with neither `first` nor `last` returns at most `--query-limit` rows.
+- With it, such a connection returns every row.
+- An explicit `first` or `last` is capped at `--query-limit` in both modes.
+- The depth, alias, complexity and batch limits apply in both modes, when they are set.
+
+### How the command line is read
+
+The command line is read the way yargs reads it in the TypeScript service.
+
+| Spelling | Result |
+|---|---|
+| `--flag`, `--flag=true`, `--flag true` | on |
+| `--flag=false`, `--flag false`, `--no-flag` | off |
+| `--flag=1`, `--flag=yes`, `--flag=TRUE` | off. Only the exact text `true` is true. |
+| `--queryLimit 50` | same as `--query-limit 50` |
+| an unknown option or a stray word | ignored |
+| the same option twice | the last one wins |
+
+## Environment variables
+
+### Where a setting comes from
+
+Each flag can be set in three ways. The first one found wins.
+
+1. The command line.
+2. `SUBQL_QUERY_<FLAG>`, as the TypeScript service reads it. `--query-limit` is `SUBQL_QUERY_QUERY_LIMIT`.
+3. `OMNIHEDRON_<FLAG>`, as listed in the table above.
+
+A boolean in a `SUBQL_QUERY_*` variable is true only when its value is exactly `true`. A boolean in an `OMNIHEDRON_*` variable also accepts `1`, `yes`, `on` and their opposites.
+
+### Plain variables
+
+These four variables have no prefix. The TypeScript service reads them, and so does omnihedron.
+
+| Variable | Effect |
+|---|---|
+| `PORT` | The port to listen on. It wins over `--port`. A value that is not a number is ignored. |
+| `NAME` | Replaces the value of `--name`. `--name` must still be given. |
+| `PLAYGROUND` | Turns the playground on. An empty value, `false`, `0`, `no` or `off` (any letter case) leaves it off. |
+| `NODE_ENV` | `production` turns introspection off: a query that selects `__schema` or `__type` is refused. |
+
+### Database
+
+| Variable | Falls back to | Default | Description |
+|---|---|---|---|
+| `DB_HOST` | `PGHOST` | `localhost` | PostgreSQL host |
+| `DB_PORT` | `PGPORT` | `5432` | PostgreSQL port |
+| `DB_USER` | `PGUSER`, then `USER` | `postgres` | Database user |
+| `DB_PASS` | `PGPASSWORD` | empty | Database password |
+| `DB_DATABASE` | `PGDATABASE` | the user name | Database name |
+| `DB_HOST_READ` | | — | Read replica host |
+
+When `DB_HOST_READ` is set and subscriptions are off, queries go to the replica. With `--subscription`, every connection goes to `DB_HOST`. The schema listener always connects to `DB_HOST`.
 
 ## Subcommands
 
@@ -56,22 +115,12 @@ omnihedron healthcheck --port 3000
 | `--timeout` | `OMNIHEDRON_HEALTHCHECK_TIMEOUT` | `3` | Request timeout in seconds |
 
 `OMNIHEDRON_PORT` is used here because the container's `HEALTHCHECK` process inherits its
-environment but not its `command:` arguments.
+environment but not its `command:` arguments. The subcommand does not read `PORT` or
+`SUBQL_QUERY_PORT`.
 
 Exit codes: `0` when `/health` returns 2xx; `1` when the probe fails (non-2xx, including
 `503` when the database is down or the server is shutting down, timeout, connection error);
 `2` on invalid arguments. Docker treats any non-zero exit as unhealthy.
-
-## Database environment variables
-
-| Variable | Description |
-|---|---|
-| `DB_HOST` | PostgreSQL host |
-| `DB_PORT` | PostgreSQL port |
-| `DB_USER` | Database user |
-| `DB_PASS` | Database password |
-| `DB_DATABASE` | Database name |
-| `DB_HOST_READ` | Read replica host (optional) |
 
 ## Runtime tuning
 
@@ -81,7 +130,7 @@ Exit codes: `0` when `/health` returns 2xx; `1` when the probe fails (non-2xx, i
 TOKIO_WORKER_THREADS=8
 ```
 
-Tokio defaults to one thread per CPU core. On a 128-core machine that's 256MB of idle thread stacks (128 cores × 2MB). For a PostgreSQL-bound service with a pool of 10 connections, **8–16 threads** is optimal.
+Tokio starts one worker thread per CPU core by default. Each thread has its own stack, so a many-core machine uses more memory than the service needs. For a PostgreSQL-bound service with a pool of 10 connections, **8–16 threads** is optimal.
 
 ### Logging
 
@@ -89,6 +138,8 @@ Tokio defaults to one thread per CPU core. On a 128-core machine that's 256MB of
 # Use RUST_LOG for fine-grained control
 RUST_LOG=omnihedron=debug,tokio_postgres=warn
 ```
+
+`RUST_LOG` wins over `--log-level`.
 
 ## Example
 
@@ -100,6 +151,5 @@ omnihedron \
   --query-limit 200 \
   --query-timeout 15000 \
   --log-level debug \
-  --aggregate \
   --playground
 ```

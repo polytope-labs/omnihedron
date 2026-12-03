@@ -3,140 +3,276 @@ title: SQL Patterns
 description: The SQL queries omnihedron generates from GraphQL operations
 ---
 
-Understanding the SQL omnihedron generates helps with debugging, indexing, and performance tuning. You can enable `--query-explain` to log `EXPLAIN` output for every query.
+Knowing the SQL that omnihedron generates helps with debugging, indexing, and performance tuning. Run with `--query-explain` to log every GraphQL query and every SQL statement at info level.
 
-## List query (connection resolver)
+The statements are ports of the SQL that PostGraphile writes for the TypeScript service. The code is in `src/sql/`.
+
+In the patterns below, `t` is the alias of the table, `{H}` is the historical condition (see [Historical tables](#historical-tables)), and `$N` is a bound parameter.
+
+## Connection
+
+A connection can need up to four statements. Each one runs only when the query selects the part it answers.
+
+| Selected | Statement |
+|---|---|
+| `nodes`, `edges`, cursors | The rows |
+| `totalCount` | The count |
+| `pageInfo.hasNextPage` | An `EXISTS` check, when the answer is not already known |
+| `pageInfo.hasPreviousPage` | An `EXISTS` check, when the answer is not already known |
+
+Root connections, nested connections, many-to-many connections and search connections all use this one engine (`src/sql/builder.rs`, `src/resolvers/connection.rs`).
+
+### The rows
 
 ```sql
-SELECT t."id", t."col1", ..., COUNT(*) OVER() AS __total_count
+SELECT [DISTINCT ON (t."col")] t."id", t."col1", ... [, {cursor} AS "__cursor"]
 FROM "{schema}"."{table}" AS t
-WHERE {filter_clauses}
-ORDER BY t.id ASC
-LIMIT $N OFFSET $N
+WHERE {H} AND {filter} AND {cursor conditions}
+ORDER BY {order terms}
+LIMIT {n} OFFSET {n}
 ```
 
 Key details:
 
-- **Selective columns** — only columns referenced in the GraphQL `nodes`/`edges` selection are fetched
-- **`COUNT(*) OVER()`** — window function fetches total count in the same round-trip as the rows (omitted for `DISTINCT` queries)
-- **Count-only fast-path** — if the query only asks for `totalCount` with no `nodes`/`edges`, the row fetch is skipped entirely
+- **Selective columns** — only the columns behind the selected fields are read, plus the key columns
+- **Cursor column** — present only when the query selects a cursor
+- **`last`** — the rows are read in reverse order and turned around afterwards
 
-## Historical table queries
-
-For tables with a `_block_range` column:
+### The count
 
 ```sql
--- Without blockHeight argument (latest version)
-SELECT ... FROM "{schema}"."{table}" AS t
-WHERE upper_inf(t._block_range)
-
--- With blockHeight argument (specific point in time)
-SELECT ... FROM "{schema}"."{table}" AS t
-WHERE t._block_range @> $N::bigint
+SELECT COUNT(*)
+FROM "{schema}"."{table}" AS t
+WHERE {H} AND {filter}
 ```
 
-An `_id ASC` tiebreaker is appended to `ORDER BY` for historical tables to ensure deterministic ordering.
+The count has no cursor conditions, no `LIMIT` and no `DISTINCT`. `totalCount` is the size of the whole filtered set.
+
+### Ordering
+
+The `ORDER BY` is built from the `orderBy` values, in order:
+
+1. The expressions of each `orderBy` value.
+2. The primary key, ascending, unless an `orderBy` value is already unique. On a historical table the primary key is `_id`.
+
+Without `orderBy` the order is the primary key alone.
+
+`orderByNull` adds `NULLS FIRST` or `NULLS LAST` to the terms of the `orderBy` values.
+
+With `--dictionary-optimisation`, any `orderBy` is taken as unique and the primary key is not added.
+
+### Cursors
+
+The cursor of a row is built in SQL, from the same expressions as the `ORDER BY`:
+
+```sql
+json_build_array('name_desc', json_build_array(t."name", t."_id"))::text
+```
+
+The service base64-encodes this text. An `after` cursor becomes a keyset condition over the same expressions:
+
+```sql
+-- ORDER BY t."name" DESC, t."_id" ASC, after the cursor ["name_desc", ["Henry", "1111…18"]]
+((('name_desc') = ($4)) AND (
+  (t."name" < $2) OR (t."name" = $2 AND (
+    (t."_id" > $3) OR (t."_id" = $3 AND false)))))
+```
+
+The first comparison checks that the cursor was made under the same `orderBy`. A cursor from another ordering matches no row.
+
+`before` is the mirror image.
+
+A set without a unique order, such as the rows of a search function, uses the row number as its cursor. `after` and `before` then become `OFFSET` and `LIMIT`.
+
+### DISTINCT
+
+```sql
+SELECT DISTINCT ON (t."creator_id") ...
+FROM "{schema}"."{table}" AS t
+ORDER BY t."creator_id" ASC, t."_id" ASC
+```
+
+The `distinct` columns lead the `ORDER BY`, as PostgreSQL requires. A column that `orderBy` also names keeps the direction given there.
+
+## Historical tables
+
+A table with a `_block_range` column keeps every version of a row. Every statement that reads it has this condition:
+
+```sql
+t._block_range @> $N::bigint
+```
+
+`$N` is the value of the historical argument. Its default is `9223372036854775807`, the open end of every range, which selects the latest version.
+
+A table without `_block_range` has no such condition. `--no-historical` removes it from every table.
 
 ## Single record
 
 ```sql
--- By primary key
-SELECT * FROM "{schema}"."{table}" AS t
-WHERE t.id = $1 LIMIT 1
+-- By key
+SELECT {all columns}
+FROM "{schema}"."{table}" AS t
+WHERE t."id" = $1::text::{column type} AND t._block_range @> $2::text::bigint
+ORDER BY lower(t._block_range) DESC
+LIMIT 1
 
--- By nodeId (decoded from base64)
-SELECT * FROM "{schema}"."{table}" AS t
-WHERE t.id = $1 LIMIT 1
+-- By nodeId: the same, with one condition per primary key column
 ```
 
 ## Forward relation
 
-When resolving a FK field like `transfer.account`:
+Following a foreign key, such as `book.creator`. The lookups of one request are collected by a dataloader and run as one statement per table:
 
 ```sql
-SELECT * FROM "{schema}"."{related_table}" AS t
-WHERE t.id = $1 LIMIT 1
+SELECT {selected columns}
+FROM "{schema}"."{related_table}" AS t
+WHERE t."id" IN ($1, $2, ...) AND t._block_range @> $N::bigint
 ```
+
+The related row is read at the same historical value as its parent.
 
 ## Backward relation
 
-When resolving a reverse FK like `account.transfersByAccountId`:
+A connection of child records, such as `author.books`. It is the connection engine with one more condition:
 
 ```sql
-SELECT * FROM "{schema}"."{child_table}" AS t
-WHERE t.{fk_column} = $1
-ORDER BY t.id ASC
-LIMIT $N OFFSET $N
+... WHERE t."{fk_column}" = $N AND {H} AND {filter} ...
 ```
 
-Backward relations support the full set of connection arguments: `filter`, `orderBy`, `orderByNull`, `distinct`, `first`, `last`, `after`, `before`, `offset`.
-
-## DISTINCT queries
+A one-to-one backward relation reads one row:
 
 ```sql
-SELECT DISTINCT ON (t.{col}) t.*
-FROM "{schema}"."{table}" AS t
-ORDER BY t.{col} {dir}
+SELECT {selected columns}
+FROM "{schema}"."{child_table}" AS t
+WHERE t."{fk_column}" = $1 AND t._block_range @> $2::bigint
+LIMIT 1
 ```
 
-`DISTINCT ON` columns are prepended to `ORDER BY` as PostgreSQL requires.
+## Many-to-many relation
 
-When `DISTINCT` is active, `COUNT(*) OVER()` is omitted (the window function doesn't work correctly with `DISTINCT ON`).
+The connection engine over the far table, limited to the rows the junction table links:
 
-## Relation filters
+```sql
+... WHERE t."id" IN (SELECT j."{far_key}" FROM "{schema}"."{junction}" j WHERE j."{near_key}" = $N) ...
+```
 
-### Forward relation EXISTS
+## Full-text search
+
+The connection engine with the search function as its source of rows:
+
+```sql
+SELECT ... FROM "{schema}"."{search_function}"($1) AS t WHERE {H} AND {filter} ...
+```
+
+`$1` is the `search` argument after it was parsed into `to_tsquery` syntax.
+
+## Filters
+
+Every operator of a filter becomes one condition. Conditions on one object are joined with `AND`.
 
 ```graphql
-filter: { account: { name: { equalTo: "Alice" } } }
+filter: { chain: { equalTo: "EVM-1" }, amount: { greaterThan: "100" } }
 ```
 
 ```sql
-WHERE EXISTS (
-  SELECT 1 FROM "{schema}"."accounts" AS r
-  WHERE r.id = t.account_id AND r."name" = $1
+((t."chain" = $1) AND (t."amount" > $2))
+```
+
+The operators and their SQL are defined once, in `src/sql/filter/operators.rs`. The schema registers the filter types from that table, and the SQL builder compiles from it.
+
+### Forward relation
+
+```graphql
+filter: { creator: { name: { equalTo: "Bob" } } }
+```
+
+```sql
+EXISTS (
+  SELECT 1 FROM "{schema}"."test_authors" AS sub1
+  WHERE sub1."id" = t."creator_id"
+    AND sub1._block_range @> $2::bigint
+    AND (sub1."name" = $1)
 )
 ```
 
-### Backward relation some/none/every
+### Backward relation: some / none / every
 
 ```graphql
-filter: { transfersByAccountIdSome: { amount: { greaterThan: "100" } } }
+filter: { books: { some: { title: { includes: "Three" } } } }
 ```
 
-- **some** → `WHERE EXISTS (SELECT 1 FROM child WHERE fk = t.id AND {filter})`
-- **none** → `WHERE NOT EXISTS (...)`
-- **every** → `WHERE NOT EXISTS (SELECT 1 FROM child WHERE fk = t.id AND NOT ({filter}))`
+- **some** → `EXISTS (SELECT 1 FROM child AS sub1 WHERE sub1.fk = t.id AND {H} AND ({filter}))`
+- **none** → `NOT EXISTS (SELECT 1 FROM child AS sub1 WHERE sub1.fk = t.id AND {H} AND ({filter}))`
+- **every** → `NOT EXISTS (SELECT 1 FROM child AS sub1 WHERE sub1.fk = t.id AND {H} AND NOT ({filter}))`
 
-## Forward-relation scalar ordering
+The related rows are read at the historical value of the request.
+
+## Ordering by related records
+
+A column of the record a foreign key points to:
 
 ```graphql
-orderBy: [ACCOUNT_BY_ACCOUNT_ID__NAME_ASC]
+orderBy: [TEST_AUTHOR_BY_CREATOR_ID__NAME_ASC]
 ```
 
 ```sql
 ORDER BY (
-  SELECT r."name" FROM "{schema}"."accounts" AS r
-  WHERE r.id = t.account_id LIMIT 1
+  SELECT "name" FROM "{schema}"."test_authors"
+  WHERE (t."creator_id" = "{schema}"."test_authors"."id")
 ) ASC
 ```
 
-## Aggregates
+The number of child records:
 
-Aggregate queries reuse the same `WHERE` clause as the connection query via a sidecar `_agg_ctx` JSON field:
-
-```sql
-SELECT
-  SUM(t."amount") AS sum_amount,
-  MIN(t."block_number") AS min_block_number
-FROM "{schema}"."{table}" AS t
-WHERE {same_filter_as_connection}
+```graphql
+orderBy: [BOOKS_COUNT_DESC]
 ```
 
-Only the aggregate functions actually requested in the GraphQL query are computed.
+```sql
+ORDER BY (
+  SELECT count(*) FROM "{schema}"."test_books" _agg
+  WHERE (_agg."creator_id" = t."id" AND _agg._block_range @> $1::bigint)
+) DESC
+```
+
+## Row values
+
+PostgreSQL renders each value in the form the client receives. The `SELECT` list is built in `src/sql/values.rs`:
+
+| Column type | Selected as |
+|---|---|
+| `bool`, `int2`, `int4`, text types, `json`, `jsonb` | The column itself |
+| `int8`, `numeric`, `interval` | `(t."col")::text`, so no digit is lost |
+| Arrays | A `json_agg` over `unnest`, so NULL elements are kept |
+| Ranges | A JSON object with `start` and `end` |
+| Other types (dates, times, `uuid`, `bytea`, `inet`, …) | `to_json(t."col")` |
+
+Filters, `ORDER BY` and cursors use the raw column.
+
+## Aggregates
+
+`aggregates` runs one statement over the connection's source and filter. It has no cursor conditions and no `LIMIT`.
+
+```sql
+SELECT coalesce(sum(t."birth_year"), 0)::text AS "_a0", min(t."birth_year")::text AS "_a1"
+FROM "{schema}"."{table}" AS t
+WHERE {H} AND {filter}
+```
+
+Only the aggregates that the query selects are computed.
+
+`groupedAggregates` adds the group keys, `GROUP BY` and, for `having`, a `HAVING` clause:
+
+```sql
+SELECT (t."order_id")::text AS "_k0", coalesce(sum(t."hop"), 0)::text AS "_a0", sum(1) AS "_force_aggregate"
+FROM "{schema}"."{table}" AS t
+WHERE {H} AND {filter}
+GROUP BY t."order_id"
+HAVING {having conditions}
+```
 
 ## Parameter safety
 
-All user-supplied values use parameterised `$N` placeholders. Table and column names come from introspection results — they are never interpolated from user input.
+All client values are bound as `$N` parameters. Table and column names come from introspection and are quoted. They are never taken from client input.
 
-The `TextParam` wrapper sends numeric and array JSON values as PostgreSQL text-format parameters, which avoids OID mismatch errors when filtering on `INT4`, `NUMERIC`, or `JSONB` columns.
+Values are sent to PostgreSQL in text form, so the database converts each one to the type of the column it is compared with.

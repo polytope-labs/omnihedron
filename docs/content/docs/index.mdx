@@ -7,6 +7,8 @@ Omnihedron is a high-performance Rust rewrite of [`@subql/query`](https://github
 
 The original TypeScript service uses PostGraphile to auto-generate a full GraphQL API from a live PostgreSQL schema at runtime. Omnihedron replicates that behaviour entirely in Rust, producing an **identical external API** while handling high concurrent load across all CPU cores.
 
+It is a drop-in replacement. It takes the same command line and environment, builds the same schema, and gives the same answer to the same request. The few intended differences are listed in the [migration guide](/docs/migration#5-differences).
+
 ## Why a rewrite?
 
 | | TypeScript (`@subql/query`) | Rust (omnihedron) |
@@ -29,7 +31,7 @@ PostgreSQL database (populated by a SubQuery indexer)
        ↓
   Builds a full GraphQL API automatically
        ↓
-  Serves queries over HTTP
+  Serves queries over HTTP and WebSocket
 ```
 
 No one writes the GraphQL schema by hand. It is **generated at runtime** from whatever is in the database. Add a table to Postgres and a GraphQL API for it appears automatically.
@@ -37,9 +39,12 @@ No one writes the GraphQL schema by hand. It is **generated at runtime** from wh
 ## Key features
 
 - **Dynamic schema generation** — full GraphQL API built at runtime from PostgreSQL introspection
-- **PostGraphile-compatible** — same naming, cursors, `nodeId`, filters, ordering, aggregates
+- **PostGraphile-compatible** — same naming, cursors, `nodeId`, filters, ordering, aggregates and errors. Tests send each request to both services and require the same answer.
+- **Same command line** — every `@subql/query` flag and `SUBQL_QUERY_*` variable is accepted
 - **Schema hot reload** — `LISTEN`/`NOTIFY` triggers automatic schema rebuild without downtime
 - **Historical queries** — `blockHeight` and `timestamp` arguments for versioned table data
+- **Subscriptions** — entity changes over WebSocket, with `--subscription`
+- **Full-text search** — search fields for entities with SubQuery's `@fullText` directive
 - **Connection pooling** — `deadpool-postgres` with configurable pool size
 - **Selective SQL** — only columns referenced in the GraphQL query are fetched
 - **Read replica support** — `DB_HOST_READ` for separating read traffic

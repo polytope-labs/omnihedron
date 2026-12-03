@@ -5,9 +5,9 @@ description: How to build and run omnihedron locally
 
 ## Prerequisites
 
-- Rust toolchain (stable + nightly for formatting)
-- PostgreSQL 17
-- A SubQuery-indexed database
+- Rust toolchain: the version pinned in `rust-toolchain.toml`, plus nightly for formatting
+- Docker with Docker Compose, for the test database and the TypeScript reference service
+- To serve your own data: PostgreSQL with a database written by a SubQuery indexer
 
 ## First-time setup
 
@@ -19,7 +19,14 @@ cd omnihedron
 bash scripts/setup_db.sh
 ```
 
-This starts a PostgreSQL container on port `5433` and loads the test fixture into the `indexer` database.
+This starts a PostgreSQL 17 container on port `5433` and loads the test fixtures into the `indexer` database. The fixtures create two schemas, `app` and `edge`. The script also writes `.env.test`.
+
+The fixtures are loaded only into an empty database. After a fixture changes, start again from scratch:
+
+```bash
+docker compose -f docker/docker-compose.yml down -v
+bash scripts/setup_db.sh
+```
 
 ## Running the services
 
@@ -27,12 +34,14 @@ This starts a PostgreSQL container on port `5433` and loads the test fixture int
 bash scripts/start_services.sh
 ```
 
-This builds the Rust binary and starts:
+This builds the Rust binary, packages it into a Docker image, and starts one omnihedron and one TypeScript service for each schema:
 
-- **Omnihedron** (Rust) on `http://localhost:3000`
-- **@subql/query** (TypeScript) on `http://localhost:3001`
+| Schema | Omnihedron (Rust) | @subql/query (TypeScript) |
+|---|---|---|
+| `app` | `http://localhost:3000` | `http://localhost:3001` |
+| `edge` | `http://localhost:3002` | `http://localhost:3003` |
 
-Both services point at the same database so you can compare responses.
+All four services point at the same database, so you can compare responses.
 
 ## Running tests
 
@@ -40,11 +49,11 @@ Both services point at the same database so you can compare responses.
 # Unit tests only
 cargo test --lib
 
-# Full integration tests (requires both services running)
+# Full integration tests (requires the services running)
 cargo test
 ```
 
-The integration test suite (62 tests) compares Rust and TypeScript responses for correctness.
+The integration tests send the same request to omnihedron and to the TypeScript service and require the same answer. See [Testing](/docs/testing).
 
 ## Formatting
 
@@ -59,7 +68,7 @@ CI will reject PRs that aren't formatted with nightly.
 ## Stopping services
 
 ```bash
-# Stop Rust + TypeScript services
+# Stop the Rust and TypeScript services
 bash scripts/stop_services.sh
 
 # Also stop PostgreSQL

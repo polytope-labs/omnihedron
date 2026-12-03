@@ -14,7 +14,7 @@ Omnihedron is a high-performance Rust GraphQL query service for SubQuery Network
 |---|---|
 | **Runtime** | Pre-built binary *or* Docker image (`polytopelabs/omnihedron`) |
 | **PostgreSQL** | 14+ with a populated SubQuery indexer schema |
-| **Default port** | 3000 (configurable via `--port` / `OMNIHEDRON_PORT`) |
+| **Port** | Set with `--port`, `OMNIHEDRON_PORT` or `PORT`. Without one, the first free port from 3000 to 3010 is used. |
 | **Memory** | ~21 MB idle, ~47 MB peak (8 worker threads) |
 
 ### Endpoints
@@ -22,10 +22,14 @@ Omnihedron is a high-performance Rust GraphQL query service for SubQuery Network
 | Path | Method | Purpose |
 |---|---|---|
 | `/` | `POST` | GraphQL queries (single and batch) |
-| `/` | `GET` | GraphiQL playground (when `--playground` enabled) |
-| `/ws` | `GET` | WebSocket subscriptions (when `--subscription` enabled) |
+| `/` | `GET` | GraphQL query in the URL (`?query=…`) |
+| `/` | `GET` from a browser | GraphiQL playground (when `--playground` enabled) |
+| `/` and `/ws` | WebSocket | Subscriptions (when `--subscription` enabled) |
 | `/health` | `GET` | Liveness probe (checks DB connectivity, returns pool stats) |
-| `/metrics` | `GET` | Prometheus metrics (when `--metrics` enabled) |
+| `/metrics` | `GET` | Prometheus metrics (when `--metrics` enabled, which is the default) |
+| `/.well-known/apollo/server-health` | `GET` | Apollo Server's health check, answers `{"status":"pass"}` |
+
+GraphQL is served on every other path too, as in the TypeScript service. A request to `/graphql` works like a request to `/`.
 
 ### Environment variables (database)
 
@@ -37,6 +41,8 @@ DB_USER=postgres         # PostgreSQL user
 DB_PASS=postgres         # PostgreSQL password
 DB_DATABASE=indexer      # PostgreSQL database name
 ```
+
+Set `DB_DATABASE` explicitly. Without it, the database name is the user name.
 
 ---
 
@@ -69,11 +75,11 @@ ENTRYPOINT ["omnihedron"]
 
 ### Multi-stage build (recommended for CI)
 
-For a fully self-contained build that does not require the host to have Rust installed:
+`docker/Dockerfile.ci` is a self-contained build that does not require the host to have Rust installed. The published image is built from it:
 
 ```dockerfile
 # Stage 1: Build
-FROM rust:1.85-bookworm AS builder
+FROM rust:1-bookworm AS builder
 WORKDIR /app
 COPY . .
 RUN cargo build --release --bin omnihedron
@@ -177,15 +183,17 @@ pool_size = floor((200 - 40) / 4) = 40
 
 Set `OMNIHEDRON_MAX_CONNECTION=40` on each replica.
 
-If using `DB_HOST_READ` for a read replica, the pool is split across primary (writes/subscriptions) and replica (reads). The same `max_connection` value applies to each.
+Besides the pool, the service opens one connection for the schema listener, and one more for notifications when `--subscription` is set. Both go to `DB_HOST`.
+
+If `DB_HOST_READ` is set and subscriptions are off, the pool connects to the replica. With `--subscription`, the pool connects to `DB_HOST` and `DB_HOST_READ` is not used.
 
 ### Query limits
 
-Enable all query protections in production. Do **not** use `--unsafe-mode`:
+Set the query limits in production, and do **not** use `--unsafe`. `--unsafe` removes the default page size, so a query without `first` returns every row of a table. The other limits are off until you set them:
 
 | Setting | Recommended | Purpose |
 |---|---|---|
-| `OMNIHEDRON_QUERY_LIMIT` | `100` (default) | Max rows returned per entity query |
+| `OMNIHEDRON_QUERY_LIMIT` | `100` (default) | Max rows returned per connection |
 | `OMNIHEDRON_QUERY_DEPTH_LIMIT` | `10` | Prevents deeply nested relation traversals |
 | `OMNIHEDRON_QUERY_COMPLEXITY` | `500` | Blocks expensive queries before execution |
 | `OMNIHEDRON_QUERY_ALIAS_LIMIT` | `30` | Prevents alias-based DoS amplification |
@@ -207,7 +215,7 @@ OMNIHEDRON_LOG_LEVEL=info
 
 Every HTTP request logs: `request_id`, `method`, `path`, `status`, and `duration_ms`. GraphQL queries at debug level log: `operation`, `duration_ms`, `has_errors`, and a compact `query` preview.
 
-Optional file logging with rotation:
+Optional file logging with rotation. The log then goes to the file instead of stdout. Rotation starts a new file every day or at 1 GiB, and keeps seven files:
 
 ```bash
 OMNIHEDRON_LOG_PATH=/var/log/omnihedron/query.log
@@ -245,10 +253,15 @@ By default, omnihedron listens for PostgreSQL `LISTEN/NOTIFY` events on the SubQ
 - Keep-alive interval: `OMNIHEDRON_SL_KEEP_ALIVE_INTERVAL` (default: 180,000 ms / 3 minutes).
 - To disable: `OMNIHEDRON_DISABLE_HOT_SCHEMA=true`.
 
+### Graceful shutdown
+
+On `SIGINT` or `SIGTERM`, `/health` answers `503` at once, so a load balancer removes the instance. The service then waits for running requests to finish, for at most `OMNIHEDRON_SHUTDOWN_TIMEOUT` seconds (default 30), and exits.
+
 ### Security
 
-- Never run with `--unsafe-mode` in production.
+- Never run with `--unsafe` in production.
 - Disable `--playground` in production (it is off by default).
+- Set `NODE_ENV=production` to turn introspection off, if your clients do not need it.
 - Use PostgreSQL TLS (`--pg-ca`, `--pg-key`, `--pg-cert`) for encrypted database connections.
 - Run as a non-root user.
 - Restrict `/metrics` endpoint to internal networks.

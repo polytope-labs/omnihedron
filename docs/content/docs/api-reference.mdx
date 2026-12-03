@@ -130,7 +130,7 @@ type PageInfo {
 }
 ```
 
-`aggregates` and `groupedAggregates` exist when `--aggregate` is on, which is the default.
+The aggregate functions inside `aggregates` and `groupedAggregates` exist when `--aggregate` is on, which is the default.
 
 `totalCount` counts every row that matches the filter. Pagination, cursors and `distinct` do not change it.
 
@@ -1249,7 +1249,9 @@ query {
 
 ## Aggregates
 
-With `--aggregate` (on by default), every connection has an `aggregates` field and a `groupedAggregates` field. Both cover every row that matches the connection's `filter`. Pagination and cursors do not change them.
+Every connection has an `aggregates` field and a `groupedAggregates` field. Both cover every row that matches the connection's `filter`. Pagination and cursors do not change them.
+
+The aggregate functions below exist when `--aggregate` is on, which is the default.
 
 ### Available Aggregate Fields
 
@@ -1438,7 +1440,7 @@ query {
 
 ### Grouped Aggregates
 
-`groupedAggregates` computes the aggregates once per group. `groupBy` is required. Its values come from the entity's `…GroupBy` enum: one value per column, named like the column in upper case.
+`groupedAggregates` computes the aggregates once per group. `groupBy` is required. Its values come from the entity's `…GroupBy` enum: one value for each column that is not unique on its own, named like the column in upper case.
 
 Each group has `keys`: the value of each `groupBy` entry, as text.
 
@@ -2053,7 +2055,7 @@ See [Historical Queries](/docs/historical-queries) for how this works.
 
 ## Full-Text Search
 
-A SubQuery entity with the `@fullText` directive has a search function in the database. omnihedron exposes it as a root field named like the function in camelCase: `search_test_books` gives `searchTestBooks`.
+A SubQuery entity with the `@fullText` directive has a search function in the database. omnihedron exposes it as a root field. SubQuery names the function in a `@name` comment, and the field is that name in camelCase: `@name search_test_books` gives `searchTestBooks`.
 
 The field returns the same connection type as the table's own list. It takes `search` plus every connection argument except `distinct`.
 

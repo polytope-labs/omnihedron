@@ -12,7 +12,9 @@ Client speaks GraphQL  →  omnihedron translates  →  PostgreSQL speaks SQL
          ←  omnihedron translates back  ←
 ```
 
-The translation rules are auto-generated from the database structure itself. There's no hand-written GraphQL schema.
+The translation rules are generated from the database structure itself. There is no hand-written GraphQL schema.
+
+Each rule is a port of the PostGraphile plugin that the TypeScript `@subql/query` service uses for the same job. That is why the two services give the same answers.
 
 ## Startup flow
 
@@ -20,72 +22,82 @@ When you run `omnihedron --name app --port 3000`:
 
 ### 1. Parse configuration
 
-CLI flags and environment variables are parsed via `clap` into a `Config` struct (`src/config.rs`). Every flag has an `OMNIHEDRON_*` env var equivalent.
+The command line is first rewritten the way yargs reads it in the TypeScript service (`src/yargs.rs`). Then `clap` parses it into a `Config` struct (`src/config.rs`). Settings can also come from `SUBQL_QUERY_*` and `OMNIHEDRON_*` environment variables. See [Configuration](/docs/configuration).
 
 ### 2. Connect to PostgreSQL
 
-A connection pool is created using `deadpool-postgres` (`src/db/pool.rs`). Each pooled connection has `statement_timeout` set to enforce query timeouts at the database level.
+A connection pool is created with `deadpool-postgres` (`src/db/pool.rs`). Each pooled connection has `statement_timeout` set to `--query-timeout`, so the database stops a query that runs too long.
 
-If `DB_HOST_READ` is set, a separate read-only pool is created for query traffic.
+If `DB_HOST_READ` is set and subscriptions are off, the pool connects to the read replica.
 
-### 3. Detect historical mode
+### 3. Resolve the schema name
 
-Omnihedron queries the `_metadata` table:
-
-```sql
-SELECT value FROM "{schema}"."_metadata"
-WHERE key = 'historicalStateEnabled' LIMIT 1
-```
-
-If the value is `"timestamp"`, the GraphQL argument on historical tables is named `timestamp`. Otherwise it defaults to `blockHeight`. This is purely an API-level distinction — the underlying SQL is identical for both modes.
+`--name` is the name of a PostgreSQL schema. If no schema has that name, the legacy `public.subqueries` table is asked for it (`src/db/schema_discovery.rs`).
 
 ### 4. Introspect the database
 
 This is omnihedron asking PostgreSQL: "What tables, columns, types, and relationships do you have?"
 
-Queries run against `information_schema` and `pg_catalog` to discover:
+Queries against `pg_catalog` discover:
 
-- **Tables** in the target schema
-- **Columns** with their PostgreSQL types (mapped to GraphQL scalars)
-- **Primary keys** and **unique constraints**
-- **Foreign keys** (relationships between tables)
+- **Tables**, views and materialized views in the target schema
+- **Columns** with their PostgreSQL types
+- **Primary keys**, **unique constraints** and **unique indexes**
+- **Foreign keys**: real constraints, and the `@foreignKey` comments SubQuery writes on historical tables
 - **Enum types** and their values
+- **Full-text search functions**
+- **Smart tags** in comments, such as `@foreignFieldName`, `@omit` and `@deprecated`
 - **Historical tables** (detected by the presence of a `_block_range` column)
 
-The result is a list of `TableInfo` structs — a Rust representation of your database schema. This lives in `src/introspection/`.
+The result is a list of `TableInfo` structs: a Rust representation of your database schema. This lives in `src/introspection/`.
 
-### 5. Build the GraphQL schema
+### 5. Detect the history mode
 
-The `TableInfo` list is fed into `src/schema/builder.rs`, which constructs a full `async-graphql` dynamic schema. For every table, it creates:
+Omnihedron reads the `historicalStateEnabled` key from the project's metadata table. If the value is `"timestamp"`, the historical argument is named `timestamp`. Otherwise it is named `blockHeight`. The SQL is the same for both.
 
-- Object types with fields for each column
-- `nodeId` computed fields
-- Connection types with pagination (`first`, `last`, `after`, `before`, `offset`)
-- Filter input types with per-column operators
-- OrderBy enums
-- Forward and backward relation fields
-- Aggregate types (if `--aggregate` is enabled)
-- `_metadata` and `_metadatas` queries
+### 6. Build the GraphQL schema
+
+The `TableInfo` list is fed into `src/schema/builder.rs`, which builds an `async-graphql` dynamic schema. For every table it creates:
+
+- An object type with a field for each column
+- A `nodeId` field
+- Connection and edge types
+- A filter input type with operators per column type
+- `orderBy`, `distinct` and `groupBy` enums
+- Lookup fields for the primary key and every unique constraint
+- Forward, backward and many-to-many relation fields
+- Aggregate types
+
+It also adds `_metadata`, `_metadatas`, `node`, `query`, and the search fields.
 
 See [Schema Generation](/docs/schema-generation) for details.
 
-### 6. Start the HTTP server
+### 7. Start the HTTP server
 
-An `axum` server starts with:
+An `axum` server starts (`src/server.rs`). GraphQL is served on every path:
 
-- `POST /` — GraphQL endpoint (single queries and batch arrays)
-- `GET /health` — health check
-- Optional GraphiQL playground (if `--playground` is set)
+- `POST` — a single operation, or a batch as a JSON array
+- `GET ?query=…` — a single operation in the URL
+- `GET` from a browser — the GraphiQL page, if `--playground` is set
+- WebSocket on `/` and `/ws` — subscriptions, if `--subscription` is set
 
-### 7. Listen for schema changes
+Three paths answer for themselves:
 
-Unless `--disable-hot-schema` is set, a background task opens a dedicated PostgreSQL connection and runs `LISTEN` on the SubQuery schema channel. When a `schema_updated` notification arrives:
+- `GET /health` — database and schema status
+- `GET /metrics` — Prometheus metrics, unless `--metrics=false`
+- `/.well-known/apollo/server-health` — Apollo's health check
+
+### 8. Listen for schema changes
+
+Unless `--disable-hot-schema` is set, a background task opens a dedicated PostgreSQL connection and runs `LISTEN` on the schema channel of the project. The channel name is the one SubQuery's indexer notifies. When a `schema_updated` notification arrives:
 
 1. Introspection reruns
 2. A new schema is built
-3. The schema is atomically swapped behind an `Arc<RwLock<Schema>>`
+3. The schema is swapped behind an `Arc<RwLock<Schema>>`
 
-In-flight requests continue with the old schema. New requests pick up the new one. Zero downtime.
+A request keeps the schema it started with. New requests use the new one. There is no downtime.
+
+The task sends a keep-alive on its connection every `--sl-keep-alive-interval` ms. If the connection is lost, the task reconnects and rebuilds the schema once, because notifications sent in between are lost.
 
 ## Query execution flow
 
@@ -93,49 +105,64 @@ When a GraphQL query arrives:
 
 ```graphql
 {
-  transfers(first: 5, filter: { chain: { equalTo: "KUSAMA" } }) {
+  testAuthors(first: 3, filter: { birthYear: { greaterThan: 1905 } }) {
     totalCount
     nodes {
       id
-      amount
-      chain
+      name
     }
   }
 }
 ```
 
-### 1. Parse and validate
+### 1. Read the request
 
-`async-graphql` parses the query, validates it against the schema, and routes it to the appropriate resolver.
+`src/pipeline/` is a port of the request pipeline of Apollo Server, which the TypeScript service runs. It reads the body or the query string, and decides what each outcome looks like on the wire: the HTTP status, the error code and the headers.
 
-### 2. Determine selected columns
+### 2. Parse, validate and check the limits
 
-The connection resolver inspects the GraphQL selection set using `ctx.field().selection_set()`. It drills into `nodes { ... }` and `edges { node { ... } }` to find which entity fields the client actually requested. Only those columns appear in the SQL `SELECT` clause.
+The query is parsed and validated against the schema by `async-graphql`. Then the query limits run (`src/validation/`): complexity, depth and aliases. A request that fails here never runs. It answers HTTP 400.
 
-### 3. Build the SQL query
+### 3. Determine what is selected
 
-The resolver constructs a parameterised SQL query:
+The connection resolver looks at the selection set. It finds which entity fields the client asked for. Only those columns appear in the SQL `SELECT`. It also finds which parts of the connection are needed: rows, `totalCount`, `hasNextPage`, `hasPreviousPage`.
+
+### 4. Build the SQL
+
+The resolver builds one statement for each part that is needed. For the query above the statements look like this:
 
 ```sql
-SELECT t."id", t."amount", t."chain", COUNT(*) OVER() AS __total_count
-FROM "app"."transfers" AS t
-WHERE t."chain" = $1
-ORDER BY t."id" ASC
-LIMIT 5
+-- the rows
+SELECT to_json(t."_id") AS "_id", t."id", t."name"
+FROM "app"."test_authors" AS t
+WHERE t._block_range @> $1::bigint AND (t."birth_year" > $2)
+ORDER BY t."_id" ASC
+LIMIT 3
+
+-- totalCount
+SELECT COUNT(*)
+FROM "app"."test_authors" AS t
+WHERE t._block_range @> $1::bigint AND (t."birth_year" > $2)
 ```
+
+`$1` is the historical value. Its default is `9223372036854775807`, which selects the latest version of each row.
 
 Key details:
 
-- **Parameterised** — user values use `$N` placeholders, never string interpolation
-- **`COUNT(*) OVER()`** — total count and rows in a single round-trip
-- **Only requested columns** — if you didn't ask for `amount`, it's not in the SELECT
+- **Parameterised** — client values are bound as `$N` parameters, never written into the SQL text
+- **Only requested columns** — plus the key columns the resolver needs
+- **Only requested parts** — a query that selects only `totalCount` runs only the count
+- **The same request connection** — all statements of one request share one pooled connection
 
-### 4. Execute and respond
+See [SQL Patterns](/docs/sql-patterns).
 
-The query runs against the connection pool. Results are mapped back to GraphQL types (with cursor encoding, `nodeId` generation, etc.) and returned as JSON.
+### 5. Execute and respond
+
+PostgreSQL renders each value in the form the client receives: `bigint` and `numeric` as text, timestamps as ISO 8601, arrays as JSON. The rows are mapped to GraphQL types, with cursors and `nodeId` values added, and returned as JSON.
 
 ### Optimisations
 
-- **Count-only fast-path** — if the query has no `nodes`/`edges` selection, the row fetch is skipped entirely
-- **`TextParam` wrapper** — numeric and array values are sent as PostgreSQL text-format parameters to avoid OID mismatch errors
-- **Selective aggregates** — only requested aggregate functions (sum, avg, etc.) appear in the SQL
+- **Count-only path** — if the query selects no rows, no row statement runs
+- **Statement cache** — prepared statements are reused within a request and across requests on the same pooled connection
+- **Dataloader** — forward relation lookups of one request are batched into one statement per table
+- **Selective aggregates** — only the aggregate functions that are selected appear in the SQL

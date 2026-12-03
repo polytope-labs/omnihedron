@@ -3,94 +3,152 @@ title: Historical Queries
 description: How omnihedron handles versioned table data with blockHeight and timestamp arguments
 ---
 
-SubQuery indexers can store **every version** of a row, not just the latest. Each version is tagged with a `_block_range` column — a PostgreSQL int8range that says "this version was valid from block X to block Y."
+SubQuery indexers can store **every version** of a row, not just the latest. Each version has a `_block_range` column: a PostgreSQL `int8range` that says "this version was valid from X up to Y". The latest version has an open upper end.
+
+X and Y are block heights or timestamps, depending on how the project keeps history.
 
 ## How it works
 
-When omnihedron introspects a table and finds a `_block_range` column, it marks that table as historical. Historical tables get an extra argument on their connection query.
-
 ### Detection
 
-At startup, omnihedron reads the `historicalStateEnabled` key from the `_metadata` table:
+When omnihedron introspects a table and finds a `_block_range` column, it marks the table as historical. The fields of a historical table take a historical argument.
 
-```sql
-SELECT value FROM "{schema}"."_metadata"
-WHERE key = 'historicalStateEnabled' LIMIT 1
+The name of the argument comes from the project's metadata table, key `historicalStateEnabled`:
+
+| Value of `historicalStateEnabled` | Argument |
+|---|---|
+| `"timestamp"` | `timestamp`. `blockHeight` is accepted too, with the same meaning. |
+| anything else | `blockHeight` |
+
+On a multi-chain project the metadata table is the first `_metadata_<hash>` table of the schema, the same one `_metadata` reads without a `chainId`.
+
+The name is read at startup and again on every schema reload.
+
+### The argument
+
+```graphql
+blockHeight: String = "9223372036854775807"
 ```
 
-- If the value is `"timestamp"` → the argument is named `timestamp`
-- Otherwise → the argument is named `blockHeight`
+The value is a string that holds an integer. The default is the largest 64-bit integer, which lies inside the open-ended range of every latest version.
+
+These fields take the argument:
+
+- root connections
+- single-record lookups
+- nested connections and many-to-many connections
+- full-text search fields
 
 ### Querying
 
 ```graphql
-# Block height mode
+# Project that keeps history by block height
 {
-  transfers(blockHeight: "1729590000000") {
-    nodes { id amount }
+  owners(blockHeight: "5") {
+    nodes { id name }
   }
 }
 
-# Timestamp mode (same syntax, different argument name)
+# Project that keeps history by timestamp
 {
-  transfers(timestamp: "1729590000000") {
-    nodes { id amount }
+  testBooks(timestamp: "200") {
+    nodes { id title }
   }
 }
 ```
 
-Both generate identical SQL:
+Both add the same condition to the SQL:
 
 ```sql
-SELECT t."id", t."amount"
-FROM "app"."transfers" AS t
-WHERE t._block_range @> 1729590000000::bigint
-ORDER BY t."id" ASC, t."_id" ASC
+SELECT ...
+FROM "app"."test_books" AS t
+WHERE t._block_range @> $1::bigint
+ORDER BY t."_id" ASC
 ```
 
-The `_id ASC` tiebreaker ensures deterministic ordering when multiple versions of different rows exist.
-
-### Default behaviour
-
-When no `blockHeight`/`timestamp` argument is provided, omnihedron filters for the **latest version**:
+`$1` is the value of the argument. Without the argument it is the default, so the query returns the latest version of each row:
 
 ```sql
 WHERE t._block_range @> 9223372036854775807::bigint
 ```
 
-This uses `MAX_INT64` rather than `upper_inf()` to match PostGraphile's default behaviour.
+The `ORDER BY` shows the default order of a historical table: its primary key, the internal `_id` column.
 
-## Relations and block height
+### Unusual values
 
-Block height propagates through relations. If you query:
+The value goes to PostgreSQL as it is, and PostgreSQL converts it to `bigint`.
+
+| Value | Result |
+|---|---|
+| `"5"`, `" 5 "` | The state at 5 |
+| `"abc"` | The field fails with `invalid input syntax for type bigint: "abc"` |
+| `null` | No rows |
+
+On a timestamp project, when both `timestamp` and `blockHeight` are given, `blockHeight` is used.
+
+## Relations
+
+A historical value flows down through relations. If you query:
 
 ```graphql
 {
-  transfers(blockHeight: "5000000") {
+  owners(blockHeight: "5", filter: { id: { equalTo: "o-1" } }) {
     nodes {
       id
-      account {
-        name
-      }
-      eventsByTransferId {
-        nodes { type }
+      name
+      ownerProfiles {
+        nodes { bio }
       }
     }
   }
 }
 ```
 
-The `blockHeight` value is embedded in the response context and inherited by both forward and backward relation resolvers. The related tables (`accounts`, `events`) also get filtered with `_block_range @> 5000000::bigint`, so you get a consistent snapshot across all related data.
+The owner is read at 5, and so are its profiles. You get one consistent snapshot:
 
-## Relation filter subqueries
+```json
+{
+  "data": {
+    "owners": {
+      "nodes": [
+        {
+          "id": "o-1",
+          "name": "Old Name",
+          "ownerProfiles": {
+            "nodes": [{ "bio": "old bio" }]
+          }
+        }
+      ]
+    }
+  }
+}
+```
 
-When using relation filters on historical tables, the `_block_range` condition is included in the `EXISTS` subquery:
+This example runs against the `edge` schema of the test fixture.
+
+The value an entity was read at wins over the argument of a relation field below it. The argument of a nested connection matters only below an entity that has no history.
+
+## Filters and ordering
+
+A relation filter reads the related rows at the same historical value. The `_block_range` condition is inside the `EXISTS` subquery:
 
 ```sql
 WHERE EXISTS (
-  SELECT 1 FROM "app"."accounts" AS r
-  WHERE r.id = t.account_id
-    AND r._block_range @> $N::bigint
-    AND r."name" = $1
+  SELECT 1 FROM "app"."test_authors" AS sub1
+  WHERE sub1."id" = t."creator_id"
+    AND sub1._block_range @> $2::bigint
+    AND (sub1."name" = $1)
 )
 ```
+
+Ordering by a count or an aggregate of child records, such as `BOOKS_COUNT_DESC`, counts the child versions that are visible at the same value.
+
+## Tables without history
+
+A table without `_block_range` has no historical argument. Its rows are read as they are.
+
+A table can also lack the internal `_id` column. Its primary key then decides the default order and the `nodeId`.
+
+## Turning it off
+
+`--no-historical` removes the `_block_range` condition and the historical argument from every table. Use it only when no table is ever updated, so each row has exactly one version.
