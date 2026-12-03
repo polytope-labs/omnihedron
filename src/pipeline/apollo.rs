@@ -554,7 +554,8 @@ async fn process_inner(
 	if ctx.cfg.query_explain &&
 		params.operation_name.as_ref().and_then(Json::as_str) != Some("IntrospectionQuery")
 	{
-		tracing::info!("GraphQL query: {query}");
+		// Escaped: the text is the client's, and may hold a line break.
+		tracing::info!("GraphQL query: {query:?}");
 	}
 	let mut request = GqlRequest::new(query.as_str()).variables(coerced.clone());
 	request.set_parsed_query(doc);
@@ -742,7 +743,7 @@ fn record_metrics(
 		operation = %operation_name.and_then(Json::as_str).unwrap_or("<anonymous>"),
 		duration_ms = duration.as_millis(),
 		has_errors = !response.errors.is_empty(),
-		query = %preview,
+		query = ?preview,
 		"GraphQL request completed"
 	);
 	let query_type = classify_query(&preview);

@@ -28,7 +28,7 @@ omnihedron takes the same command line and environment as the TypeScript `@subql
 | `--shutdown-timeout` | `OMNIHEDRON_SHUTDOWN_TIMEOUT` | `30` | Seconds to wait for running requests on shutdown, then 5 more for responses being written. The process exits after that. |
 | `--dictionary-optimisation` | `OMNIHEDRON_DICTIONARY_OPTIMISATION` | off | Treat any `orderBy` as unique, so no primary key is added to the `ORDER BY` |
 | `--no-historical` | `OMNIHEDRON_NO_HISTORICAL` | off | Skip the `_block_range` condition and the historical argument |
-| `--query-explain` | `OMNIHEDRON_QUERY_EXPLAIN` | off | Log every GraphQL query and every SQL statement at info level |
+| `--query-explain` | `OMNIHEDRON_QUERY_EXPLAIN` | off | Log every GraphQL query (written escaped, on one line) and every SQL statement at info level |
 | `--indexer` | `OMNIHEDRON_INDEXER` | — | Indexer URL, used for `_metadata` when the schema has no metadata table |
 | `--pg-ca` | `OMNIHEDRON_PG_CA` | — | Path to PostgreSQL CA certificate |
 | `--pg-key` | `OMNIHEDRON_PG_KEY` | — | Path to PostgreSQL client key |

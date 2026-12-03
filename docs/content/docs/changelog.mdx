@@ -335,6 +335,13 @@ Limits on one request
   asked the database on every call behind a lock held across the query). With `--indexer` and no
   metadata table, the answer of the indexer is kept for 10 s and shared by every `_metadata` of a
   request, from one client; it was two calls to the indexer for each alias, from a client of its own.
+- A statement that PostgreSQL refuses because of a value the client sent (a number that is not
+  one, a type that cannot be sorted, a statement past a limit of the database) is logged at
+  `debug` and no longer at `error` with the whole SQL, once for each parent row of a nested
+  connection: the client has the message. A failure that is the service's or the database's still
+  is an `error`. What the log is given from a request (the message of PostgreSQL, which quotes the
+  value, the query of `--query-explain`) is written escaped, so a line break or an escape
+  character in it cannot forge a line of the log.
 - The cursor of a `bigint` or `numeric` term keeps every digit: it was read through a double,
   so rows whose values differ beyond the 17th digit looked alike to the next page. The value is
   written as text when a double cannot hold it, and as the number the TypeScript service writes

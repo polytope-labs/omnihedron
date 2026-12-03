@@ -66,12 +66,87 @@ pub fn pg_to_gql_error(e: impl Into<Error>) -> async_graphql::Error {
 	})
 }
 
+/// Whether PostgreSQL refused a statement because of what the client sent: a value it cannot read
+/// as the type of the column (`22P02`, any error of class 22: a number out of range, a negative
+/// `LIMIT`), a comparison of types it has no operator for or a sort of a type that cannot be sorted
+/// (`42804`, `42846`, `42883`), or a statement past one of its limits (class 54). The statement is
+/// the service's and right; what it was given is not.
+fn client_caused(error: &Error) -> bool {
+	let Error::Postgres(error) = error else { return false };
+	error.code().is_some_and(|state| {
+		let code = state.code();
+		code.starts_with("22") ||
+			code.starts_with("54") ||
+			matches!(code, "42804" | "42846" | "42883")
+	})
+}
+
 /// The error of a statement a resolver ran: the client gets PostgreSQL's message, and the log the
 /// statement that failed (its placeholders, never its values). A request that ran out of
 /// statements is the client's doing and is not logged once for each statement it asked for.
+///
+/// What a client sent is not an error of the service, and is logged where an operator asks for
+/// detail: at `debug`, because the client has the message already. A failure that is the service's
+/// or the database's (a timeout, a missing relation, a connection that broke) is an `error`. The
+/// message of PostgreSQL quotes the client's value, line breaks included, so it is written
+/// escaped: a client must not be able to write a line of its own into the log.
 pub fn statement_failed(sql: &str, error: Error) -> async_graphql::Error {
 	if matches!(error, Error::Postgres(_)) {
-		tracing::error!(sql = %sql, error = %pg_error_detail(&error), "Statement failed");
+		let message = pg_error_detail(&error);
+		if client_caused(&error) {
+			tracing::debug!(sql = ?sql, error = ?message, "Statement refused for a value of the request");
+		} else {
+			tracing::error!(sql = ?sql, error = ?message, "Statement failed");
+		}
 	}
 	pg_to_gql_error(error)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::{
+		db::RequestClient,
+		schema::testing::{Logs, Scratch},
+	};
+
+	/// A statement PostgreSQL refuses for a value of the request is not an error of the service,
+	/// and is not logged as one: the client has the message. A failure that is the service's or
+	/// the database's is, and what it says is written escaped, so that a line break in a value
+	/// that PostgreSQL quotes cannot make a line of its own.
+	#[tokio::test]
+	async fn a_value_of_the_request_is_not_an_error_of_the_service_and_is_never_logged_raw() {
+		let ddl = "CREATE TABLE {s}.items (id text PRIMARY KEY, price numeric); \
+			INSERT INTO {s}.items VALUES ('a', 1);";
+		let Some(scratch) = Scratch::create("logged", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+		let logs = Logs::capture();
+
+		// The client's value is what PostgreSQL rejects, and it quotes it with its line break.
+		let query = r#"{ items(filter: { price: { equalTo: "x\nFAKE LINE" } }) { totalCount } }"#;
+		let answer = scratch.query(&schema, query).await;
+		assert!(
+			answer["errors"][0]["message"]
+				.as_str()
+				.unwrap()
+				.contains("invalid input syntax"),
+			"the client has the message: {answer}"
+		);
+		assert_eq!(logs.text(), "", "a value of the request is not logged as an error");
+
+		// The database's failure is an error, on one line, whatever its message holds.
+		let client = RequestClient::new(&scratch.pool);
+		let failed = client
+			.query("DO $$ BEGIN RAISE EXCEPTION E'first line\\nFAKE LINE \\x1b[31m'; END $$", &[])
+			.await
+			.map(|_| ())
+			.unwrap_err();
+		statement_failed("DO …", failed);
+		let text = logs.text();
+		assert_eq!(text.lines().count(), 1, "{text}");
+		assert!(text.contains("ERROR") && text.contains("Statement failed"), "{text}");
+		assert!(text.contains("first line\\nFAKE LINE"), "{text}");
+		assert!(!text.contains('\x1b'), "{text:?}");
+		scratch.remove().await;
+	}
 }
