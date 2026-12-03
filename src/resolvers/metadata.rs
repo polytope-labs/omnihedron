@@ -186,7 +186,8 @@ async fn read_metadata(
 	with_estimates: bool,
 ) -> async_graphql::Result<Map<String, Value>> {
 	let keys: Vec<&str> = METADATA_TYPES.iter().map(|(key, _)| *key).collect();
-	let sql = format!(r#"SELECT key, value FROM "{schema}".{} WHERE key = ANY ($1)"#, quote(table));
+	let sql =
+		format!("SELECT key, value FROM {}.{} WHERE key = ANY ($1)", quote(schema), quote(table));
 	let rows = client.query(&sql, &[&keys]).await.map_err(pg_to_gql_error)?;
 	let stored: Map<String, Value> = rows
 		.iter()

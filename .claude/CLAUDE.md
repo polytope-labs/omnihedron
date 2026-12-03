@@ -412,7 +412,7 @@ Three schemas, one database, loaded by `tests/fixtures/load.sh`:
 
 Production is omnihedron over an Omniplex database, and nothing else. `tests/parity_omniplex.rs` runs every query of the client applications (`omniplex_client_queries.json`) on that layout against the TypeScript service. A change must keep it green; when a client application gains a query, add it to the JSON file.
 
-A third omnihedron instance (CI only, :3004) connects as the `SELECT`-only role `parity_ro`.
+One more omnihedron instance (CI only, :3004) connects as the `SELECT`-only role `parity_ro`.
 
 Environment: `RUST_SERVICE_URL`, `TS_SERVICE_URL`, `RUST_EDGE_URL`, `TS_EDGE_URL`, `RUST_OMNIPLEX_URL`, `TS_OMNIPLEX_URL`, `RUST_READ_ONLY_URL` (optional), `SCHEMA_NAME`. Tests skip when the services are not reachable, unless `CI` or `REQUIRE_SERVICES` is set: then a missing service fails them.
 
@@ -428,7 +428,7 @@ The full lists are in `docs/content/docs/migration.mdx`. Keep them in step with 
 
 **Kept on purpose** (omnihedron has it, TypeScript does not): `OMNIHEDRON_*` variables and the `--unsafe-mode` alias; `/ws`, `/health`, `/metrics`, the `healthcheck` subcommand; `blockHeight` beside `timestamp` on timestamp projects; `aggregates { count }`. For Omniplex databases (built against 1.x): `_metadata(chainId:)` also reads the table Omniplex names after the chain (`_metadata_` + `db::hash::keccak_as_hex_64`) when SubQuery's does not exist, `lastProcessedTimestamp` is read when stored as text, and the schema listener also listens on the 1.x channel name (`db::hash::schema_channel_1x`).
 
-**Deliberately different** (a TypeScript defect that is not copied): numbers above 2^53 in cursors and JSON keep their digits; a forward relation under `node(nodeId:)` / `…ByNodeId` on a historical table returns the row; search on a table without history has no historical argument and works; the plain `PLAYGROUND` variable is off for `false`, `0`, `no`, `off`; `_MetadatasEdge` is not in the schema; errors carry no `extensions.exception` stack trace.
+**Deliberately different** (a TypeScript defect that is not copied): numbers above 2^53 in cursors and JSON keep their digits; a forward relation under `node(nodeId:)` / `…ByNodeId` on a historical table returns the row; search on a table without history has no historical argument and works; the plain `PLAYGROUND` variable is off for `false`, `0`, `no`, `off`; `_MetadatasEdge` is not in the schema; errors carry no `extensions.exception` stack trace. `@singleForeignFieldName` (the spelling SubQuery and Omniplex write) names a one-to-one field, where TypeScript names it after the table.
 
 **Known remaining differences:** the wording of validation errors is async-graphql's; a filter literal of the wrong shape fails while executing (HTTP 200) instead of while validating (HTTP 400); a NULL element inside an array of enums, intervals, points or ranges cannot be `null`; no `ETag` / 304; the order of fields and enum values in introspection can differ.
 

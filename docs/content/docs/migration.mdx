@@ -28,7 +28,7 @@ This page has two audiences:
 
 | Area | Detail |
 |---|---|
-| Schema | Every type, field, argument, default value and enum value. CI compares the whole introspected schema of both services. |
+| Schema | Every type, field, argument, default value and enum value, apart from the [differences](#5-differences) below. CI compares the whole introspected schema of both services. |
 | Queries | Filters, ordering, pagination, aggregates, relations, search and `_metadata` return the same data in the same order. |
 | Cursors | Same format. A cursor from one service works on the other. |
 | Node ids | Same format. A `nodeId` from one service works on the other. |
@@ -236,7 +236,7 @@ These are additions. A client or deployment written for the TypeScript service n
 | `aggregates { count }` | A filtered row count next to the other aggregates |
 | `--no-historical`, `--shutdown-timeout` | See the flag table above |
 
-omnihedron also serves databases written by [Omniplex](https://github.com/polytope-labs/hyperbridge/tree/main/omniplex), the indexer it runs behind in production. Omniplex writes SubQuery's tables, with three things of its own, which the TypeScript service does not read. SubQuery writes none of them, so a SubQuery database is served exactly as the TypeScript service serves it.
+omnihedron also serves databases written by [Omniplex](https://github.com/polytope-labs/hyperbridge/tree/main/omniplex), the indexer it runs behind in production. Omniplex writes SubQuery's tables, with three things of its own, which the TypeScript service does not read. SubQuery writes none of them, so they change nothing for a SubQuery database.
 
 | Addition | Detail |
 |---|---|
@@ -313,7 +313,7 @@ Check each group below against your client and your deployment.
 | `nodes` is `[Entity]!`. `Edge.cursor` and `Edge.node` are nullable. | Regenerate typed clients. |
 | Table, column, relation and enum names follow PostGraphile's inflection exactly. Most names are unchanged. Irregular plurals, acronyms and digits can differ: `cumulative_volume_u_s_ds` is `cumulativeVolumeUSDs`. | Introspect the schema and compare names. |
 | A foreign key on a unique column gives a single-record field. The connection field stays, marked deprecated. | Prefer the single-record field. |
-| One-to-one fields without a naming tag have PostGraphile's names, such as `namingProfileByCreatorId`. A field named by `@singleForeignFieldName`, `@foreignSingleFieldName` or `@foreignFieldName` keeps its name. | Rename the untagged fields in queries. |
+| One-to-one fields have PostGraphile's names, such as `namingProfileByCreatorId`. A field named by `@singleForeignFieldName` keeps its name. `@foreignSingleFieldName` and `@foreignFieldName` now name a one-to-one field too; 1.x did not read them for it. | Rename the field in queries. |
 | Many-to-many fields, their connection types and edge types have PostGraphile's names. | Rename the field in queries. |
 | Single-row lookups take the real key columns as `String!` (or the column's type), not `ID!`. Every unique constraint has a lookup, such as `testAuthorProfileByAuthorId(authorId:)`. | Change variable types from `ID!` to `String!`. |
 | A `nodeId` is built from the primary key. On a historical table that is `_id`. | Do not keep node ids across the upgrade. |

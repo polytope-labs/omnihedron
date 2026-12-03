@@ -270,7 +270,5 @@ async fn test_smart_tag_introspection() {
 		"TestAuthor should NOT have default 'testAuthorProfileByAuthorId': {fields:?}"
 	);
 
-	println!(
-		"smart tag introspection: books + authoredTestAuthorProfile present, defaults absent ✓"
-	);
+	println!("smart tag introspection: books + profile present, defaults absent ✓");
 }

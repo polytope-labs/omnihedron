@@ -864,16 +864,28 @@ async fn f19_many_to_many() {
 }
 
 /// F14 (relations), F25 (aggregates): the deprecated connection next to a one-to-one field.
-/// The `edge` relation is used because every one-to-one relation of `app` is named by
-/// `@singleForeignFieldName`, which only this service reads.
 #[tokio::test]
 async fn f14_one_to_one_has_a_deprecated_connection() {
-	let Some(edge) = Pair::edge() else { return };
-	edge.ok(
-		"badge",
-		"{ namingCreators(orderBy: ID_ASC) { nodes { id badge { id } badges { totalCount } } } }",
-	)
-	.await;
+	// A historical table. `@singleForeignFieldName` names the single field here and not in the
+	// TypeScript service, so each is asked under its own name; the connection has one name.
+	if let Some(app) = Pair::app() {
+		let query = |single: &str| {
+			format!(
+				"{{ testAuthors(first: 1, orderBy: ID_ASC) {{ nodes {{ id profile: {single} {{ id }} authoredTestAuthorProfiles {{ totalCount }} }} }} }}"
+			)
+		};
+		let ours = app.rs.query(&query("profile")).await;
+		assert_same("profile", &app.ts.query(&query("authoredTestAuthorProfile")).await, &ours);
+		assert!(!has_graphql_errors(&ours), "{ours}");
+	}
+	// A table without history, named by the tag both services read.
+	if let Some(edge) = Pair::edge() {
+		edge.ok(
+			"badge",
+			"{ namingCreators(orderBy: ID_ASC) { nodes { id badge { id } badges { totalCount } } } }",
+		)
+		.await;
+	}
 }
 
 // ── Aggregates on every kind of connection ───────────────────────────────────────────────

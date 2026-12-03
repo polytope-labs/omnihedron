@@ -86,42 +86,9 @@ const ACCEPTED: &[(&str, &str, &str)] = &[
 		r"^arg \w+\.\w+\(blockHeight\): String$",
 		"`blockHeight` kept beside `timestamp` for existing clients",
 	),
-	// SubQuery and Omniplex name a one-to-one field with `@singleForeignFieldName`. PostGraphile
-	// only knows the spelling `@foreignSingleFieldName`, so the TypeScript service ignores the
-	// tag and names the field after the table. The tag is honoured here.
-	(
-		"rust",
-		r"^(field|arg|input) TestAuthor(Filter)?\.profile(Exists)?\b",
-		"named by `@singleForeignFieldName`",
-	),
-	(
-		"rust",
-		r"^(field|arg|input) TestOrder(Filter)?\.(receipt|dispatch)(Exists)?\b",
-		"named by `@singleForeignFieldName`",
-	),
-	(
-		"rust",
-		r"^(field|arg|input) RelayerV2(Filter)?\.latestActivity(Exists)?\b",
-		"named by `@singleForeignFieldName`",
-	),
-	(
-		"ts",
-		r"^(field|arg|input) RelayerV2(Filter)?\.relayerActivityByRelayerId(Exists)?\b",
-		"the name without `@singleForeignFieldName`",
-	),
 	// async-graphql lists its built-in scalars whether or not a field uses them. The `omniplex`
 	// schema has no float column, so the TypeScript service has no `Float` there.
 	("rust", r"^type Float SCALAR$", "a built-in scalar no field uses"),
-	(
-		"ts",
-		r"^(field|arg|input) TestAuthor(Filter)?\.authoredTestAuthorProfile(Exists)?\b",
-		"the name without `@singleForeignFieldName`",
-	),
-	(
-		"ts",
-		r"^(field|arg|input) TestOrder(Filter)?\.testOrder(Receipt|Dispatch)ByOrderId(Exists)?\b",
-		"the name without `@singleForeignFieldName`",
-	),
 	// A filtered row count next to the other aggregates. PostGraphile has no such field;
 	// existing omnihedron clients use it.
 	(
@@ -130,6 +97,38 @@ const ACCEPTED: &[(&str, &str, &str)] = &[
 		"`aggregates { count }` kept for existing clients",
 	),
 ];
+
+/// One-to-one fields that `@singleForeignFieldName` names: (type, the TypeScript name, the name
+/// here). SubQuery and Omniplex write the tag in that spelling. PostGraphile only knows
+/// `@foreignSingleFieldName`, so the TypeScript service names such a field after the table. The
+/// tag is honoured here, and the TypeScript facts are renamed before the comparison, so that the
+/// field's type, arguments and filter are still compared.
+const TAG_NAMED: &[(&str, &str, &str)] = &[
+	("TestAuthor", "authoredTestAuthorProfile", "profile"),
+	("TestOrder", "testOrderReceiptByOrderId", "receipt"),
+	("TestOrder", "testOrderDispatchByOrderId", "dispatch"),
+	("RelayerV2", "relayerActivityByRelayerId", "latestActivity"),
+];
+
+/// A fact of the TypeScript schema under the name a [`TAG_NAMED`] field has here.
+fn tag_named(fact: &str) -> String {
+	for (on, theirs, ours) in TAG_NAMED {
+		for (before, after) in [
+			(format!("field {on}.{theirs}:"), format!("field {on}.{ours}:")),
+			(format!("arg {on}.{theirs}("), format!("arg {on}.{ours}(")),
+			(format!("input {on}Filter.{theirs}:"), format!("input {on}Filter.{ours}:")),
+			(
+				format!("input {on}Filter.{theirs}Exists:"),
+				format!("input {on}Filter.{ours}Exists:"),
+			),
+		] {
+			if let Some(rest) = fact.strip_prefix(&before) {
+				return format!("{after}{rest}");
+			}
+		}
+	}
+	fact.to_string()
+}
 
 fn type_ref(t: &Value) -> String {
 	match t["kind"].as_str() {
@@ -222,6 +221,7 @@ async fn schema_facts(url: &str) -> BTreeSet<String> {
 /// Returns the accepted-list entries that matched at least one fact.
 async fn assert_schema_parity(label: &str, ts_url: &str, rust_url: &str) -> BTreeSet<usize> {
 	let (ts, rust) = (schema_facts(ts_url).await, schema_facts(rust_url).await);
+	let ts: BTreeSet<String> = ts.iter().map(|fact| tag_named(fact)).collect();
 	let accepted: Vec<(&str, Regex, &str)> = ACCEPTED
 		.iter()
 		.map(|(side, pattern, reason)| {

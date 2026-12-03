@@ -701,8 +701,27 @@ async fn f9_relation_filter_fields() {
 	for (name, conn, filter) in filters {
 		app.same(name, &list(conn, filter)).await;
 	}
-	// A one-to-one relation, on `edge`: those of `app` are named by `@singleForeignFieldName`,
-	// which only this service reads (see `f9_f11_f18_filter_types_match`).
+	// A one-to-one relation of a historical table. `@singleForeignFieldName` names it here and
+	// not in the TypeScript service (see `f9_f11_f18_filter_types_match`), so each service is
+	// asked under its own name.
+	for (name, theirs, ours) in [
+		(
+			"one-to-one",
+			r#"{authoredTestAuthorProfile: {bio: {includes: "mystery"}}}"#,
+			r#"{profile: {bio: {includes: "mystery"}}}"#,
+		),
+		("one-to-one Exists", "{authoredTestAuthorProfileExists: true}", "{profileExists: true}"),
+		(
+			"one-to-one Exists false",
+			"{authoredTestAuthorProfileExists: false}",
+			"{profileExists: false}",
+		),
+	] {
+		let ours = app.rust.query(&list("testAuthors", ours)).await;
+		assert_same(name, &app.ts.query(&list("testAuthors", theirs)).await, &ours);
+		assert!(!has_graphql_errors(&ours), "{name}: {ours}");
+	}
+	// The same on a table without history, named by the tag both services read.
 	if let Some(edge) = edge() {
 		for (name, filter) in [
 			("one-to-one", r#"{badge: {id: {startsWith: "b"}}}"#),
