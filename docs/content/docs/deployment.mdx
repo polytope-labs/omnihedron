@@ -25,7 +25,7 @@ Omnihedron is a high-performance Rust GraphQL query service for SubQuery Network
 | `/` | `GET` | GraphQL query in the URL (`?query=…`) |
 | `/` | `GET` from a browser | GraphiQL playground (when `--playground` enabled) |
 | `/` and `/ws` | WebSocket | Subscriptions (when `--subscription` enabled) |
-| `/health` | `GET` | Liveness probe (checks DB connectivity, returns pool stats) |
+| `/health` | `GET` | Liveness probe (checks DB connectivity, returns pool stats, and says whether the schema is stale and why) |
 | `/metrics` | `GET` | Prometheus metrics (when `--metrics` enabled, which is the default) |
 | `/.well-known/apollo/server-health` | `GET` | Apollo Server's health check, answers `{"status":"pass"}` |
 
@@ -233,6 +233,9 @@ Enable Prometheus metrics with `OMNIHEDRON_METRICS=true` (enabled by default). T
 | `omnihedron_process_resident_memory_bytes` | Gauge | Process RSS memory |
 | `omnihedron_tokio_alive_tasks` | Gauge | Active async tasks |
 | `omnihedron_tokio_num_workers` | Gauge | Tokio worker threads |
+| `omnihedron_schema_stale` | Gauge | `1` while the last schema reload has failed, so that the schema in use is older than the database |
+| `omnihedron_schema_reload_failures_total` | Counter | Schema reloads that failed |
+| `omnihedron_schema_last_reload_timestamp_seconds` | Gauge | When the schema in use was built |
 
 ### Tokio worker threads
 
@@ -248,10 +251,12 @@ For a PostgreSQL-bound service with a pool of 10-40 connections, 8-16 worker thr
 
 ### Schema hot reload
 
-By default, omnihedron listens for PostgreSQL `LISTEN/NOTIFY` events on the SubQuery schema channel. When the indexer updates the schema, the service re-introspects and atomically swaps the GraphQL schema. In-flight requests are unaffected.
+By default, omnihedron listens for PostgreSQL `LISTEN/NOTIFY` events on the SubQuery schema channel. When the indexer updates the schema, the service re-introspects and atomically swaps the GraphQL schema. In-flight requests are unaffected. A burst of notifications is one rebuild.
 
 - Keep-alive interval: `OMNIHEDRON_SL_KEEP_ALIVE_INTERVAL` (default: 180,000 ms / 3 minutes).
 - To disable: `OMNIHEDRON_DISABLE_HOT_SCHEMA=true`.
+- A rebuild that fails leaves the schema that was built before in place and is tried again with a growing delay (1 s up to a minute). While it fails, `/health` answers `degraded` with `checks.schema.status` `stale` and the reason, and `omnihedron_schema_stale` is `1`. Alert on that gauge: the service keeps answering, with a schema that is older than the database.
+- A schema change that adds or alters a table does not send a notification unless the indexer does (Omniplex notifies only when it creates a metadata table): restart the service after one, or `/health` will say `stale` when the number of tables differs.
 
 ### Graceful shutdown
 

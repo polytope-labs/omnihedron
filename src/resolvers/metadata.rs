@@ -364,18 +364,41 @@ async fn merge_indexer_metadata(meta: &mut Map<String, Value>, indexer_url: &str
 /// table), otherwise `"blockHeight"`.
 ///
 /// `PgBlockHeightPlugin.ts` reads it from the same default metadata table `_metadata` uses
-/// without a `chainId`, so a multi-chain project (`_metadata_0x…`) is found too. Any failure
-/// means `"blockHeight"`. This is the single definition; startup and hot reload both call it,
-/// and a reload looks the default table up again.
-pub async fn historical_arg_name(pool: &deadpool_postgres::Pool, schema: &str) -> String {
+/// without a `chainId`, so a multi-chain project (`_metadata_0x…`) is found too. A schema without
+/// a metadata table, or without the key, has `"blockHeight"`. A database that cannot be read is
+/// an error: the schema of a timestamp project built without its `timestamp` argument would be
+/// wrong until the next reload, and nothing would say so. This is the single definition; startup
+/// and hot reload both call it, and a reload looks the default table up again.
+pub async fn historical_arg_name(
+	pool: &deadpool_postgres::Pool,
+	schema: &str,
+) -> anyhow::Result<String> {
 	*DEFAULT_TABLE.lock().await = None;
-	let timestamp = async {
-		let client = RequestClient::new(pool);
-		let table = default_metadata_table(&client, schema).await.ok()??;
-		let metadata = read_metadata(&client, schema, &table, None).await.ok()?;
-		Some(metadata.get("historicalStateEnabled").and_then(Value::as_str) == Some("timestamp"))
+	let client = RequestClient::new(pool);
+	let Some(table) = default_metadata_table(&client, schema)
+		.await
+		.map_err(|e| anyhow::anyhow!("The metadata table cannot be found: {}", e.message))?
+	else {
+		return Ok("blockHeight".to_string());
 	};
-	if timestamp.await == Some(true) { "timestamp" } else { "blockHeight" }.to_string()
+	// Only this key is read: `read_metadata` parses the others, and one that does not parse is
+	// nothing to refuse a schema over.
+	let rows = client
+		.query(
+			&format!(
+				"SELECT value FROM {}.{} WHERE key = 'historicalStateEnabled'",
+				quote(schema),
+				quote(&table)
+			),
+			&[],
+		)
+		.await
+		.map_err(|e| {
+			anyhow::anyhow!("The history mode cannot be read: {}", super::pg_error_detail(&e))
+		})?;
+	let mode = rows.first().and_then(|row| row.try_get::<_, Option<Value>>(0).ok().flatten());
+	let timestamp = mode.as_ref().and_then(Value::as_str) == Some("timestamp");
+	Ok(if timestamp { "timestamp" } else { "blockHeight" }.to_string())
 }
 
 #[cfg(test)]

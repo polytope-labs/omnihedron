@@ -91,7 +91,7 @@ impl Notifier {
 	}
 }
 
-fn listen_statement(channel: &str) -> String {
+pub fn listen_statement(channel: &str) -> String {
 	format!("LISTEN \"{}\"", channel.replace('"', "\"\""))
 }
 

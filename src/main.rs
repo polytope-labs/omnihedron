@@ -42,10 +42,8 @@ use tracing_subscriber::{EnvFilter, fmt, fmt::writer::BoxMakeWriter, prelude::*}
 
 use config::{Cli, Command, Config, DEFAULT_PORT, DbConfig, requested_port};
 use db::{create_pool, discover_schema};
-use hot_reload::start_schema_listener;
-use introspection::{Introspection, introspect};
-use schema::build_schema;
-use server::{AppState, SchemaState, SharedSchema, build_router};
+use hot_reload::{Reloader, SchemaState, Timing, listen_for_changes, load_schema};
+use server::{AppState, SharedSchema, build_router};
 
 /// Stack of each runtime worker thread. The default 2 MiB leaves little room for the recursion of
 /// a deeply nested but legal query; the limits in [`validation::guard`] are what keep a hostile
@@ -97,37 +95,36 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 	cfg.name = schema_name.clone();
 	let cfg = Arc::new(cfg);
 
-	// ── Introspection ─────────────────────────────────────────────────────────
-	let Introspection { tables, enums, search_functions: search_fns } =
-		introspect(&schema_pool, &schema_name).await?;
+	// ── Hot reload ────────────────────────────────────────────────────────────
+	// Listening starts before the schema is read: a change made while that is going on is
+	// announced to a connection that is already there, and rebuilds the schema right after.
+	let listening = listen_for_changes(&cfg, &db_cfg).await;
 
-	// ── Detect historical mode ────────────────────────────────────────────────
-	let historical_arg = resolvers::metadata::historical_arg_name(&schema_pool, &schema_name).await;
-	info!(historical_arg = %historical_arg, "Historical argument name");
-
-	// ── Build GraphQL schema ──────────────────────────────────────────────────
-	let gql_schema =
-		build_schema(&tables, &enums, pool.clone(), cfg.clone(), &historical_arg, &search_fns)?;
-	let shared_schema: SharedSchema = Arc::new(RwLock::new(gql_schema));
+	// ── Introspection, history mode, and the GraphQL schema ──────────────────────
+	let loaded = load_schema(&pool, &schema_pool, &cfg).await?;
 	info!(
-		tables = tables.len(),
-		enums = enums.len(),
-		search_functions = search_fns.len(),
+		tables = loaded.tables,
+		enums = loaded.enums,
+		search_functions = loaded.search_functions,
 		"GraphQL schema built"
 	);
+	let shared_schema: SharedSchema = Arc::new(RwLock::new(loaded.schema));
 
 	// ── Schema state (for health checks) ─────────────────────────────────────
-	let schema_state = Arc::new(SchemaState::new(schema_name.clone(), tables.len()));
+	let schema_state = Arc::new(SchemaState::new(schema_name.clone(), loaded.tables));
 
-	// ── Hot reload ────────────────────────────────────────────────────────────
-	start_schema_listener(
-		pool.clone(),
-		schema_pool,
-		shared_schema.clone(),
-		cfg.clone(),
-		schema_state.clone(),
-	)
-	.await;
+	if let Some(listening) = listening {
+		Reloader {
+			pool: pool.clone(),
+			schema_pool,
+			schema: shared_schema.clone(),
+			cfg: cfg.clone(),
+			db: db_cfg,
+			state: schema_state.clone(),
+			timing: Timing::default(),
+		}
+		.start(listening);
+	}
 
 	// ── HTTP server ───────────────────────────────────────────────────────────
 	let listener = listen(cfg.port, std::env::var("PORT").ok().as_deref()).await?;

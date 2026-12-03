@@ -59,6 +59,7 @@ use tracing::{info, trace};
 
 use crate::{
 	config::Config,
+	hot_reload::SchemaState,
 	pipeline::{
 		apollo::{ApqCache, Ctx, Reply, run_http_query},
 		request::{BODY_LIMIT, BodyError, parse_body, parse_query_string},
@@ -67,31 +68,6 @@ use crate::{
 
 /// Thread-safe shared reference to the live GraphQL schema, swapped atomically on hot reload.
 pub type SharedSchema = Arc<RwLock<Schema>>;
-
-/// Tracks schema reload state for health checks.
-pub struct SchemaState {
-	/// ISO 8601 timestamp of the last schema reload.
-	pub last_reload_at: RwLock<String>,
-	/// Number of tables in the current schema.
-	pub table_count: RwLock<usize>,
-	/// The schema name (for staleness checks).
-	pub schema_name: String,
-}
-
-impl SchemaState {
-	pub fn new(schema_name: String, table_count: usize) -> Self {
-		Self {
-			last_reload_at: RwLock::new(chrono::Utc::now().to_rfc3339()),
-			table_count: RwLock::new(table_count),
-			schema_name,
-		}
-	}
-
-	pub async fn update(&self, table_count: usize) {
-		*self.last_reload_at.write().await = chrono::Utc::now().to_rfc3339();
-		*self.table_count.write().await = table_count;
-	}
-}
 
 /// Shared state injected into every axum handler via [`axum::extract::State`].
 #[derive(Clone)]
@@ -489,32 +465,44 @@ async fn health_handler(State(state): State<AppState>) -> Response {
 
 	let pool_status = state.pool.status();
 
-	// Check schema staleness state (no DB needed)
+	// What the reload task knows (no DB needed): when the schema was built, and whether a reload
+	// since then has failed.
 	let schema_state = &state.schema_state;
-	let last_reload = schema_state.last_reload_at.read().await.clone();
-	let table_count = *schema_state.table_count.read().await;
+	let reload = schema_state.snapshot();
 
 	// Single DB round-trip: connectivity check + schema staleness detection
 	let db_start = std::time::Instant::now();
-	let (db_ok, schema_status) =
-		match tokio::time::timeout(std::time::Duration::from_secs(2), async {
-			let client = state.pool.get().await.map_err(|_| ())?;
-			// Count the same set of tables the schema was built from. Counting
-			// every table would never match: introspection leaves out SubQuery's
-			// internal tables.
-			crate::introspection::count_tables(&client, &schema_state.schema_name)
-				.await
-				.map_err(|_| ())
-		})
-		.await
-		{
-			Ok(Ok(current_count)) => {
-				let status = if current_count == table_count { "current" } else { "stale" };
-				(true, status)
-			},
-			_ => (false, "unknown"),
-		};
+	let (db_ok, tables_now) = match tokio::time::timeout(std::time::Duration::from_secs(2), async {
+		let client = state.pool.get().await.map_err(|_| ())?;
+		// Count the same set of tables the schema was built from. Counting
+		// every table would never match: introspection leaves out SubQuery's
+		// internal tables.
+		crate::introspection::count_tables(&client, &schema_state.schema_name)
+			.await
+			.map_err(|_| ())
+	})
+	.await
+	{
+		Ok(Ok(current_count)) => (true, Some(current_count)),
+		_ => (false, None),
+	};
 	let db_latency_ms = db_start.elapsed().as_secs_f64() * 1000.0;
+
+	// The schema is stale when a reload has failed since it was built, or when the database has
+	// another number of tables than it was built from. Either way, say why.
+	let stale_reason = match (&reload.stale, tables_now) {
+		(Some(stale), _) => Some(format!("the last reload failed: {}", stale.error)),
+		(None, Some(now)) if now != reload.table_count => Some(format!(
+			"the database has {now} tables and the schema was built from {}",
+			reload.table_count
+		)),
+		_ => None,
+	};
+	let schema_status = match (&stale_reason, tables_now) {
+		(Some(_), _) => "stale",
+		(None, Some(_)) => "current",
+		(None, None) => "unknown",
+	};
 
 	let overall_status = if !db_ok {
 		"unhealthy"
@@ -540,8 +528,12 @@ async fn health_handler(State(state): State<AppState>) -> Response {
 			},
 			"schema": {
 				"status": schema_status,
-				"lastReloadAt": last_reload,
-				"tableCount": table_count,
+				"lastReloadAt": reload.loaded_at,
+				"tableCount": reload.table_count,
+				"reloads": reload.reloads,
+				"staleReason": stale_reason,
+				"staleSince": reload.stale.as_ref().map(|s| &s.since),
+				"failedReloads": reload.stale.as_ref().map(|s| s.attempts),
 			}
 		},
 		"version": env!("CARGO_PKG_VERSION"),
@@ -1049,5 +1041,34 @@ mod tests {
 		assert_eq!((method, path), (None, None));
 		let (_, method, path) = labels("POST", "/health").await;
 		assert_eq!((method.as_deref(), path.as_deref()), (Some("POST"), Some("/health")));
+	}
+
+	/// `/health` says that the schema is stale, and why, when a reload has failed: it does not
+	/// read "current" because the number of tables is what it was.
+	#[tokio::test]
+	async fn health_says_when_a_reload_failed() {
+		let (router, state) = app_state(&[]);
+		let health = |router: Router| async move {
+			let request =
+				axum::http::Request::builder().uri("/health").body(Body::empty()).unwrap();
+			let response = router.oneshot(request).await.unwrap();
+			let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+			serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+		};
+		let before = health(router.clone()).await;
+		assert!(before["checks"]["schema"]["staleReason"].is_null(), "{before}");
+
+		state.schema_state.failed("a statement timed out");
+		let stale = health(router.clone()).await;
+		let schema = &stale["checks"]["schema"];
+		assert_eq!(schema["status"], "stale", "{stale}");
+		assert!(schema["staleReason"].as_str().unwrap().contains("a statement timed out"));
+		assert_eq!(schema["failedReloads"], 1);
+		assert!(schema["staleSince"].is_string());
+
+		state.schema_state.loaded(0);
+		let current = health(router).await;
+		assert!(current["checks"]["schema"]["staleReason"].is_null(), "{current}");
+		assert_eq!(current["checks"]["schema"]["reloads"], 1);
 	}
 }

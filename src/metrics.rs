@@ -44,6 +44,10 @@
 //! - `omnihedron_tokio_alive_tasks` (gauge)
 //! - `omnihedron_tokio_num_workers` (gauge)
 //! - `omnihedron_tokio_global_queue_depth` (gauge)
+//! - `omnihedron_schema_stale` (gauge: 1 while a schema reload has failed and the schema in use is
+//!   older than the database)
+//! - `omnihedron_schema_reload_failures_total` (counter)
+//! - `omnihedron_schema_last_reload_timestamp_seconds` (gauge)
 
 use std::time::Duration;
 
@@ -129,6 +133,17 @@ pub const TOKIO_NUM_WORKERS: &str = "omnihedron_tokio_num_workers";
 
 /// Depth of the Tokio global task queue.
 pub const TOKIO_GLOBAL_QUEUE_DEPTH: &str = "omnihedron_tokio_global_queue_depth";
+
+/// 1 while the last schema reload has failed, so that the schema in use is older than the
+/// database; 0 when it was built from the database as it is.
+pub const SCHEMA_STALE: &str = "omnihedron_schema_stale";
+
+/// Schema reloads that failed.
+pub const SCHEMA_RELOAD_FAILURES_TOTAL: &str = "omnihedron_schema_reload_failures_total";
+
+/// When the schema in use was built, in seconds since the epoch.
+pub const SCHEMA_LAST_RELOAD_TIMESTAMP_SECONDS: &str =
+	"omnihedron_schema_last_reload_timestamp_seconds";
 
 /// How long a counter or histogram series may go without an update before it
 /// is dropped from the registry (and from `/metrics`).

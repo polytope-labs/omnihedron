@@ -227,6 +227,15 @@ Limits on one request
 - `--log-path` and `--log-rotate` take effect. The log goes to the file instead of stdout.
 - `--query-explain` logs every GraphQL query and every SQL statement.
 - A numeric command-line value is read as JavaScript reads it (`1e3`, `0x10`).
+- Hot reload cannot stop silently. The connection that listens only marks the schema as out of
+  date and never waits for the task, which a queue of 16 notifications, full while the task ran a
+  keep-alive statement, deadlocked. A rebuild that fails leaves the schema in place and is tried
+  again with a growing delay (it was tried five times, and then never), and `/health` and the
+  metric `omnihedron_schema_stale` say that the schema is stale and why (`/health` said "current"
+  unless the number of tables had changed). A burst of notifications is one rebuild. The schema is
+  built off the async workers, and a panic in the build is an error. A rebuild that takes longer
+  than 60 s has failed. The history mode that cannot be read fails the rebuild instead of
+  becoming `blockHeight`. A change announced while the first schema is read is not lost.
 - A column the schema hides (tagged `@omit`, or the internal `_id` and `_block_range`) is hidden
   everywhere. It was offered in the aggregate types, in `having`, in `distinct`, in the `aggregates`
   filter of a relation and in the aggregate values of `orderBy`, so that a client could read its

@@ -91,11 +91,15 @@ Three paths answer for themselves:
 
 Unless `--disable-hot-schema` is set, a background task opens a dedicated PostgreSQL connection and runs `LISTEN` on the schema channel of the project. The channel name is the one SubQuery's indexer notifies. When a `schema_updated` notification arrives:
 
-1. Introspection reruns
-2. A new schema is built
-3. The schema is swapped behind an `Arc<RwLock<Schema>>`
+1. The schema is marked as out of date. Notifications do not queue: a burst of them is one mark.
+2. When the burst has ended, introspection reruns and a new schema is built, once.
+3. The schema is swapped behind an `Arc<RwLock<Schema>>`.
 
-A request keeps the schema it started with. New requests use the new one. There is no downtime.
+A request keeps the schema it started with. New requests use the new one. There is no downtime, and a request that is running is not waited for.
+
+The task starts listening before the first schema is read, so a change made while that happens is not lost.
+
+If a rebuild fails (the database cannot be read, a statement times out, the rebuild takes longer than 60 s), the schema in use stays. `GET /health` then says `"status": "degraded"` and `"schema": {"status": "stale", "staleReason": "the last reload failed: …", "staleSince": …, "failedReloads": …}`, and the metric `omnihedron_schema_stale` is `1`. The rebuild is tried again after 1 s, then 2 s, 4 s and so on up to a minute, or at once when another change is announced. The first one that works clears it.
 
 The task sends a keep-alive on its connection every `--sl-keep-alive-interval` ms. If the connection is lost, the task reconnects and rebuilds the schema once, because notifications sent in between are lost.
 
