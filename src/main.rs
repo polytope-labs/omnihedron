@@ -75,15 +75,20 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 	let db_cfg = DbConfig::from_env()?;
 	let for_subscription = cfg.subscription;
 	let pool = Arc::new(create_pool(&db_cfg, &cfg, for_subscription)?);
-	if !for_subscription && db_cfg.host_read.is_some() {
+	// The schema is read on the primary, never on a replica: the notification that it changed is
+	// sent there, and a replica that has not replayed the change yet would answer with the old one.
+	let schema_pool = if !for_subscription && db_cfg.host_read.is_some() {
 		info!(
 			host = %db_cfg.host_read.as_deref().unwrap_or(""),
 			"Using read replica for queries"
 		);
-	}
+		Arc::new(create_pool(&db_cfg, &cfg, true)?)
+	} else {
+		pool.clone()
+	};
 
 	// ── Schema discovery ──────────────────────────────────────────────────────
-	let schema_name = discover_schema(&pool, &cfg.name).await?;
+	let schema_name = discover_schema(&schema_pool, &cfg.name).await?;
 	info!(schema = %schema_name, "Resolved PostgreSQL schema");
 	// The project name and the PostgreSQL schema are two things when the name is found in
 	// `public.subqueries`. Everything that follows, from resolvers to the reload channel, wants the
@@ -93,10 +98,10 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 
 	// ── Introspection ─────────────────────────────────────────────────────────
 	let Introspection { tables, enums, search_functions: search_fns } =
-		introspect(&pool, &schema_name).await?;
+		introspect(&schema_pool, &schema_name).await?;
 
 	// ── Detect historical mode ────────────────────────────────────────────────
-	let historical_arg = resolvers::metadata::historical_arg_name(&pool, &schema_name).await;
+	let historical_arg = resolvers::metadata::historical_arg_name(&schema_pool, &schema_name).await;
 	info!(historical_arg = %historical_arg, "Historical argument name");
 
 	// ── Build GraphQL schema ──────────────────────────────────────────────────
@@ -114,8 +119,14 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 	let schema_state = Arc::new(SchemaState::new(schema_name.clone(), tables.len()));
 
 	// ── Hot reload ────────────────────────────────────────────────────────────
-	start_schema_listener(pool.clone(), shared_schema.clone(), cfg.clone(), schema_state.clone())
-		.await;
+	start_schema_listener(
+		pool.clone(),
+		schema_pool,
+		shared_schema.clone(),
+		cfg.clone(),
+		schema_state.clone(),
+	)
+	.await;
 
 	// ── HTTP server ───────────────────────────────────────────────────────────
 	let listener = listen(cfg.port, std::env::var("PORT").ok().as_deref()).await?;

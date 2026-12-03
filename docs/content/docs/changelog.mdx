@@ -195,6 +195,13 @@ Limits on one request
 - The list of `in`, `notIn`, `inInsensitive` and `notInInsensitive` is one array parameter
   (`= ANY`, `<> ALL`) whatever its length. A parameter for each item made one prepared statement
   for each length a client sent. The rows an operator matches are the same, `NULL` items included.
+- Every connection is read-only (`default_transaction_read_only`), opens within 10 s or is given
+  up, and pins the settings the values read back depend on: `IntervalStyle=postgres` (an interval
+  was read as zeros in any other style), `DateStyle=ISO`, `bytea_output=hex` and
+  `extra_float_digits=1`. `TimeZone` stays the server's, as in the TypeScript service.
+- With `DB_HOST_READ`, a schema reload reads the schema on the primary. It read the replica, which
+  may not have replayed the change that was announced, and then kept the old schema until the next
+  notification.
 - A connection keeps at most 1,000 prepared statements. The text of a statement follows the shape
   of a request, which a client chooses, and PostgreSQL keeps each statement for as long as the
   connection lives. A full cache is emptied and the server deallocates what it held

@@ -38,7 +38,7 @@ use crate::{
 	config::Config,
 	db::{
 		hash::{hash_name, schema_channel_1x},
-		pool::build_tls_connector,
+		pool::{build_tls_connector, session_config},
 	},
 	introspection::{Introspection, introspect},
 	schema::build_schema,
@@ -46,8 +46,11 @@ use crate::{
 };
 
 /// Start the schema change listener in a background task.
+///
+/// `pool` serves the queries, and `schema_pool` is where the schema is read: the primary.
 pub async fn start_schema_listener(
 	pool: Arc<Pool>,
+	schema_pool: Arc<Pool>,
 	schema: Arc<RwLock<Schema>>,
 	cfg: Arc<Config>,
 	schema_state: Arc<SchemaState>,
@@ -67,6 +70,7 @@ pub async fn start_schema_listener(
 		loop {
 			match listen_for_changes(
 				pool.clone(),
+				schema_pool.clone(),
 				schema.clone(),
 				cfg.clone(),
 				&channels,
@@ -88,6 +92,7 @@ pub async fn start_schema_listener(
 
 async fn listen_for_changes(
 	pool: Arc<Pool>,
+	schema_pool: Arc<Pool>,
 	schema: Arc<RwLock<Schema>>,
 	cfg: Arc<Config>,
 	channels: &[String],
@@ -97,15 +102,7 @@ async fn listen_for_changes(
 	let db = crate::config::DbConfig::from_env()?;
 	let tls = build_tls_connector(&cfg)?;
 
-	let mut pg_cfg = tokio_postgres::Config::new();
-	pg_cfg
-		.host(&db.host)
-		.port(db.port)
-		.user(&db.user)
-		.password(db.password.as_str())
-		.dbname(&db.database);
-
-	let (client, mut connection) = pg_cfg.connect(tls).await?;
+	let (client, mut connection) = session_config(&db, &cfg, &db.host, false).connect(tls).await?;
 
 	// Channel for async notifications delivered via the connection driver
 	let (tx, mut rx) = tokio::sync::mpsc::channel::<tokio_postgres::Notification>(16);
@@ -133,7 +130,14 @@ async fn listen_for_changes(
 	// Notifications sent while no connection was listening are lost, so rebuild
 	// once now that this one is.
 	if catch_up {
-		rebuild_schema(pool.clone(), schema.clone(), cfg.clone(), schema_state.clone()).await;
+		rebuild_schema(
+			pool.clone(),
+			schema_pool.clone(),
+			schema.clone(),
+			cfg.clone(),
+			schema_state.clone(),
+		)
+		.await;
 	}
 
 	// The keep-alive runs on this connection and in this loop. It is the LISTEN
@@ -147,8 +151,14 @@ async fn listen_for_changes(
 		tokio::select! {
 			notification = rx.recv() => match notification {
 				Some(notif) if notif.payload() == "schema_updated" => {
-					rebuild_schema(pool.clone(), schema.clone(), cfg.clone(), schema_state.clone())
-						.await;
+					rebuild_schema(
+						pool.clone(),
+						schema_pool.clone(),
+						schema.clone(),
+						cfg.clone(),
+						schema_state.clone(),
+					)
+					.await;
 				},
 				Some(_) => {}, // Different payload, ignore
 				None => return Err(anyhow::anyhow!("Notification channel closed")),
@@ -165,17 +175,22 @@ async fn listen_for_changes(
 
 /// Introspect the database and build a schema from it. Returns the schema and
 /// the number of tables it was built from.
-async fn try_build_schema(pool: &Arc<Pool>, cfg: &Arc<Config>) -> anyhow::Result<(Schema, usize)> {
+async fn try_build_schema(
+	pool: &Arc<Pool>,
+	schema_pool: &Arc<Pool>,
+	cfg: &Arc<Config>,
+) -> anyhow::Result<(Schema, usize)> {
 	let Introspection { tables, enums, search_functions: search_fns } =
-		introspect(pool, &cfg.name).await?;
+		introspect(schema_pool, &cfg.name).await?;
 	// Detect historical mode on every rebuild (it may have changed).
-	let hist_arg = crate::resolvers::metadata::historical_arg_name(pool, &cfg.name).await;
+	let hist_arg = crate::resolvers::metadata::historical_arg_name(schema_pool, &cfg.name).await;
 	let schema = build_schema(&tables, &enums, pool.clone(), cfg.clone(), &hist_arg, &search_fns)?;
 	Ok((schema, tables.len()))
 }
 
 async fn rebuild_schema(
 	pool: Arc<Pool>,
+	schema_pool: Arc<Pool>,
 	schema_lock: Arc<RwLock<Schema>>,
 	cfg: Arc<Config>,
 	schema_state: Arc<SchemaState>,
@@ -183,7 +198,7 @@ async fn rebuild_schema(
 	let start = std::time::Instant::now();
 	const MAX_RETRIES: u32 = 5;
 	for attempt in 1..=MAX_RETRIES {
-		match try_build_schema(&pool, &cfg).await {
+		match try_build_schema(&pool, &schema_pool, &cfg).await {
 			Ok((new_schema, table_count)) => {
 				*schema_lock.write().await = new_schema;
 				// The statements prepared on every connection were made for the tables as they
@@ -191,6 +206,7 @@ async fn rebuild_schema(
 				// change result type" until the connection is replaced. Dropping them also
 				// deallocates those of tables that are gone.
 				pool.manager().statement_caches.clear();
+				schema_pool.manager().statement_caches.clear();
 				let duration = start.elapsed().as_secs_f64();
 
 				// Update schema state for health checks
@@ -222,7 +238,7 @@ mod tests {
 		let Some(pool) = crate::db::pool::database_pool(1).await else { return };
 		let pool = Arc::new(pool);
 		let name = format!("omni_reload_{}", std::process::id());
-		let admin = pool.get().await.unwrap();
+		let admin = crate::db::pool::test_admin().await;
 		admin
 			.batch_execute(&format!(
 				"DROP SCHEMA IF EXISTS {name} CASCADE; CREATE SCHEMA {name}; \
@@ -231,7 +247,6 @@ mod tests {
 			))
 			.await
 			.unwrap();
-		drop(admin);
 		let Some((schema, cfg)) = database_schema(&pool, &name, &[]).await else { return };
 		let state = Arc::new(SchemaState::new(name.clone(), 1));
 		let lock = Arc::new(RwLock::new(schema));
@@ -241,9 +256,7 @@ mod tests {
 			client.query(&format!("SELECT id, n FROM {name}.items"), &[]).await
 		};
 		read().await.expect("the first read");
-		pool.get()
-			.await
-			.unwrap()
+		admin
 			.batch_execute(&format!("ALTER TABLE {name}.items ALTER COLUMN n TYPE bigint"))
 			.await
 			.unwrap();
@@ -254,13 +267,8 @@ mod tests {
 				.contains("cached plan must not change result type")
 		);
 
-		rebuild_schema(pool.clone(), lock, cfg, state).await;
+		rebuild_schema(pool.clone(), pool.clone(), lock, cfg, state).await;
 		read().await.expect("the statement is prepared again, for the new type");
-		pool.get()
-			.await
-			.unwrap()
-			.batch_execute(&format!("DROP SCHEMA {name} CASCADE"))
-			.await
-			.unwrap();
+		admin.batch_execute(&format!("DROP SCHEMA {name} CASCADE")).await.unwrap();
 	}
 }

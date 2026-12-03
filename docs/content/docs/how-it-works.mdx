@@ -28,7 +28,7 @@ The command line is first rewritten the way yargs reads it in the TypeScript ser
 
 A connection pool is created with `deadpool-postgres` (`src/db/pool.rs`). Each pooled connection has `statement_timeout` set to `--query-timeout`, so the database stops a query that runs too long.
 
-If `DB_HOST_READ` is set and subscriptions are off, the pool connects to the read replica.
+If `DB_HOST_READ` is set and subscriptions are off, the pool connects to the read replica. The schema is always read on `DB_HOST`. Every connection is read-only.
 
 ### 3. Resolve the schema name
 

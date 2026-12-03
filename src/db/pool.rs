@@ -28,23 +28,60 @@ use postgres_native_tls::MakeTlsConnector;
 use std::fs;
 use tokio_postgres::Config as PgConfig;
 
-pub fn create_pool(db: &DbConfig, cfg: &Config, for_subscription: bool) -> Result<Pool> {
-	let host = if for_subscription || db.host_read.is_none() {
-		db.host.clone()
-	} else {
-		db.host_read.clone().unwrap()
-	};
+/// How long a connection may take to open before it is given up.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-	let tls = build_tls_connector(cfg)?;
-
+/// The settings of every session the service opens, in the one place they are made.
+///
+/// - `default_transaction_read_only`: the service only reads. A role that can write, which the
+///   database user may be, cannot be made to by anything a request does. `LISTEN` works in a
+///   read-only session.
+/// - `IntervalStyle`, `DateStyle`, `bytea_output`, `extra_float_digits`: the text the database
+///   writes for an interval, a date, a `bytea` and a float is what the code reads back (an interval
+///   in any style but `postgres` is read as all zeros) and what `groupBy` keys are made of, so a
+///   database or role default must not change it. Each is PostgreSQL's own default. `DateStyle` is
+///   the output style only, so the server's date order stays.
+/// - `TimeZone` is left to the server, as the TypeScript service does: `timestamptz` values and the
+///   day that `…_TRUNCATED_TO_DAY` cuts follow it.
+///
+/// `statement_timeout` is for the sessions that run requests, not for the ones that wait for
+/// notifications.
+pub fn session_config(
+	db: &DbConfig,
+	cfg: &Config,
+	host: &str,
+	statement_timeout: bool,
+) -> PgConfig {
+	let mut options = String::from(
+		"-c default_transaction_read_only=on -c intervalstyle=postgres -c datestyle=ISO \
+		 -c bytea_output=hex -c extra_float_digits=1",
+	);
+	if statement_timeout {
+		options.push_str(&format!(" -c statement_timeout={}", cfg.query_timeout));
+	}
 	let mut pg_config = PgConfig::new();
 	pg_config
-		.host(&host)
+		.host(host)
 		.port(db.port)
 		.user(&db.user)
 		.password(db.password.as_str())
 		.dbname(&db.database)
-		.options(&format!("-c statement_timeout={}", cfg.query_timeout));
+		.options(&options)
+		.connect_timeout(CONNECT_TIMEOUT);
+	pg_config
+}
+
+fn host(db: &DbConfig, primary: bool) -> &str {
+	match &db.host_read {
+		Some(replica) if !primary => replica,
+		_ => &db.host,
+	}
+}
+
+/// A pool of connections to `DB_HOST`, or to `DB_HOST_READ` when it is set and `primary` is not.
+pub fn create_pool(db: &DbConfig, cfg: &Config, primary: bool) -> Result<Pool> {
+	let tls = build_tls_connector(cfg)?;
+	let pg_config = session_config(db, cfg, host(db, primary), true);
 
 	let manager = Manager::from_config(
 		pg_config,
@@ -108,27 +145,56 @@ pub fn unreachable_pool(max_connection: usize) -> Pool {
 	create_pool(&db, &cfg, false).expect("a pool is built without connecting")
 }
 
-/// A pool of `max_connection` connections to the database the integration tests read: `DB_HOST`,
-/// `DB_PORT`, `DB_DATABASE`, `DB_USER` and `DB_PASS`, as the CI job and the local setup give them.
-/// `None` when it cannot be reached, so a test that needs it is skipped; with `CI` set it must be
-/// there.
+/// The database the integration tests read: `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USER` and
+/// `DB_PASS`, as the CI job and the local setup give them.
 #[cfg(test)]
-pub async fn database_pool(max_connection: usize) -> Option<Pool> {
+pub fn test_database() -> DbConfig {
 	let var = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
-	let args = ["omnihedron", "--name", "app", "--max-connection", &max_connection.to_string()];
-	let crate::config::Cli::Serve(cfg) = crate::config::Cli::try_parse_from(args).expect("flags")
-	else {
-		panic!("a server command line");
-	};
-	let db = DbConfig {
+	DbConfig {
 		host: var("DB_HOST", "localhost"),
 		host_read: None,
 		port: var("DB_PORT", "5432").parse().expect("DB_PORT"),
 		user: var("DB_USER", "postgres"),
 		password: var("DB_PASS", "postgres"),
 		database: var("DB_DATABASE", "indexer"),
-	};
-	let pool = create_pool(&db, &cfg, false).expect("a pool is built without connecting");
+	}
+}
+
+/// The configuration of a service with a pool of `max_connection` connections.
+#[cfg(test)]
+pub fn test_config(max_connection: usize) -> Config {
+	let args = ["omnihedron", "--name", "app", "--max-connection", &max_connection.to_string()];
+	match crate::config::Cli::try_parse_from(args).expect("flags") {
+		crate::config::Cli::Serve(cfg) => *cfg,
+		other => panic!("a server command line, not {other:?}"),
+	}
+}
+
+/// A connection to the test database that may write, for a test that creates what it reads. The
+/// service's own sessions cannot.
+#[cfg(test)]
+pub async fn test_admin() -> tokio_postgres::Client {
+	let db = test_database();
+	let mut config = PgConfig::new();
+	config
+		.host(&db.host)
+		.port(db.port)
+		.user(&db.user)
+		.password(db.password.as_str())
+		.dbname(&db.database);
+	let (client, connection) =
+		config.connect(tokio_postgres::NoTls).await.expect("a writable connection");
+	tokio::spawn(connection);
+	client
+}
+
+/// A pool of `max_connection` connections to the test database. `None` when it cannot be
+/// reached, so a test that needs it is skipped; with `CI` set it must be there.
+#[cfg(test)]
+pub async fn database_pool(max_connection: usize) -> Option<Pool> {
+	let db = test_database();
+	let pool = create_pool(&db, &test_config(max_connection), false)
+		.expect("a pool is built without connecting");
 	let reached = tokio::time::timeout(std::time::Duration::from_secs(3), pool.get()).await;
 	if reached.is_ok_and(|connection| connection.is_ok()) {
 		return Some(pool);
@@ -136,4 +202,104 @@ pub async fn database_pool(max_connection: usize) -> Option<Pool> {
 	assert!(std::env::var("CI").is_err(), "the database is not reachable and CI is set");
 	eprintln!("SKIP: no database at {}:{}", db.host, db.port);
 	None
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::db::RequestClient;
+
+	fn replica_db() -> DbConfig {
+		DbConfig { host: "primary".into(), host_read: Some("replica".into()), ..test_database() }
+	}
+
+	/// Queries go to the replica when there is one; the schema, and anything that listens, to the
+	/// primary.
+	#[test]
+	fn the_primary_is_asked_for_when_a_replica_is_set() {
+		assert_eq!(host(&replica_db(), false), "replica");
+		assert_eq!(host(&replica_db(), true), "primary");
+		let alone = DbConfig { host_read: None, ..replica_db() };
+		assert_eq!((host(&alone, false), host(&alone, true)), ("primary", "primary"));
+	}
+
+	#[test]
+	fn every_session_has_a_connect_timeout_and_only_a_request_session_a_statement_timeout() {
+		let (db, cfg) = (replica_db(), test_config(1));
+		let requests = session_config(&db, &cfg, "primary", true);
+		let listening = session_config(&db, &cfg, "primary", false);
+		assert_eq!(requests.get_connect_timeout(), Some(&CONNECT_TIMEOUT));
+		assert_eq!(listening.get_connect_timeout(), Some(&CONNECT_TIMEOUT));
+		assert!(requests.get_options().unwrap().contains("statement_timeout=10000"));
+		assert!(!listening.get_options().unwrap().contains("statement_timeout"));
+		for config in [&requests, &listening] {
+			assert!(config.get_options().unwrap().contains("default_transaction_read_only=on"));
+		}
+	}
+
+	/// A role or database whose defaults differ from PostgreSQL's does not change what the service
+	/// reads back, and the service cannot write whatever the role may do. The time zone is the
+	/// role's, as in the TypeScript service.
+	#[tokio::test]
+	async fn a_session_is_read_only_and_pins_the_settings_the_code_reads_back() {
+		if database_pool(1).await.is_none() {
+			return;
+		}
+		let admin = test_admin().await;
+		let role = format!("omni_session_{}", std::process::id());
+		admin
+			.batch_execute(&format!(
+				"DROP ROLE IF EXISTS {role}; \
+				 CREATE ROLE {role} LOGIN PASSWORD 'pw'; \
+				 ALTER ROLE {role} SET intervalstyle = 'iso_8601'; \
+				 ALTER ROLE {role} SET datestyle = 'SQL, DMY'; \
+				 ALTER ROLE {role} SET bytea_output = 'escape'; \
+				 ALTER ROLE {role} SET extra_float_digits = -3; \
+				 ALTER ROLE {role} SET timezone = 'Asia/Kolkata'; \
+				 ALTER ROLE {role} SET default_transaction_read_only = off;"
+			))
+			.await
+			.unwrap();
+		let db = DbConfig { user: role.clone(), password: "pw".into(), ..test_database() };
+		let pool = create_pool(&db, &test_config(1), false).unwrap();
+		let client = RequestClient::new(&pool);
+		let settings = client
+			.query_one(
+				"SELECT current_setting('intervalstyle'), current_setting('datestyle'), \
+				 current_setting('bytea_output'), current_setting('extra_float_digits'), \
+				 current_setting('timezone'), current_setting('default_transaction_read_only'), \
+				 current_setting('statement_timeout'), (interval '1 day 2 hours')::text",
+				&[],
+			)
+			.await
+			.unwrap();
+		let text = |i: usize| settings.get::<_, String>(i);
+		assert_eq!(
+			[text(0), text(2), text(3), text(4), text(5), text(6), text(7)],
+			["postgres", "hex", "1", "Asia/Kolkata", "on", "10s", "1 day 02:00:00"]
+		);
+		assert!(text(1).starts_with("ISO"), "{}", text(1));
+
+		// Nothing can be written, however the role is set up.
+		let error =
+			client.query("CREATE TABLE omni_session_probe (id int)", &[]).await.unwrap_err();
+		assert!(crate::resolvers::pg_error_detail(&error).contains("read-only transaction"));
+		drop(client);
+		drop(pool);
+
+		// A session that only listens is read-only too, and has no statement timeout.
+		let tls = build_tls_connector(&test_config(1)).unwrap();
+		let (listener, connection) = session_config(&db, &test_config(1), &db.host, false)
+			.connect(tls)
+			.await
+			.unwrap();
+		let driver = tokio::spawn(connection);
+		listener.batch_execute("LISTEN omni_session_probe").await.unwrap();
+		let timeout = listener.query_one("SELECT current_setting('statement_timeout')", &[]).await;
+		assert_eq!(timeout.unwrap().get::<_, String>(0), "0");
+		drop(listener);
+		driver.abort();
+
+		admin.batch_execute(&format!("DROP ROLE {role}")).await.unwrap();
+	}
 }

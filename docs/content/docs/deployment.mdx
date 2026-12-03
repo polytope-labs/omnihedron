@@ -185,7 +185,7 @@ Set `OMNIHEDRON_MAX_CONNECTION=40` on each replica.
 
 Besides the pool, the service opens one connection for the schema listener, and one more for notifications when `--subscription` is set. Both go to `DB_HOST`.
 
-If `DB_HOST_READ` is set and subscriptions are off, the pool connects to the replica. With `--subscription`, the pool connects to `DB_HOST` and `DB_HOST_READ` is not used.
+If `DB_HOST_READ` is set and subscriptions are off, the pool connects to the replica. With `--subscription`, the pool connects to `DB_HOST` and `DB_HOST_READ` is not used. The schema is read on `DB_HOST` in both cases, through a pool of its own that opens a connection only when the schema is read.
 
 ### Query limits
 

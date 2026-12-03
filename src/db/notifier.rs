@@ -33,7 +33,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio_postgres::AsyncMessage;
 use tracing::{debug, error, info, warn};
 
-use super::pool::build_tls_connector;
+use super::pool::{build_tls_connector, session_config};
 use crate::config::{Config, DbConfig};
 
 /// Notifications a subscriber may fall behind by before it starts missing them.
@@ -118,12 +118,7 @@ async fn session(
 ) -> anyhow::Result<()> {
 	// LISTEN only works on the primary, whatever `DB_HOST_READ` says.
 	let db = DbConfig::from_env()?;
-	let mut pg = tokio_postgres::Config::new();
-	pg.host(&db.host)
-		.port(db.port)
-		.user(&db.user)
-		.password(db.password.as_str())
-		.dbname(&db.database);
+	let pg = session_config(&db, cfg, &db.host, false);
 	let (client, mut connection) = pg.connect(build_tls_connector(cfg)?).await?;
 
 	let (forward, mut notifications) = mpsc::channel::<tokio_postgres::Notification>(256);

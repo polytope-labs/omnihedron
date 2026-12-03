@@ -124,7 +124,25 @@ These four variables have no prefix. The TypeScript service reads them, and so d
 | `DB_DATABASE` | `PGDATABASE` | the user name | Database name |
 | `DB_HOST_READ` | | — | Read replica host |
 
-When `DB_HOST_READ` is set and subscriptions are off, queries go to the replica. With `--subscription`, every connection goes to `DB_HOST`. The schema listener always connects to `DB_HOST`.
+When `DB_HOST_READ` is set and subscriptions are off, queries go to the replica. With `--subscription`, every connection goes to `DB_HOST`. The schema listener always connects to `DB_HOST`, and so does the reading of the schema, at start-up and on every reload: a replica may not have replayed the change that was announced yet.
+
+### Database sessions
+
+Every connection omnihedron opens is set up the same way:
+
+| Setting | Value | Why |
+|---|---|---|
+| `default_transaction_read_only` | `on` | The service only reads. It cannot write whatever the database user may do. `LISTEN` works in a read-only session. |
+| `IntervalStyle` | `postgres` | The `Interval` fields read this style. In any other an interval is read as all zeros. |
+| `DateStyle` | `ISO` | `groupedAggregates` keys are the text of the database. The order of day and month, which only decides how a date that is not ISO is read, is the one the server sets, not one a role or database sets. |
+| `bytea_output` | `hex` | The value of a `bytea` column. |
+| `extra_float_digits` | `1` | The digits of a `Float`. PostgreSQL's default since 12. |
+| `statement_timeout` | `--query-timeout` | Only on the connections that run requests. |
+| connect timeout | 10 s | A connection that does not open in that time is given up. |
+
+`TimeZone` is not set: it is the server's, or the role's, as in the TypeScript service. `timestamptz` values and the day that `…_TRUNCATED_TO_DAY` cuts follow it.
+
+Omnihedron does not require TLS. With `--pg-ca` or without it, a connection tries TLS first and falls back to plain text when the server does not offer it; without `--pg-ca` the server's certificate is not checked. Require it where the network needs it: `hostssl` in `pg_hba.conf`, or a proxy.
 
 ## Subcommands
 

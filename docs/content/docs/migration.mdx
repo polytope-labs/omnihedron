@@ -166,7 +166,7 @@ omnihedron reads the command line the way yargs does in the TypeScript service.
 | `DB_DATABASE` | `PGDATABASE` | the user name |
 | `DB_HOST_READ` | | none |
 
-`DB_HOST_READ` names a read replica. Queries go to it when subscriptions are off. With `--subscription`, every connection goes to `DB_HOST`.
+`DB_HOST_READ` names a read replica. Queries go to it when subscriptions are off. With `--subscription`, every connection goes to `DB_HOST`. The schema is read on `DB_HOST` in any case.
 
 ### Application configuration
 
@@ -265,6 +265,8 @@ Here the TypeScript service has a defect that omnihedron does not copy.
 | A request that runs for a long time | No limit on the request: `--query-timeout` bounds each statement | HTTP 500 after three times `--query-timeout`, and the work is cancelled |
 | A request that runs many statements (every nested connection runs one for each parent) | One statement for each root field | At most 10,000 statements, then the fields that ask for more fail with `The request ran more than 10000 statements.` The largest document a client application sends runs about 530. |
 | A compressed request body | Read as it arrives, bounded after inflating | Read up to 101,376 bytes, then HTTP 413 |
+| A database or role that sets `IntervalStyle`, `DateStyle`, `bytea_output` or `extra_float_digits` to something else than PostgreSQL's default | Reads values in that style: every `Interval` is zeros under `iso_8601`, and `groupBy` keys follow `DateStyle` | The connections pin PostgreSQL's default for each, so the API does not depend on the database's. `TimeZone` stays the server's, as in the TypeScript service. |
+| The database session | Writable when the database user can write | Read-only (`default_transaction_read_only`), with a connect timeout of 10 s |
 | `--query-timeout 0` (or an empty value), `--max-connection 0` | Accepted. PostgreSQL reads a statement timeout of 0 as no timeout, and a pool of no connections never answers. | Refused at startup: both must be at least 1 |
 | A full-text `search` that is very long or nests groups deeply | No limit (`pg-tsquery`) | At most 500 characters and 16 levels of `(…)` or `[…]`, with an error that names the limit |
 | `--query-depth-limit` and an operation named `IntrospectionQuery` | Skips every operation with that name, whatever it selects | Skips it only when it selects nothing but `__schema`, `__type` and `__typename` |
