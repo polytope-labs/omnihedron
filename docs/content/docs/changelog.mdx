@@ -276,6 +276,17 @@ Limits on one request
 - The default of an `Int` variable is checked like a literal: a value outside 32 bits is a
   validation error, as in the TypeScript service. Page arguments that cannot be added are an
   error instead of an overflow.
+- A cursor over a column that holds `NULL` pages on. The condition compared the cursor with
+  `NULL`, which is never true, so the page after the first `NULL` was empty and a client that
+  paged by a nullable column lost the rest. The `NULL`s are now placed as the `ORDER BY` places
+  them, whatever the direction and `orderByNull`, forwards and backwards. The TypeScript service
+  shares the defect; this is an intended difference. `last` with `orderByNull` reverses the place
+  of the `NULL`s too, so it returns the last rows of the order (the TypeScript service returns
+  the rows before the `NULL`s). A key, which cannot be `NULL`, keeps its plain range condition.
+- The cursor of a `bigint` or `numeric` term keeps every digit: it was read through a double,
+  so rows whose values differ beyond the 17th digit looked alike to the next page. The value is
+  written as text when a double cannot hold it, and as the number the TypeScript service writes
+  otherwise, so ordinary cursors are unchanged. A cursor that holds a number is still read.
 
 ### Removed
 

@@ -34,12 +34,12 @@ use super::statement_failed;
 use crate::{
 	config::Config,
 	introspection::model::TableInfo,
-	schema::{cursor::encode_value, filters::filter_argument, ordering::distinct_column},
+	schema::{filters::filter_argument, ordering::distinct_column},
 	sql::{
 		builder::{CURSOR_COLUMN, ConnectionQuery, Flag, Params},
 		filter::{FilterContext, build_filter_sql_at},
 		height::Height,
-		ordering::{OrderItem, OrderingInput, build_ordering},
+		ordering::{KeyColumn, OrderItem, OrderingInput, build_ordering},
 		pagination::{Page, RawArgs},
 		qualified,
 		values::select_list as value_select_list,
@@ -151,8 +151,17 @@ pub async fn resolve_connection(
 	// key to the order of a table's own connections. A table with no primary key (a view, say) is
 	// not ordered by anything it happens to have called `id`: nothing makes that unique, and
 	// its cursors are row numbers, as PostGraphile's are.
-	let primary_keys = match src.rows {
-		RowSource::Table => table.primary_keys.clone(),
+	let primary_keys: Vec<KeyColumn> = match src.rows {
+		RowSource::Table => table
+			.primary_keys
+			.iter()
+			.map(|key| {
+				table.column_even_if_hidden(key).map_or_else(
+					|| KeyColumn { name: key.clone(), wide: false, nullable: false },
+					KeyColumn::of,
+				)
+			})
+			.collect(),
 		RowSource::Search { .. } => vec![],
 	};
 	let mut ordering = build_ordering(&OrderingInput {
@@ -223,7 +232,7 @@ pub async fn resolve_connection(
 		params.into_vec(),
 		select_list(ctx, table, src.relation_keys, &src.extra_columns),
 		ordering,
-		distinct,
+		distinct.into_iter().map(|column| column.name).collect(),
 		page,
 	)
 	.map_err(|e| async_graphql::Error::new(e.to_string()))?;
@@ -279,7 +288,7 @@ pub async fn resolve_connection(
 			let cursor = node
 				.as_object_mut()
 				.and_then(|map| map.remove(CURSOR_COLUMN))
-				.and_then(|raw| raw.as_str().map(cursor_from_pg));
+				.and_then(|raw| raw.as_str().map(|raw| query.cursor_of(raw)));
 			if let Some(height) = &height {
 				height.stamp(&mut node);
 			}
@@ -417,10 +426,11 @@ fn bounded_order_by(mut names: Vec<String>) -> async_graphql::Result<Vec<String>
 
 /// The columns of `distinct`. A value that names no column is ignored, as the plugin
 /// does.
-fn distinct_columns(ctx: &ResolverContext<'_>, table: &TableInfo) -> Vec<String> {
+fn distinct_columns(ctx: &ResolverContext<'_>, table: &TableInfo) -> Vec<KeyColumn> {
 	enum_names(ctx.args.get("distinct").map(|v| v.as_value()))
 		.iter()
-		.filter_map(|name| distinct_column(table, name).map(str::to_string))
+		.filter_map(|name| distinct_column(table, name).and_then(|name| table.column(name)))
+		.map(KeyColumn::of)
 		.collect()
 }
 
@@ -520,34 +530,6 @@ pub fn select_columns(
 	columns
 }
 
-// ── Cursors ───────────────────────────────────────────────────────────────────
-
-/// The cursor of a row from the JSON that PostgreSQL built for it. Numbers are
-/// normalised as `JSON.stringify` would write them, so the cursor is byte for byte the
-/// one PostGraphile gives for the same row.
-fn cursor_from_pg(raw: &str) -> String {
-	let mut cursor: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
-	normalise_numbers(&mut cursor);
-	encode_value(&cursor)
-}
-
-/// A number that is a whole value below 2^53 is an integer for JavaScript (`5.0` is
-/// written `5`).
-fn normalise_numbers(value: &mut Value) {
-	match value {
-		Value::Number(n) =>
-			if let Some(f) = n
-				.as_f64()
-				.filter(|f| n.is_f64() && f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0)
-			{
-				*value = Value::from(f as i64);
-			},
-		Value::Array(items) => items.iter_mut().for_each(normalise_numbers),
-		Value::Object(map) => map.values_mut().for_each(normalise_numbers),
-		_ => {},
-	}
-}
-
 #[cfg(test)]
 mod tests {
 	use serde_json::json;
@@ -630,17 +612,6 @@ mod tests {
 		assert_eq!(select_columns(&t, &requested(&[]), &HashMap::new()), ["chainId", "_id"]);
 	}
 
-	#[test]
-	fn cursors_are_written_as_javascript_writes_them() {
-		let raw = r#"["primary_key_asc", ["a", 5.0, 1.5, 9007199254740993, null]]"#;
-		let cursor = crate::schema::cursor::decode_cursor(&cursor_from_pg(raw)).unwrap();
-		assert_eq!(cursor, json!(["primary_key_asc", ["a", 5, 1.5, 9007199254740993_i64, null]]));
-		assert_eq!(
-			cursor_from_pg(r#"["x_asc",[2.0]]"#),
-			crate::schema::cursor::encode_cursor(&["x_asc".to_string()], &[json!(2)])
-		);
-	}
-
 	/// A table or view with no primary key is paged by row number, as PostGraphile does. Ordering
 	/// by an `id` column that is not unique made a cursor skip the rows that shared its value.
 	#[tokio::test]
@@ -681,6 +652,170 @@ mod tests {
 			}
 			assert_eq!(seen, [1, 2, 3, 4, 5], "{field}");
 		}
+		scratch.remove().await;
+	}
+
+	/// Every page of `items(<args>)`, followed with `first`/`after` or, backwards, `last`/`before`,
+	/// as the ids in the order of the connection.
+	async fn walk(
+		scratch: &crate::schema::testing::Scratch,
+		schema: &(async_graphql::dynamic::Schema, std::sync::Arc<Config>),
+		args: &str,
+		size: usize,
+		backwards: bool,
+	) -> Vec<String> {
+		let mut pages: Vec<Vec<String>> = Vec::new();
+		let mut cursor: Option<String> = None;
+		for _ in 0..200 {
+			let window = match (&cursor, backwards) {
+				(None, false) => format!("first: {size}"),
+				(None, true) => format!("last: {size}"),
+				(Some(c), false) => format!("first: {size}, after: \"{c}\""),
+				(Some(c), true) => format!("last: {size}, before: \"{c}\""),
+			};
+			let query = format!(
+				"{{ items({args}, {window}) {{ nodes {{ id }} \
+				 pageInfo {{ hasNextPage hasPreviousPage startCursor endCursor }} }} }}"
+			);
+			let answer = scratch.query(schema, &query).await;
+			let connection = &answer["data"]["items"];
+			assert!(connection.is_object(), "{query}: {answer}");
+			let nodes = connection["nodes"].as_array().expect("nodes");
+			pages.push(nodes.iter().map(|n| n["id"].as_str().unwrap().to_string()).collect());
+			let (more, next) = if backwards {
+				(&connection["pageInfo"]["hasPreviousPage"], &connection["pageInfo"]["startCursor"])
+			} else {
+				(&connection["pageInfo"]["hasNextPage"], &connection["pageInfo"]["endCursor"])
+			};
+			if more != true || nodes.is_empty() {
+				// The last page says so.
+				assert_ne!(more, true, "{query}: an empty page with a page beyond it");
+				break;
+			}
+			cursor = next.as_str().map(str::to_string);
+		}
+		if backwards {
+			pages.reverse();
+		}
+		pages.concat()
+	}
+
+	/// The rows of `items(<args>)` in the order of the connection, in one page.
+	async fn all(
+		scratch: &crate::schema::testing::Scratch,
+		schema: &(async_graphql::dynamic::Schema, std::sync::Arc<Config>),
+		args: &str,
+	) -> Vec<String> {
+		let answer = scratch
+			.query(schema, &format!("{{ items({args}) {{ nodes {{ id }} }} }}"))
+			.await;
+		let nodes = answer["data"]["items"]["nodes"].as_array().expect("nodes");
+		nodes.iter().map(|n| n["id"].as_str().unwrap().to_string()).collect()
+	}
+
+	/// A column with NULLs is paged through completely, whichever way it is ordered and whichever
+	/// way the walk goes: every row exactly once, in the order of the connection. A NULL in a
+	/// cursor was compared with `=` and `<`, which are never true, so the page after the first
+	/// NULL was empty and a walk lost every row that came after it. And `last` returned the first
+	/// rows of the reverse order, which with `orderByNull` are not the last rows of the order.
+	#[tokio::test]
+	async fn a_column_with_nulls_is_paged_through_completely() {
+		use crate::schema::testing::Scratch;
+		let ddl = "CREATE TABLE {s}.items (id text PRIMARY KEY, grp int, label text); \
+			INSERT INTO {s}.items VALUES ('a', 1, 'x'), ('b', NULL, NULL), ('c', 2, 'y'), \
+			('d', NULL, 'z'), ('e', 1, NULL), ('f', 3, 'x'), ('g', NULL, NULL), ('h', 2, 'y'), \
+			('i', NULL, 'z'), ('j', 3, NULL), ('k', 1, 'x'), ('l', NULL, 'y'), ('m', 2, NULL);";
+		let Some(scratch) = Scratch::create("nulls", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+
+		let orders = ["[GRP_ASC]", "[GRP_DESC]", "[GRP_ASC, LABEL_DESC]", "[LABEL_DESC, GRP_ASC]"];
+		for order in orders {
+			for nulls in ["", ", orderByNull: NULLS_FIRST", ", orderByNull: NULLS_LAST"] {
+				let args = format!("orderBy: {order}{nulls}");
+				let expected = all(&scratch, &schema, &args).await;
+				assert_eq!(expected.len(), 13, "{args}");
+				for size in [1, 2, 5, 13] {
+					for backwards in [false, true] {
+						let walked = walk(&scratch, &schema, &args, size, backwards).await;
+						assert_eq!(
+							walked, expected,
+							"{args}, pages of {size}, backwards: {backwards}"
+						);
+					}
+				}
+				// `last` is the end of the order, not the start of the reverse one.
+				let end = all(&scratch, &schema, &format!("{args}, last: 4")).await;
+				assert_eq!(end, expected[9..], "last of {args}");
+			}
+		}
+		// The NULLs are where `orderByNull` puts them.
+		let first = all(&scratch, &schema, "orderBy: [GRP_ASC], orderByNull: NULLS_FIRST").await;
+		assert_eq!(first[..5], ["b", "d", "g", "i", "l"]);
+		let last = all(&scratch, &schema, "orderBy: [GRP_ASC]").await;
+		assert_eq!(last[8..], ["b", "d", "g", "i", "l"]);
+		scratch.remove().await;
+	}
+
+	/// The cursor of a `numeric` that a double cannot hold keeps every digit. It went through a
+	/// double, so rows whose values differ only beyond the 17th digit were one value to the next
+	/// page, which repeated or skipped them. A value a double does hold is still a number, as
+	/// PostGraphile writes it.
+	#[tokio::test]
+	async fn a_numeric_is_paged_through_without_rounding() {
+		use crate::schema::{cursor::decode_cursor, testing::Scratch};
+		let ddl = "CREATE TABLE {s}.items (id text PRIMARY KEY, price numeric, amount bigint); \
+			INSERT INTO {s}.items VALUES \
+			('a', 1.00000000000000000001, 9007199254740993), \
+			('b', 1.00000000000000000002, 9007199254740994), \
+			('c', 1.00000000000000000003, 9007199254740993), \
+			('d', 1.00000000000000000004, 9223372036854775807), \
+			('e', 0.5, 5), \
+			('f', 12345678901234567890.12345, 9223372036854775806), \
+			('g', 12345678901234567890.12346, 9007199254740992), \
+			('h', 2, 9007199254740991), \
+			('i', 9007199254740993, 1), \
+			('j', 9007199254740994, 2), \
+			('k', 1.0000000000000000000, 3);";
+		let Some(scratch) = Scratch::create("wide", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+
+		for order in ["PRICE_ASC", "PRICE_DESC", "AMOUNT_ASC", "AMOUNT_DESC"] {
+			let args = format!("orderBy: [{order}]");
+			let expected = all(&scratch, &schema, &args).await;
+			assert_eq!(expected.len(), 11, "{args}");
+			for size in [1, 3] {
+				for backwards in [false, true] {
+					let walked = walk(&scratch, &schema, &args, size, backwards).await;
+					assert_eq!(walked, expected, "{args}, pages of {size}, backwards: {backwards}");
+				}
+			}
+		}
+
+		// What the cursors hold: the digits, as text, where a double would round them; a number
+		// where it would not.
+		let cursor_of = |first: &'static str| {
+			let scratch = &scratch;
+			let schema = &schema;
+			async move {
+				let answer = scratch
+					.query(
+						schema,
+						&format!(
+							"{{ items(orderBy: [PRICE_ASC], filter: {{ id: {{ equalTo: \"{first}\" }} }}) \
+							 {{ edges {{ cursor }} }} }}"
+						),
+					)
+					.await;
+				let cursor =
+					answer["data"]["items"]["edges"][0]["cursor"].as_str().unwrap().to_string();
+				decode_cursor(&cursor).unwrap()
+			}
+		};
+		assert_eq!(cursor_of("e").await, json!(["price_asc", [0.5, "e"]]));
+		assert_eq!(cursor_of("h").await, json!(["price_asc", [2, "h"]]));
+		assert_eq!(cursor_of("a").await, json!(["price_asc", ["1.00000000000000000001", "a"]]));
+		assert_eq!(cursor_of("i").await, json!(["price_asc", ["9007199254740993", "i"]]));
+		assert_eq!(cursor_of("k").await, json!(["price_asc", [1, "k"]]));
 		scratch.remove().await;
 	}
 }

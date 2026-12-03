@@ -26,6 +26,8 @@
 //! - `distinct` columns lead the `ORDER BY`, with the direction the request gave them
 //!   (`QueryBuilder.js`), because `DISTINCT ON` demands it.
 
+use crate::introspection::model::ColumnInfo;
+
 /// One directed expression of an `orderBy` enum value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OrderSpec {
@@ -33,9 +35,12 @@ pub struct OrderSpec {
 	/// (`$1::bigint`) and is filled in by [`OrderTerm::sql`] callers.
 	pub expr: String,
 	pub ascending: bool,
-	/// The value is an `int8`/`numeric`: its cursor value is written exactly instead of
-	/// through a double, which would lose digits above 2^53.
+	/// The value is an `int8`/`numeric`: its cursor value is read as text and written exactly,
+	/// instead of through a double, which would lose digits.
 	pub wide: bool,
+	/// The expression can be NULL, so a cursor condition has to place the rows that hold NULL.
+	/// Leaving it out for a key keeps the condition a plain range an index can serve.
+	pub nullable: bool,
 }
 
 /// One value of an `orderBy` enum.
@@ -56,14 +61,22 @@ pub struct OrderTerm {
 	/// `orderByNull`: `Some(true)` is `NULLS FIRST`, `Some(false)` is `NULLS LAST`.
 	pub nulls_first: Option<bool>,
 	pub wide: bool,
+	pub nullable: bool,
 }
 
 impl OrderTerm {
-	/// `expr ASC|DESC [NULLS …]`. Flipping (for `last`) reverses the direction and keeps
-	/// the `NULLS` clause as written, as PostGraphile does.
+	/// Whether the rows that hold NULL come before the others, as PostgreSQL places them: last
+	/// when ascending and first when descending, unless `orderByNull` says otherwise.
+	pub fn places_nulls_first(&self) -> bool {
+		self.nulls_first.unwrap_or(!self.ascending)
+	}
+
+	/// `expr ASC|DESC [NULLS …]`. Flipping (for `last`) reverses the order: the direction and
+	/// the place of the NULLs. PostGraphile keeps an explicit `NULLS` clause as written, so that
+	/// the last rows of a column that holds NULLs are not the rows `last` returns.
 	pub fn sql(&self, flip: bool) -> String {
 		let direction = if self.ascending != flip { "ASC" } else { "DESC" };
-		let nulls = match self.nulls_first {
+		let nulls = match self.nulls_first.map(|first| first != flip) {
 			Some(true) => " NULLS FIRST",
 			Some(false) => " NULLS LAST",
 			None => "",
@@ -82,16 +95,47 @@ pub struct Ordering {
 	pub unique: bool,
 }
 
+/// A column of the table that an ordering adds on its own: one of the primary key, or a
+/// `distinct` one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyColumn {
+	/// The column's name, unquoted.
+	pub name: String,
+	pub wide: bool,
+	pub nullable: bool,
+}
+
+impl KeyColumn {
+	pub fn of(column: &ColumnInfo) -> Self {
+		KeyColumn { name: column.name.clone(), wide: is_wide(column), nullable: column.is_nullable }
+	}
+
+	fn term(&self, ascending: bool) -> OrderTerm {
+		OrderTerm {
+			expr: column_expr(&self.name),
+			ascending,
+			nulls_first: None,
+			wide: self.wide,
+			nullable: self.nullable,
+		}
+	}
+}
+
+/// A column whose values may not survive a round trip through a double.
+pub fn is_wide(column: &ColumnInfo) -> bool {
+	matches!(column.udt_name.as_str(), "int8" | "numeric")
+}
+
 /// What [`build_ordering`] needs to know about a request.
 pub struct OrderingInput<'a> {
 	/// The `orderBy` items, `NATURAL` included.
 	pub items: Vec<&'a OrderItem>,
 	/// `orderByNull`.
 	pub nulls_first: Option<bool>,
-	/// `distinct` columns, unquoted.
-	pub distinct: &'a [String],
+	/// The `distinct` columns.
+	pub distinct: &'a [KeyColumn],
 	/// The primary key of the table, appended when the items do not identify a row.
-	pub primary_keys: &'a [String],
+	pub primary_keys: &'a [KeyColumn],
 	/// `--dictionary-optimisation`: any `orderBy` is taken to identify a row.
 	pub assume_unique: bool,
 }
@@ -117,6 +161,7 @@ pub fn build_ordering(input: &OrderingInput<'_>) -> Ordering {
 				ascending: spec.ascending,
 				nulls_first: input.nulls_first,
 				wide: spec.wide,
+				nullable: spec.nullable,
 			});
 		}
 		unique |= item.unique || input.assume_unique;
@@ -127,14 +172,7 @@ pub fn build_ordering(input: &OrderingInput<'_>) -> Ordering {
 	let mut default_prefix = "natural";
 	if !unique && !input.primary_keys.is_empty() {
 		default_prefix = "primary_key_asc";
-		for key in input.primary_keys {
-			terms.push(OrderTerm {
-				expr: column_expr(key),
-				ascending: true,
-				nulls_first: None,
-				wide: false,
-			});
-		}
+		terms.extend(input.primary_keys.iter().map(|key| key.term(true)));
 		unique = true;
 	}
 	if prefix.is_empty() {
@@ -149,22 +187,21 @@ pub fn build_ordering(input: &OrderingInput<'_>) -> Ordering {
 /// column the request also orders by keeps that term (so the user's direction wins);
 /// any other is added ascending. A repeated column that is not ordered by stays
 /// repeated, which PostgreSQL accepts.
-fn lead_with_distinct(terms: Vec<OrderTerm>, distinct: &[String]) -> Vec<OrderTerm> {
+fn lead_with_distinct(terms: Vec<OrderTerm>, distinct: &[KeyColumn]) -> Vec<OrderTerm> {
 	if distinct.is_empty() {
 		return terms;
 	}
 	let mut used = vec![false; terms.len()];
 	let mut ordered: Vec<OrderTerm> = Vec::new();
 	for column in distinct {
-		let expr = column_expr(column);
+		let expr = column_expr(&column.name);
 		match terms.iter().position(|t| t.expr == expr) {
 			Some(i) =>
 				if !used[i] {
 					used[i] = true;
 					ordered.push(terms[i].clone());
 				},
-			None =>
-				ordered.push(OrderTerm { expr, ascending: true, nulls_first: None, wide: false }),
+			None => ordered.push(column.term(true)),
 		}
 	}
 	ordered.extend(terms.into_iter().enumerate().filter(|(i, _)| !used[*i]).map(|(_, t)| t));
@@ -178,16 +215,28 @@ mod tests {
 	fn item(alias: &str, column: &str, ascending: bool, unique: bool) -> OrderItem {
 		OrderItem {
 			alias: Some(alias.to_string()),
-			specs: vec![OrderSpec { expr: column_expr(column), ascending, wide: false }],
+			specs: vec![OrderSpec {
+				expr: column_expr(column),
+				ascending,
+				wide: false,
+				nullable: false,
+			}],
 			unique,
 		}
 	}
 
-	fn keys(names: &[&str]) -> Vec<String> {
-		names.iter().map(|s| s.to_string()).collect()
+	fn keys(names: &[&str]) -> Vec<KeyColumn> {
+		names
+			.iter()
+			.map(|name| KeyColumn { name: name.to_string(), wide: false, nullable: false })
+			.collect()
 	}
 
-	fn build<'a>(items: Vec<&'a OrderItem>, distinct: &'a [String], pk: &'a [String]) -> Ordering {
+	fn build<'a>(
+		items: Vec<&'a OrderItem>,
+		distinct: &'a [KeyColumn],
+		pk: &'a [KeyColumn],
+	) -> Ordering {
 		build_ordering(&OrderingInput {
 			items,
 			nulls_first: None,
@@ -236,15 +285,37 @@ mod tests {
 	}
 
 	#[test]
-	fn flipping_reverses_directions_and_keeps_nulls() {
-		let term = OrderTerm {
+	fn flipping_reverses_the_directions_and_the_place_of_nulls() {
+		let term = |nulls_first| OrderTerm {
 			expr: "t.\"a\"".into(),
 			ascending: true,
-			nulls_first: Some(false),
+			nulls_first,
 			wide: false,
+			nullable: true,
 		};
-		assert_eq!(term.sql(false), "t.\"a\" ASC NULLS LAST");
-		assert_eq!(term.sql(true), "t.\"a\" DESC NULLS LAST");
+		// The reverse of an order places the NULLs at the other end too: `last` returns the last
+		// rows, whatever `orderByNull` said.
+		assert_eq!(term(Some(false)).sql(false), "t.\"a\" ASC NULLS LAST");
+		assert_eq!(term(Some(false)).sql(true), "t.\"a\" DESC NULLS FIRST");
+		assert_eq!(term(Some(true)).sql(false), "t.\"a\" ASC NULLS FIRST");
+		assert_eq!(term(Some(true)).sql(true), "t.\"a\" DESC NULLS LAST");
+		// Without `orderByNull` PostgreSQL's defaults are already each other's reverse.
+		assert_eq!(term(None).sql(true), "t.\"a\" DESC");
+	}
+
+	#[test]
+	fn nulls_come_where_postgresql_puts_them_unless_told() {
+		let term = |ascending, nulls_first| OrderTerm {
+			expr: String::new(),
+			ascending,
+			nulls_first,
+			wide: false,
+			nullable: true,
+		};
+		assert!(!term(true, None).places_nulls_first());
+		assert!(term(false, None).places_nulls_first());
+		assert!(term(true, Some(true)).places_nulls_first());
+		assert!(!term(false, Some(false)).places_nulls_first());
 	}
 
 	#[test]

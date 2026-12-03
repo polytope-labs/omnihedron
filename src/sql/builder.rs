@@ -30,9 +30,12 @@
 use anyhow::Result;
 use serde_json::Value;
 
-use crate::sql::{
-	ordering::{OrderTerm, Ordering},
-	pagination::{Page, Window, cursor_condition},
+use crate::{
+	schema::cursor::encode_value,
+	sql::{
+		ordering::{OrderTerm, Ordering},
+		pagination::{Page, Window, cursor_condition},
+	},
 };
 
 /// The bound parameters of one statement, in `$n` order.
@@ -211,6 +214,28 @@ impl ConnectionQuery {
 		)
 	}
 
+	/// The cursor of a row, from the JSON that PostgreSQL built for it with
+	/// [`Self::cursor_expression`]. The values of `bigint` and `numeric` terms come as text, and
+	/// every number is written as `JSON.stringify` would write it, so the cursor is byte for byte
+	/// the one PostGraphile gives for the same row, unless that would round a value.
+	pub fn cursor_of(&self, raw: &str) -> String {
+		let mut cursor: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+		if self.keyset() &&
+			let Some(Value::Array(values)) =
+				cursor.as_array_mut().and_then(|parts| parts.last_mut())
+		{
+			for (value, term) in values.iter_mut().zip(&self.ordering.terms) {
+				if term.wide &&
+					let Value::String(text) = value
+				{
+					*value = exact_number(text);
+				}
+			}
+		}
+		normalise_numbers(&mut cursor);
+		encode_value(&cursor)
+	}
+
 	/// The page of rows. With `cursors`, each row also carries its cursor in
 	/// [`CURSOR_COLUMN`]. A `last` request is returned in reverse order.
 	pub fn rows(&self, cursors: bool) -> Result<(String, Vec<Value>)> {
@@ -355,17 +380,56 @@ fn where_prefix(conditions: &[String]) -> String {
 	if conditions.is_empty() { "WHERE true".to_string() } else { where_sql(conditions) }
 }
 
-/// The JSON value of one `ORDER BY` expression in a cursor. A number that a double cannot
-/// hold exactly is written as a string, so paging over large `bigint`/`numeric` values is
-/// exact (PostGraphile rounds them and repeats rows).
+/// The JSON value of one `ORDER BY` expression in a cursor. A `bigint` or a `numeric` is read as
+/// its text: as a JSON number it would be read back as a double, which rounds it
+/// ([`exact_number`]).
 fn cursor_value(term: &OrderTerm) -> String {
-	if term.wide {
-		format!(
-			"CASE WHEN abs(({e})::numeric) > 9007199254740991 THEN to_json(({e})::text) ELSE to_json({e}) END",
-			e = term.expr
-		)
-	} else {
-		term.expr.clone()
+	if term.wide { format!("({})::text", term.expr) } else { term.expr.clone() }
+}
+
+/// The largest integer a double (a JavaScript number) holds exactly.
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// The value of a `bigint` or `numeric` term, read as text, as it goes into a cursor: the number
+/// PostGraphile writes when a double holds the value exactly, so that both services write the same
+/// cursor for an ordinary value, and the text itself when it does not. PostGraphile rounds such a
+/// value, and a walk that follows its cursors repeats rows or skips them.
+fn exact_number(text: &str) -> Value {
+	let held = text
+		.parse::<f64>()
+		.ok()
+		.filter(|f| f.abs() <= MAX_SAFE_INTEGER && same_decimal(text, &f.to_string()));
+	match held {
+		Some(f) if f.fract() == 0.0 => Value::from(f as i64),
+		Some(f) => Value::from(f),
+		None => Value::String(text.to_string()),
+	}
+}
+
+/// Whether two decimal numbers written without an exponent (`-12.50`, `0.3`) are one number.
+fn same_decimal(a: &str, b: &str) -> bool {
+	fn parts(text: &str) -> (bool, &str, &str) {
+		let (negative, digits) = text.strip_prefix('-').map_or((false, text), |rest| (true, rest));
+		let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+		let (whole, fraction) = (whole.trim_start_matches('0'), fraction.trim_end_matches('0'));
+		(negative && !(whole.is_empty() && fraction.is_empty()), whole, fraction)
+	}
+	parts(a) == parts(b)
+}
+
+/// A number that is a whole value below 2^53 is an integer for JavaScript (`5.0` is written `5`).
+fn normalise_numbers(value: &mut Value) {
+	match value {
+		Value::Number(n) =>
+			if let Some(f) = n
+				.as_f64()
+				.filter(|f| n.is_f64() && f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0)
+			{
+				*value = Value::from(f as i64);
+			},
+		Value::Array(items) => items.iter_mut().for_each(normalise_numbers),
+		Value::Object(map) => map.values_mut().for_each(normalise_numbers),
+		_ => {},
 	}
 }
 
@@ -390,6 +454,7 @@ mod tests {
 				ascending: true,
 				nulls_first: None,
 				wide: false,
+				nullable: false,
 			}],
 			unique: true,
 		}
@@ -507,15 +572,89 @@ mod tests {
 		assert_eq!(params.len(), 3);
 	}
 
+	fn wide_ordering() -> Ordering {
+		let mut ordering = ordering();
+		ordering.terms[0].expr = "t.\"amount\"".to_string();
+		ordering.terms[0].wide = true;
+		ordering
+	}
+
 	#[test]
-	fn wide_numbers_are_written_exactly() {
-		let term = OrderTerm {
-			expr: "t.\"amount\"".to_string(),
-			ascending: true,
-			nulls_first: None,
-			wide: true,
+	fn wide_numbers_come_out_of_the_database_as_text() {
+		let (sql, _) = query_over(args(), wide_ordering()).rows(true).unwrap();
+		assert!(sql.contains("json_build_array((t.\"amount\")::text)"), "{sql}");
+	}
+
+	/// A double that holds a value exactly is a number, as PostGraphile writes it; anything it
+	/// would round is the value's text.
+	#[test]
+	fn a_wide_value_is_a_number_only_when_a_double_holds_it() {
+		for (text, number) in [
+			("5", json!(5)),
+			("-5", json!(-5)),
+			("1.50", json!(1.5)),
+			("0.1", json!(0.1)),
+			("9007199254740991", json!(9007199254740991_i64)),
+			("-9007199254740991", json!(-9007199254740991_i64)),
+		] {
+			assert_eq!(exact_number(text), number, "{text}");
+		}
+		for text in [
+			"9007199254740992",
+			"9223372036854775807",
+			"123456789012345678901234567890",
+			// The double nearest to 0.1 is not 0.1, so this is not held by one.
+			"0.1000000000000000055511151231257827",
+			"0.00073046018989344991234",
+			"123456789.123456789",
+			"3.46410161513775458705",
+			"NaN",
+			"Infinity",
+		] {
+			assert_eq!(exact_number(text), json!(text), "{text}");
+		}
+	}
+
+	#[test]
+	fn decimals_are_compared_as_numbers() {
+		assert!(same_decimal("1.50", "1.5"));
+		assert!(same_decimal("007", "7"));
+		assert!(same_decimal("-0", "0"));
+		assert!(!same_decimal("-1", "1"));
+		assert!(!same_decimal("0.1", "0.10000000000000002"));
+	}
+
+	/// The cursor of a row is what PostgreSQL built, with the text of a wide term turned back into
+	/// a number where a double holds it, and a whole number written as JavaScript writes it.
+	#[test]
+	fn the_cursor_of_a_row_is_written_as_javascript_writes_it() {
+		let ordering = Ordering {
+			prefix: vec!["x_asc".to_string()],
+			terms: ["t.a", "t.b", "t.c", "t.d"]
+				.iter()
+				.enumerate()
+				.map(|(i, expr)| OrderTerm {
+					expr: expr.to_string(),
+					ascending: true,
+					nulls_first: None,
+					// `d` is a `numeric` and so are the two before it; `a` is a float.
+					wide: i > 0,
+					nullable: true,
+				})
+				.collect(),
+			unique: true,
 		};
-		assert!(cursor_value(&term).starts_with("CASE WHEN abs((t.\"amount\")::numeric)"));
+		let query = query_over(args(), ordering);
+		let cursor =
+			|raw: &str| crate::schema::cursor::decode_cursor(&query.cursor_of(raw)).unwrap();
+		assert_eq!(
+			cursor(r#"["x_asc", [5.0, "5.0", "0.00073046018989344991234", null]]"#),
+			json!(["x_asc", [5, 5, "0.00073046018989344991234", null]])
+		);
+		// A text that looks like a number is only read as one at a wide term.
+		assert_eq!(cursor(r#"["x_asc", ["5", "5", "9007199254740993", "x"]]"#)[1][0], json!("5"));
+		// Something that is not a cursor stays as it is, and is not a panic.
+		assert_eq!(query.cursor_of("not json"), crate::schema::cursor::encode_value(&Value::Null));
 	}
 
 	fn unordered() -> Ordering {

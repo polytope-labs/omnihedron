@@ -166,6 +166,12 @@ impl AggregateSpec {
 		(self.result)(kind)
 	}
 
+	/// The expression ([`Self::expression`]) is an `int8` or a `numeric`, which an ordering writes
+	/// to a cursor exactly. A spec that casts to `text` orders by that text and writes it as it is.
+	pub fn is_wide(&self, kind: PgKind) -> bool {
+		!self.text && matches!(self.result(kind), Out::BigInt | Out::BigFloat)
+	}
+
 	/// The `{Id}` in `{Entity}{Id}Aggregates` and `Having{Id}Input`.
 	pub fn type_suffix(&self) -> String {
 		let mut chars = self.id.chars();

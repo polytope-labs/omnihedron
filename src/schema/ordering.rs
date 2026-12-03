@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use tracing::warn;
 
 use crate::{
-	introspection::model::{ColumnInfo, ForeignKey, TableInfo},
+	introspection::model::{ForeignKey, TableInfo},
 	schema::{
 		inflector::{
 			backward_relation_connection_name, column_enum_name, constant_case, is_enum_value_name,
@@ -42,8 +42,8 @@ use crate::{
 		registry::warn_later,
 	},
 	sql::{
-		aggregates::Specs,
-		ordering::{OrderItem, OrderSpec, column_expr},
+		aggregates::{PgKind, Specs},
+		ordering::{OrderItem, OrderSpec, column_expr, is_wide},
 		qualified, quote,
 	},
 };
@@ -78,6 +78,7 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 			expr: column_expr(&column.name),
 			ascending,
 			wide: is_wide(column),
+			nullable: column.is_nullable,
 		};
 		let unique = column.is_unique;
 		for (suffix, ascending) in [("ASC", true), ("DESC", false)] {
@@ -104,6 +105,7 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 							expr: column_expr(key),
 							ascending,
 							wide: table.column_even_if_hidden(key).is_some_and(is_wide),
+							nullable: false,
 						})
 						.collect(),
 					unique: true,
@@ -150,7 +152,7 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 				"(SELECT count(*) FROM {} WHERE {matches})",
 				qualified(ctx.schema, &child.name)
 			);
-			values.extend(directed(&format!("{prefix}__COUNT"), &count, false, true));
+			values.extend(directed(&format!("{prefix}__COUNT"), &count, false, Holds::COUNT));
 		}
 	}
 
@@ -230,17 +232,18 @@ fn aggregate_values(
 		&constant_case(&format!("{relation}-count")),
 		&format!("(SELECT count(*) FROM {from} _agg WHERE ({conditions}))"),
 		true,
-		false,
+		Holds::COUNT,
 	);
 	// `--aggregate=false` empties the specs but keeps the count.
 	for spec in Specs::new(ctx.aggregates).aggregates {
 		for column in &child.columns {
 			let aggregate = spec.expression(&format!("_agg.{}", quote(&column.name)));
+			let holds = Holds { wide: spec.is_wide(PgKind::of(column)), nullable: !spec.non_null };
 			values.extend(directed(
 				&constant_case(&format!("{relation}-{}-{}", spec.id, column.name)),
 				&format!("(SELECT {aggregate} FROM {from} _agg WHERE ({conditions}))"),
 				true,
-				false,
+				holds,
 			));
 		}
 	}
@@ -263,14 +266,29 @@ fn related_column_values(
 			qualified(schema, &related.name)
 		);
 		let name = format!("{prefix}__{}", column_enum_name(&column.name));
-		values.extend(directed(&name, &expr, false, is_wide(column)));
+		// The related row may be missing, whatever the column says.
+		let holds = Holds { wide: is_wide(column), nullable: true };
+		values.extend(directed(&name, &expr, false, holds));
 	}
 	values
 }
 
+/// What a value that is ordered by can hold, which its cursor and the condition on it depend on.
+#[derive(Clone, Copy)]
+struct Holds {
+	/// An `int8` or a `numeric`, which a cursor writes exactly.
+	wide: bool,
+	/// NULL: no related row, no rows to aggregate.
+	nullable: bool,
+}
+
+impl Holds {
+	const COUNT: Holds = Holds { wide: true, nullable: false };
+}
+
 /// `{base}_ASC` and `{base}_DESC` for one expression. Aggregate values name their
 /// cursors in upper case, the others in lower case, as the plugins do.
-fn directed(base: &str, expr: &str, upper_alias: bool, wide: bool) -> Vec<OrderValue> {
+fn directed(base: &str, expr: &str, upper_alias: bool, holds: Holds) -> Vec<OrderValue> {
 	[("ASC", true), ("DESC", false)]
 		.into_iter()
 		.map(|(suffix, ascending)| {
@@ -278,7 +296,12 @@ fn directed(base: &str, expr: &str, upper_alias: bool, wide: bool) -> Vec<OrderV
 			OrderValue {
 				item: OrderItem {
 					alias: Some(if upper_alias { name.clone() } else { name.to_lowercase() }),
-					specs: vec![OrderSpec { expr: expr.to_string(), ascending, wide }],
+					specs: vec![OrderSpec {
+						expr: expr.to_string(),
+						ascending,
+						wide: holds.wide,
+						nullable: holds.nullable,
+					}],
 					unique: false,
 				},
 				name,
@@ -301,11 +324,6 @@ fn backward_relations<'a>(
 	})
 }
 
-/// A column whose values may not survive a round trip through a double.
-fn is_wide(column: &ColumnInfo) -> bool {
-	matches!(column.udt_name.as_str(), "int8" | "numeric")
-}
-
 /// `orderBy` values by name, for the resolvers. [`order_values`] has already left out the repeats.
 pub fn order_map(values: Vec<OrderValue>) -> HashMap<String, OrderItem> {
 	values.into_iter().map(|v| (v.name, v.item)).collect()
@@ -314,7 +332,7 @@ pub fn order_map(values: Vec<OrderValue>) -> HashMap<String, OrderItem> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::introspection::model::{ForeignKey, SmartTags};
+	use crate::introspection::model::{ColumnInfo, ForeignKey, SmartTags};
 
 	fn column(name: &str, udt: &str) -> ColumnInfo {
 		ColumnInfo {

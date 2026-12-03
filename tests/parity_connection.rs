@@ -150,6 +150,44 @@ impl Pair {
 		(rows, flags)
 	}
 
+	/// Walk a connection of the Rust service only: the rows in the order of the connection, from
+	/// pages of `size`, forwards or backwards. For an ordering over a column with NULLs, where the
+	/// TypeScript service compares a cursor with `NULL`, which is never true, and loses every row
+	/// after the first NULL: its walk is not one. [`Self::same_walk`] cannot compare them.
+	async fn rust_walk(
+		&self,
+		field: &str,
+		path: &[&str],
+		order: &str,
+		size: usize,
+		backwards: bool,
+	) -> Vec<String> {
+		let (mut pages, _) = Self::walk(&self.rs, field, path, order, size, backwards).await;
+		if backwards {
+			pages.reverse();
+		}
+		pages.concat()
+	}
+
+	/// Every walk of the Rust service over `order` (pages of 7 and 40, both ways) visits the same
+	/// `total` rows, each once, in one order.
+	async fn complete_walks(&self, field: &str, path: &[&str], order: &str, total: usize) {
+		let mut first: Option<Vec<String>> = None;
+		for size in [7, 40] {
+			for backwards in [false, true] {
+				let walked = self.rust_walk(field, path, order, size, backwards).await;
+				let distinct: std::collections::HashSet<&String> = walked.iter().collect();
+				assert_eq!(distinct.len(), walked.len(), "'{order}' repeats a row");
+				assert_eq!(walked.len(), total, "'{order}' ({size}, backwards: {backwards})");
+				assert_eq!(
+					walked,
+					*first.get_or_insert_with(|| walked.clone()),
+					"'{order}' ({size}, backwards: {backwards}) walks another order"
+				);
+			}
+		}
+	}
+
 	/// Walk a connection on both services and require the same pages and the same flags.
 	async fn same_walk(
 		&self,
@@ -201,6 +239,11 @@ async fn f01_default_order_is_the_primary_key() {
 /// F2, F3, F15 and the walks of the audit: every ordering, ascending, descending and mixed,
 /// forwards and backwards, gives the same rows and the same page flags. `edge.events` has ties and
 /// NULLs in its sort columns.
+///
+/// An ordering over a column with NULLs is not compared with the TypeScript service: a NULL in a
+/// cursor is compared with `=` and `<`, which are never true, so its walk stops at the first NULL
+/// and leaves out the rest. Here a walk over such a column, in either direction and whatever
+/// `orderByNull` says, visits every row exactly once, in the order of the connection.
 #[tokio::test]
 async fn f02_page_walks_over_every_kind_of_ordering() {
 	let Some(edge) = Pair::edge() else { return };
@@ -209,36 +252,21 @@ async fn f02_page_walks_over_every_kind_of_ordering() {
 		"[ID_ASC]",
 		"[ID_DESC]",
 		"[SEQ_DESC]",
-		"[GRP_ASC]",
-		"[GRP_DESC]",
-		"[LABEL_ASC]",
-		"[LABEL_DESC]",
 		"[VAL_DESC]",
 		"[TS_ASC]",
-		"[GRP_ASC, SEQ_DESC]",
-		"[GRP_DESC, LABEL_ASC]",
-		"[LABEL_DESC, VAL_ASC, SEQ_ASC]",
 		"[PRIMARY_KEY_DESC]",
 		"[OWNER_BY_OWNER_ID__NAME_DESC, SEQ_ASC]",
-		"[OWNER_BY_OWNER_ID__RANK_DESC]",
 	];
 	for order in orders {
 		for size in [7, 40] {
 			for backwards in [false, true] {
 				let rows = edge.same_walk("events", "events", &[], order, size, backwards).await;
-				// A NULL sort value cannot be compared with a cursor, so a walk over a column that
-				// has NULLs (`grp`, `label`, the owner's `rank`) leaves those rows out, on both
-				// services.
-				if ["GRP", "LABEL", "RANK"].iter().any(|c| order.contains(c)) {
-					assert!(rows > 0 && rows <= 250, "'{order}'");
-				} else {
-					assert_eq!(rows, 250, "'{order}' must visit every row once");
-				}
+				assert_eq!(rows, 250, "'{order}' must visit every row once");
 			}
 		}
 	}
 	// The same below a parent.
-	for order in ["", "[SEQ_DESC]", "[GRP_DESC, LABEL_ASC]", "[VAL_DESC]", "[PRIMARY_KEY_DESC]"] {
+	for order in ["", "[SEQ_DESC]", "[VAL_DESC]", "[PRIMARY_KEY_DESC]"] {
 		for backwards in [false, true] {
 			let rows = edge
 				.same_walk(
@@ -250,11 +278,30 @@ async fn f02_page_walks_over_every_kind_of_ordering() {
 					backwards,
 				)
 				.await;
-			if order.contains("GRP") || order.contains("LABEL") {
-				assert!(rows > 0 && rows <= 230, "'{order}'");
-			} else {
-				assert_eq!(rows, 230, "'{order}'");
-			}
+			assert_eq!(rows, 230, "'{order}'");
+		}
+	}
+
+	// Columns with NULLs (`grp`, `label`, the owner's `rank`).
+	let with_nulls = [
+		"[GRP_ASC]",
+		"[GRP_DESC]",
+		"[LABEL_ASC]",
+		"[LABEL_DESC]",
+		"[GRP_ASC, SEQ_DESC]",
+		"[GRP_DESC, LABEL_ASC]",
+		"[LABEL_DESC, VAL_ASC, SEQ_ASC]",
+		"[OWNER_BY_OWNER_ID__RANK_DESC]",
+	];
+	for order in with_nulls {
+		for nulls in ["", ", orderByNull: NULLS_FIRST", ", orderByNull: NULLS_LAST"] {
+			edge.complete_walks("events", &[], &format!("{order}{nulls}"), 250).await;
+		}
+	}
+	for order in ["[GRP_DESC, LABEL_ASC]", "[LABEL_DESC, GRP_ASC]"] {
+		for nulls in ["", ", orderByNull: NULLS_FIRST", ", orderByNull: NULLS_LAST"] {
+			let order = format!("{order}{nulls}");
+			edge.complete_walks("events", &[r#"owner(id: "o-2")"#], &order, 230).await;
 		}
 	}
 }
@@ -370,7 +417,15 @@ async fn f05_cursors_are_interchangeable() {
 		// Each service reads the cursor the other one wrote (the same text).
 		let (a, b) =
 			(edge.rs.query(&next(&cursor(&ts))).await, edge.ts.query(&next(&cursor(&rs))).await);
-		assert_eq!(a, b, "page 2 of '{order}'");
+		// `grp` has NULLs, and so has the greatest `seq` of an owner that has no events.
+		if order.contains("GRP") || order.contains("MAX_SEQ") {
+			// Where a NULL is in the cursor, or the rows after it, the two disagree: this service
+			// continues where the cursor stands, the TypeScript service leaves rows out (see F2).
+			// Both read the other's cursor.
+			assert!(!has_graphql_errors(&a) && !has_graphql_errors(&b), "page 2 of '{order}'");
+		} else {
+			assert_eq!(a, b, "page 2 of '{order}'");
+		}
 	}
 }
 
@@ -458,8 +513,8 @@ async fn f16_f17_f18_f19_f20_odd_arguments() {
 		("F17 nested first -1", "{ testAuthors(first: 1) { nodes { id books(first: -1) { nodes { id } } } } }"),
 		("F18 last with offset 0", "{ testAuthors(last: 2, offset: 0, orderBy: ID_ASC) { nodes { id } } }"),
 		(
-			"F19 last with orderByNull",
-			"{ testCollectionBooks(orderBy: COLLECTION_ID_ASC, orderByNull: NULLS_LAST, last: 2) { nodes { id collectionId } } }",
+			"F19 last with orderByNull, over rows without NULLs",
+			"{ testCollectionBooks(filter: {collectionId: {isNull: false}}, orderBy: COLLECTION_ID_ASC, orderByNull: NULLS_LAST, last: 2) { nodes { id collectionId } } }",
 		),
 		("F20 empty cursor", r#"{ testAuthors(orderBy: ID_ASC, first: 2, after: "") { nodes { id } } }"#),
 		("F20 a number", "{ testAuthors(orderBy: ID_ASC, first: 2, after: 5) { nodes { id } } }"),
@@ -469,6 +524,42 @@ async fn f16_f17_f18_f19_f20_odd_arguments() {
 		),
 	])
 	.await;
+}
+
+/// F19, intended difference: `last` with `orderByNull` over a column that holds NULLs. PostGraphile
+/// reads `last` as the first rows of the reverse order, and keeps `NULLS LAST` as written when it
+/// reverses, so the NULLs are still last and `last: 2` returns the two rows before them. Here the
+/// reverse of an order places the NULLs at the other end too, and `last: 2` returns the last two
+/// rows of the order, the rows a walk backwards starts from.
+#[tokio::test]
+async fn f19_last_with_order_by_null_returns_the_last_rows() {
+	let Some(app) = Pair::app() else { return };
+	let rows = |resp: &Value| -> Vec<String> {
+		resp["data"]["testCollectionBooks"]["nodes"]
+			.as_array()
+			.unwrap_or_else(|| panic!("no rows: {resp}"))
+			.iter()
+			.map(|n| n["id"].as_str().unwrap().to_string())
+			.collect()
+	};
+	let query = |nulls: &str, last: &str| {
+		format!(
+			"{{ testCollectionBooks(orderBy: COLLECTION_ID_ASC{nulls}{last}) {{ nodes {{ id collectionId }} }} }}"
+		)
+	};
+	for nulls in ["", ", orderByNull: NULLS_FIRST", ", orderByNull: NULLS_LAST"] {
+		let all = rows(&app.rs.query(&query(nulls, "")).await);
+		assert!(all.len() > 2, "{nulls}");
+		let last = rows(&app.rs.query(&query(nulls, ", last: 2")).await);
+		assert_eq!(last, all[all.len() - 2..], "last: 2{nulls}");
+	}
+	// The TypeScript service answers with the two rows before the NULLs.
+	let nulls = ", orderByNull: NULLS_LAST";
+	let (all, theirs) = (
+		rows(&app.ts.query(&query(nulls, "")).await),
+		rows(&app.ts.query(&query(nulls, ", last: 2")).await),
+	);
+	assert_ne!(theirs, all[all.len() - 2..], "the TypeScript service returns the last rows now");
 }
 
 /// F20 with a variable: the validator of the scalar rejects what is not text.
@@ -515,13 +606,51 @@ async fn f23_cursors_with_unusual_values() {
 				assert_same(&order, &ts, &rs);
 				continue;
 			}
+			if order == "COL_NUMERIC_ASC" {
+				// Intended difference: the row holds 99999999999999.123456. The cursor of the
+				// TypeScript service holds the double nearest to it, 99999999999999.12, which is
+				// less than the value, so the page after it repeats the row. This service keeps
+				// the digits, and the page after its cursor goes on.
+				assert_eq!(
+					ts["data"]["typeCoverages"]["nodes"],
+					rs["data"]["typeCoverages"]["nodes"]
+				);
+				let cursor = rs["data"]["typeCoverages"]["pageInfo"]["endCursor"].as_str().unwrap();
+				assert!(
+					decode(cursor).to_string().contains("\"99999999999999.123456\""),
+					"{cursor}"
+				);
+				let first_id = &rs["data"]["typeCoverages"]["nodes"][0]["id"];
+				let after = |cursor: &str| {
+					format!(
+						"{{ typeCoverages(orderBy: {order}, first: 1, after: \"{cursor}\") {{ nodes {{ id }} }} }}"
+					)
+				};
+				let theirs_cursor = ts["data"]["typeCoverages"]["pageInfo"]["endCursor"].as_str();
+				let theirs = app.ts.query(&after(theirs_cursor.unwrap())).await;
+				let ours = app.rs.query(&after(cursor)).await;
+				assert_eq!(
+					theirs["data"]["typeCoverages"]["nodes"][0]["id"], *first_id,
+					"TS repeats it"
+				);
+				assert_ne!(ours["data"]["typeCoverages"]["nodes"][0]["id"], *first_id);
+				continue;
+			}
 			assert_same(&order, &ts, &rs);
 			let cursor = ts["data"]["typeCoverages"]["pageInfo"]["endCursor"].as_str().unwrap();
-			app.same(
-				&format!("{order} page 2"),
-				&format!("{{ typeCoverages(orderBy: {order}, first: 1, after: \"{cursor}\") {{ nodes {{ id }} {PAGE_INFO} }} }}"),
-			)
-			.await;
+			let second = format!(
+				"{{ typeCoverages(orderBy: {order}, first: 1, after: \"{cursor}\") {{ nodes {{ id }} {PAGE_INFO} }} }}"
+			);
+			let (theirs, ours) = (app.ts.query(&second).await, app.rs.query(&second).await);
+			// A row whose value is NULL is after every other in an ascending order. PostGraphile
+			// compares it with `>`, which a NULL never satisfies, so where the page after the
+			// cursor is such a row it answers with none and this service with that row.
+			let theirs_is_empty = theirs["data"]["typeCoverages"]["nodes"] == json!([]);
+			if theirs_is_empty && ours["data"]["typeCoverages"]["nodes"] != json!([]) {
+				assert!(!has_graphql_errors(&ours), "{order} page 2: {ours}");
+			} else {
+				assert_same(&format!("{order} page 2"), &theirs, &ours);
+			}
 		}
 	}
 }

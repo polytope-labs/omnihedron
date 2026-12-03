@@ -198,6 +198,13 @@ fn parse_cursor(cursor: Option<String>) -> Result<Option<Value>> {
 /// term from its direction. The cursor must have been made under the same ordering:
 /// the condition starts with a comparison of the cursor prefixes, so a foreign cursor
 /// matches nothing instead of the wrong rows.
+///
+/// A term that can be NULL is placed as the `ORDER BY` places it. PostGraphile compares with
+/// `NULL`, which is never true: the page after a row whose value is NULL is empty, and a client
+/// that pages by such a column loses every row after the first NULL. Here, where the ordering puts
+/// the NULLs after a value, `OR a IS NULL` is part of the comparison, and a cursor that holds NULL
+/// stands where the NULLs are: the rows that are not NULL come after it if NULLs are first,
+/// before it if they are last, and a tie is decided by the next term.
 pub fn cursor_condition(
 	ordering: &Ordering,
 	cursor: &Value,
@@ -219,25 +226,45 @@ pub fn cursor_condition(
 		return Ok("false".to_string());
 	}
 
-	// Values past the last term are ignored; only referenced ones may be bound. A `null` is
-	// written as `NULL` rather than bound: a bound null has the type of text, which no other
-	// type accepts.
-	let placeholders: Vec<String> = values
+	// A cursor made under this ordering holds a value for every term; one that holds fewer is
+	// not one, and matches nothing. Values past the last term are ignored, and only referenced
+	// ones are bound. A `null` is not bound: a bound null has the type of text, which no other
+	// type accepts, and the condition is written for it.
+	if values.len() < ordering.terms.len() {
+		return Ok("false".to_string());
+	}
+	let placeholders: Vec<Option<String>> = values
 		.iter()
 		.take(ordering.terms.len())
 		.map(|v| match cursor_param(v) {
-			Value::Null => "NULL".to_string(),
-			param => params.push(param),
+			Value::Null => None,
+			param => Some(params.push(param)),
 		})
 		.collect();
-	let value_sql = |i: usize| placeholders.get(i).map_or("NULL", String::as_str);
 
 	let mut filter = "false".to_string();
-	for (i, term) in ordering.terms.iter().enumerate().rev() {
-		let op = if term.ascending == is_after { ">" } else { "<" };
-		let value = value_sql(i);
-		filter =
-			format!("(({expr} {op} {value}) OR ({expr} = {value} AND {filter}))", expr = term.expr);
+	for (term, placeholder) in ordering.terms.iter().zip(&placeholders).rev() {
+		let expr = &term.expr;
+		// The NULLs lie beyond the other values, in the direction the cursor looks, when the
+		// ordering puts them last and the cursor looks forward, or first and it looks back.
+		let nulls_beyond = term.places_nulls_first() != is_after;
+		let (beyond, tie) = match placeholder {
+			Some(value) => {
+				let op = if term.ascending == is_after { ">" } else { "<" };
+				let nulls = if term.nullable && nulls_beyond {
+					format!(" OR {expr} IS NULL")
+				} else {
+					String::new()
+				};
+				(format!("{expr} {op} {value}{nulls}"), format!("{expr} = {value}"))
+			},
+			// From a NULL, the rows that are not NULL lie beyond when the NULLs do not.
+			None => (
+				if nulls_beyond { "false".to_string() } else { format!("{expr} IS NOT NULL") },
+				format!("{expr} IS NULL"),
+			),
+		};
+		filter = format!("(({beyond}) OR ({tie} AND {filter}))");
 	}
 
 	let own: Vec<String> =
@@ -273,10 +300,21 @@ mod tests {
 					ascending: *ascending,
 					nulls_first: None,
 					wide: false,
+					nullable: false,
 				})
 				.collect(),
 			unique: true,
 		}
+	}
+
+	/// `ord` with terms that can be NULL, placed as `nulls_first` says.
+	fn nullable(terms: &[(&str, bool)], nulls_first: Option<bool>) -> Ordering {
+		let mut ordering = ord(terms);
+		for term in &mut ordering.terms {
+			term.nullable = true;
+			term.nulls_first = nulls_first;
+		}
+		ordering
 	}
 
 	#[test]
@@ -386,21 +424,82 @@ mod tests {
 	}
 
 	#[test]
-	fn missing_cursor_values_compare_with_null() {
+	fn a_cursor_with_fewer_values_than_terms_matches_nothing() {
 		let ordering = ord(&[("t.a", true), ("t.b", true)]);
 		let mut params = Params::default();
-		let sql = cursor_condition(&ordering, &json!(["x_asc", [1]]), true, &mut params).unwrap();
-		assert!(sql.contains("t.b > NULL"), "{sql}");
+		for cursor in [json!(["x_asc", [1]]), json!(["x_asc", []])] {
+			let sql = cursor_condition(&ordering, &cursor, true, &mut params).unwrap();
+			assert_eq!(sql, "false", "{cursor}");
+		}
 	}
 
 	#[test]
 	fn a_null_in_the_cursor_is_not_bound() {
-		let ordering = ord(&[("t.a", true), ("t.b", true)]);
+		let ordering = nullable(&[("t.a", true), ("t.b", true)], None);
 		let mut params = Params::default();
 		let sql =
 			cursor_condition(&ordering, &json!(["x_asc", [null, 2]]), true, &mut params).unwrap();
-		assert!(sql.contains("t.a > NULL"), "{sql}");
+		assert!(sql.contains("((false) OR (t.a IS NULL AND "), "{sql}");
 		assert_eq!(params.into_vec(), vec![json!("2"), json!("x_asc")]);
+	}
+
+	/// What a cursor condition says of the rows around a NULL, for every direction and place of
+	/// the NULLs, as the part that follows the comparison of the cursor prefixes.
+	#[test]
+	fn nulls_are_placed_as_the_order_by_places_them() {
+		let condition = |ascending, nulls_first, is_after, value: Value| {
+			let ordering = nullable(&[("t.a", ascending)], nulls_first);
+			let mut params = Params::default();
+			let cursor = json!(["x_asc", [value]]);
+			let sql = cursor_condition(&ordering, &cursor, is_after, &mut params).unwrap();
+			let (_, filter) = sql.split_once(" AND (").unwrap();
+			filter.strip_suffix("))").unwrap().to_string()
+		};
+
+		// Ascending puts the NULLs last. After a value come the greater values and the NULLs; after
+		// a NULL come the other NULLs, which the next term orders.
+		assert_eq!(
+			condition(true, None, true, json!(5)),
+			"((t.a > $1 OR t.a IS NULL) OR (t.a = $1 AND false))"
+		);
+		assert_eq!(
+			condition(true, None, true, Value::Null),
+			"((false) OR (t.a IS NULL AND false))"
+		);
+		// Before a value come the smaller values only; before a NULL, every value that is not NULL.
+		assert_eq!(condition(true, None, false, json!(5)), "((t.a < $1) OR (t.a = $1 AND false))");
+		assert_eq!(
+			condition(true, None, false, Value::Null),
+			"((t.a IS NOT NULL) OR (t.a IS NULL AND false))"
+		);
+		// Descending puts them first: the mirror image.
+		assert_eq!(condition(false, None, true, json!(5)), "((t.a < $1) OR (t.a = $1 AND false))");
+		assert_eq!(
+			condition(false, None, true, Value::Null),
+			"((t.a IS NOT NULL) OR (t.a IS NULL AND false))"
+		);
+		assert_eq!(
+			condition(false, None, false, json!(5)),
+			"((t.a > $1 OR t.a IS NULL) OR (t.a = $1 AND false))"
+		);
+		// `orderByNull` moves them whatever the direction is.
+		assert_eq!(
+			condition(true, Some(true), true, json!(5)),
+			"((t.a > $1) OR (t.a = $1 AND false))"
+		);
+		assert_eq!(
+			condition(false, Some(false), true, json!(5)),
+			"((t.a < $1 OR t.a IS NULL) OR (t.a = $1 AND false))"
+		);
+	}
+
+	/// A term that cannot be NULL keeps the plain range a key is served by an index with.
+	#[test]
+	fn a_term_that_is_never_null_has_no_null_branch() {
+		let ordering = ord(&[("t.id", true)]);
+		let mut params = Params::default();
+		let sql = cursor_condition(&ordering, &json!(["x_asc", ["a"]]), true, &mut params).unwrap();
+		assert!(!sql.contains("IS NULL"), "{sql}");
 	}
 
 	fn unordered() -> Ordering {
