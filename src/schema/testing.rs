@@ -43,7 +43,7 @@ pub async fn database_schema(
 		panic!("a server command line");
 	};
 	let cfg = Arc::new(*cfg);
-	let Introspection { tables, enums, search_functions } =
+	let Introspection { tables, enums, search_functions, .. } =
 		introspect(pool, name).await.expect("introspection");
 	if tables.is_empty() {
 		assert!(std::env::var("CI").is_err(), "the schema {name} is missing and CI is set");

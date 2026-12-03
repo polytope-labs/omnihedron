@@ -188,7 +188,10 @@ pub struct Reloader {
 /// A schema, and what it was built from.
 pub struct Loaded {
 	pub schema: Schema,
+	/// The tables the schema has.
 	pub tables: usize,
+	/// The tables the catalog listed: what `/health` compares with the database's.
+	pub listed: usize,
 	pub enums: usize,
 	pub search_functions: usize,
 }
@@ -202,7 +205,7 @@ pub async fn load_schema(
 	schema_pool: &Arc<Pool>,
 	cfg: &Arc<Config>,
 ) -> anyhow::Result<Loaded> {
-	let Introspection { tables, enums, search_functions } =
+	let Introspection { tables, listed, enums, search_functions } =
 		introspect(schema_pool, &cfg.name).await?;
 	// The history mode may have changed too. Not being able to read it fails the load: a schema
 	// without the `timestamp` argument of a project that has it would be wrong until the next one.
@@ -213,7 +216,7 @@ pub async fn load_schema(
 	let schema =
 		blocking(move || build_schema(&tables, &enums, pool, cfg, &historical, &search_functions))
 			.await??;
-	Ok(Loaded { schema, tables: counts.0, enums: counts.1, search_functions: counts.2 })
+	Ok(Loaded { schema, tables: counts.0, listed, enums: counts.1, search_functions: counts.2 })
 }
 
 /// Run `work` on a blocking thread. A panic is an error that says so.
@@ -259,7 +262,7 @@ impl Reloader {
 		// that are gone.
 		self.pool.manager().statement_caches.clear();
 		self.schema_pool.manager().statement_caches.clear();
-		self.state.loaded(loaded.tables);
+		self.state.loaded(loaded.listed);
 		info!(duration_ms = start.elapsed().as_millis() as u64, "Schema successfully rebuilt");
 		Ok(())
 	}

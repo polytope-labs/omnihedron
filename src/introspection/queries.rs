@@ -131,15 +131,20 @@ async fn list_tables(
 	Ok(listed)
 }
 
-/// Count the tables [`introspect_schema`] returns for `schema`, without
-/// introspecting them.
+/// Count the tables [`introspect_schema`] lists for `schema`, without introspecting them. It is
+/// the count of [`Introspection::listed`]: tables the schema then leaves out (see
+/// [`admit_tables`]) are in both.
 pub async fn count_tables(client: &tokio_postgres::Client, schema: &str) -> Result<usize> {
 	Ok(list_tables(client, schema, false).await?.len())
 }
 
 /// What a GraphQL schema is built from.
 pub struct Introspection {
+	/// The tables the schema is built from.
 	pub tables: Vec<TableInfo>,
+	/// How many tables the catalog listed, before the ones the schema cannot have were left out:
+	/// what [`count_tables`] returns while the database is as it was read.
+	pub listed: usize,
 	pub enums: Vec<EnumInfo>,
 	pub search_functions: Vec<SearchFunction>,
 }
@@ -150,18 +155,19 @@ pub struct Introspection {
 pub async fn introspect(pool: &Pool, schema: &str) -> Result<Introspection> {
 	let client = pool.get().await?;
 	let enums = admit_enums(introspect_enums(&client, schema).await?);
-	let tables = introspect_schema(&client, schema, &enums).await?;
+	let (tables, listed) = introspect_schema(&client, schema, &enums).await?;
 	let search_functions = introspect_search_functions(&client, schema).await?;
-	Ok(Introspection { tables, enums, search_functions })
+	Ok(Introspection { tables, listed, enums, search_functions })
 }
 
 /// Introspect every user-defined table in `schema` and return their full
-/// metadata: columns, primary keys, foreign keys, and unique constraints.
+/// metadata: columns, primary keys, foreign keys, and unique constraints; and how many tables
+/// were listed.
 async fn introspect_schema(
 	client: &tokio_postgres::Client,
 	schema: &str,
 	enums: &[EnumInfo],
-) -> Result<Vec<TableInfo>> {
+) -> Result<(Vec<TableInfo>, usize)> {
 	// ── 0. Build enum map (pg_type_name → display_name) ─────────────────────
 	let enum_map: HashMap<String, String> =
 		enums.iter().map(|e| (e.pg_type_name.clone(), e.display_name.clone())).collect();
@@ -311,7 +317,7 @@ async fn introspect_schema(
 	resolve_declared_foreign_columns(&mut tables);
 	drop_unusable_foreign_keys(&mut tables);
 
-	Ok(tables)
+	Ok((tables, listed.len()))
 }
 
 /// Whether the columns of the key a comment declares (`tag`) are all columns of the table; a
@@ -994,6 +1000,8 @@ mod tests {
 			CREATE TABLE {s}.states (id text PRIMARY KEY, a {s}.fine, b {s}.dashed, c {s}.reserved, d {s}.leading[]);";
 		let Some(scratch) = Scratch::create("unnameable", ddl, 1).await else { return };
 		let read = scratch.introspect().await;
+		let counted =
+			count_tables(&scratch.pool.get().await.unwrap(), &scratch.name).await.unwrap();
 		scratch.remove().await;
 
 		// A column with an invalid name is not exposed; the table and its other columns are. One
@@ -1015,6 +1023,11 @@ mod tests {
 		// A table whose names are invalid, or that has nothing to show, is not exposed.
 		let tables: Vec<_> = read.tables.iter().map(|t| t.name.as_str()).collect();
 		assert_eq!(tables, ["my-table", "states", "volumes"]);
+		// `/health` compares the tables the database has now with the ones the schema was read
+		// from, the ones left out included: they are there on every count, and a schema that
+		// leaves one out would otherwise be stale for ever.
+		assert_eq!(read.listed, counted);
+		assert_eq!(read.listed, 6, "{tables:?}");
 		// `my-table` has no distinct enum: its name in the database makes an invalid one.
 		assert_eq!(crate::schema::ordering::distinct_enum(table_of(&read, "my-table")), None);
 		assert!(crate::schema::ordering::distinct_enum(volumes).is_some());

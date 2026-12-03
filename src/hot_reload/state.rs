@@ -53,7 +53,8 @@ struct Failure {
 pub struct Snapshot {
 	/// When the schema in use was built, ISO 8601.
 	pub loaded_at: String,
-	/// The number of tables it was built from.
+	/// The number of tables the database had when it was built (those the schema leaves out
+	/// included): what `/health` compares with the database's now.
 	pub table_count: usize,
 	pub reloads: u64,
 	/// Why the schema is out of date, when a reload has failed since it was built.
