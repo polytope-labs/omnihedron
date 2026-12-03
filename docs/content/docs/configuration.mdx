@@ -43,7 +43,7 @@ omnihedron takes the same command line and environment as the TypeScript `@subql
 ### What `--unsafe` does
 
 - Without it, a connection queried with neither `first` nor `last` returns at most `--query-limit` rows.
-- With it, such a connection returns every row.
+- With it, such a connection of the query returns every row. A connection under a parent row (nested or many-to-many) still has `--query-limit` as its page size, because every parent has one and the rows of all of them are held at once; `pageInfo.hasNextPage` says there are more.
 - An explicit `first` or `last` is capped at `--query-limit` in both modes.
 - The depth, alias and complexity limits apply in both modes, when they are set. So does the batch limit, which has a default.
 

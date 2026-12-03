@@ -122,7 +122,7 @@ Every flag of the TypeScript service is accepted with the same name, the same de
 What `--unsafe` does:
 
 - Without it, a connection queried with neither `first` nor `last` returns at most `--query-limit` rows.
-- With it, such a connection returns every row. This holds for root, nested and search connections.
+- With it, such a root connection returns every row. A connection under a parent row (nested or many-to-many) still has `--query-limit` as its page size, and `pageInfo.hasNextPage` says there are more.
 - An explicit `first` or `last` is capped at `--query-limit` in both modes.
 - The depth, alias, complexity and batch limits apply in both modes. They are off until you set them.
 
@@ -339,7 +339,7 @@ Check each group below against your client and your deployment.
 | An empty `after` or `before` means no cursor. | No action. |
 | A negative `first`, `last` or `offset` is an error. 1.x clamped it to zero. | Send non-negative values. |
 | `first: 0` and `last: 0` mean "not given". | No action. |
-| In unsafe mode, nested and search connections have no default page size. | Pass `first` if you relied on the cap of 100. |
+| In unsafe mode, a root connection has no default page size, and a connection under a parent row has `--query-limit` as its page size | Pass `first` and page with `after` if a list under a parent has more rows than `--query-limit`. |
 | A cursor is valid only under the `orderBy` that made it. Under another ordering it matches no row, or the database rejects its values. | Keep `orderBy` the same while paging. |
 | `totalCount`, `aggregates` and `groupedAggregates` cover the whole filtered set. Cursors, `first`, `last`, `offset` and `distinct` do not change them. | No action. |
 
@@ -585,7 +585,7 @@ Without `DB_DATABASE` and `PGDATABASE`, the database name is the user name. Set 
 
 ### A query returns fewer rows than expected
 
-- Without `--unsafe`, a connection queried with neither `first` nor `last` returns at most `--query-limit` rows (default 100).
+- Without `--unsafe`, a connection queried with neither `first` nor `last` returns at most `--query-limit` rows (default 100). With it, so does a connection under a parent row.
 - An explicit `first` or `last` is capped at `--query-limit`, also with `--unsafe`. Raise `--query-limit` if you need larger pages.
 - `first: 0` means "not given".
 

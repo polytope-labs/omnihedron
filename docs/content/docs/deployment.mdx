@@ -189,7 +189,7 @@ If `DB_HOST_READ` is set and subscriptions are off, the pool connects to the rep
 
 ### Query limits
 
-Set the query limits in production, and do **not** use `--unsafe`. `--unsafe` removes the default page size, so a query without `first` returns every row of a table. The other limits are off until you set them:
+Set the query limits in production, and do **not** use `--unsafe`. `--unsafe` removes the default page size of the connections of the query, so a query without `first` returns every row of a table. The other limits are off until you set them:
 
 | Setting | Recommended | Purpose |
 |---|---|---|

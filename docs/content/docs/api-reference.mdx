@@ -99,7 +99,7 @@ A connection query returns a page of records. Every table has one root field, na
 
 Rules:
 
-- Without `first` and `last`, at most `--query-limit` rows are returned (default 100). With `--unsafe` there is no such default.
+- Without `first` and `last`, at most `--query-limit` rows are returned (default 100). With `--unsafe` there is no such default for a connection of the query; a connection under a parent row (nested or many-to-many) keeps it.
 - `first` and `last` are capped at `--query-limit`.
 - `first: 0`, `last: 0` and `offset: 0` mean "not given". An empty cursor (`""`) means "not given".
 - A negative `first`, `last` or `offset` is an error.
@@ -2550,7 +2550,7 @@ These flags protect the service. All are off until you set them, except `--query
 | `--query-batch-limit` | Operations in one batch (default 50) | HTTP 500, `Batch query limit exceeded` |
 | `--query-timeout` | Time one SQL statement may run, in ms (default 10000). A request has three times that. | The field fails with PostgreSQL's timeout message. A request past its deadline answers HTTP 500. |
 
-`--unsafe` removes only the default page size. The other limits still apply when they are set.
+`--unsafe` removes only the default page size of the connections of the query. The other limits still apply when they are set.
 
 Every response carries the `query-complexity` header, so a client can see how close a query is to the limit.
 
