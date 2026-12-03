@@ -4,12 +4,28 @@ description: Example GraphQL queries and responses for every operation omnihedro
 ---
 
 
-This document covers every query pattern supported by the omnihedron GraphQL API. All examples use a hypothetical schema with `transfers` and `accounts` tables. Adapt entity names, field names, and filter types to match your own indexed schema.
+This page shows every kind of query the omnihedron GraphQL API answers.
+
+The examples are real. They run against the test fixture in this repository: schema `app`, loaded from `tests/fixtures/test_db.sql`. That schema keeps history by timestamp, so its historical argument is named `timestamp`. A few examples use the second fixture schema, `edge`, which keeps history by block height. Those are marked.
+
+Every example returns the same answer from the TypeScript `@subql/query` service, unless the text says it is an omnihedron-only feature.
+
+The main entities used below:
+
+| Entity | Fields | Rows |
+|---|---|---|
+| `TestAuthor` | `id`, `name`, `birthYear` | 10 |
+| `TestBook` | `id`, `title`, `creatorId` (foreign key to `TestAuthor`) | 4 |
+| `TestOrder` | `id`, `label`, `placedAt` | 2 |
+| `TestOrderLeg` | `id`, `hop`, `orderId`, `retired` | 3 |
+
+Adapt entity names, field names and filter types to your own schema.
 
 ---
 
 ## Table of Contents
 
+- [Sending a Request](#sending-a-request)
 - [Connection Queries (List)](#connection-queries-list)
 - [Single Record Queries](#single-record-queries)
 - [Filters](#filters)
@@ -21,39 +37,115 @@ This document covers every query pattern supported by the omnihedron GraphQL API
 - [Subscriptions](#subscriptions)
 - [Batch Queries](#batch-queries)
 - [Node Interface](#node-interface)
+- [Errors](#errors)
+- [Query Limits](#query-limits)
+- [Scalar Types](#scalar-types)
+
+---
+
+## Sending a Request
+
+GraphQL is served on every path. `/` is the usual one.
+
+```bash
+# POST with a JSON body
+curl -X POST http://localhost:3000/ \
+  -H "Content-Type: application/json" \
+  -d '{"query": "{ testAuthors(first: 1) { nodes { id } } }"}'
+
+# GET with the query in the URL
+curl -G http://localhost:3000/ \
+  --data-urlencode 'query={ testAuthors(first: 1) { nodes { id } } }'
+```
+
+Both return:
+
+```json
+{"data":{"testAuthors":{"nodes":[{"id":"author-alice"}]}}}
+```
+
+A request body has the fields `query`, `variables`, `operationName` and `extensions`. The body may be at most 100 kB.
+
+Response headers of a successful single query:
+
+| Header | Value |
+|---|---|
+| `Content-Type` | `application/json; charset=utf-8` |
+| `Cache-Control` | `max-age=5, public`. Not sent for a batch or for a response with errors. |
+| `query-complexity` | The complexity score of the query |
+| `max-query-complexity` | The value of `--query-complexity`, when it is set |
+| `Access-Control-Allow-Origin` | `*` |
 
 ---
 
 ## Connection Queries (List)
 
-Connection queries return a paginated list of records. Every entity table generates a root query field named after the plural form of the entity (e.g., `transfers`).
+A connection query returns a page of records. Every table has one root field, named after the plural of the entity (`testAuthors`).
+
+### Arguments
+
+| Argument | Type | Meaning |
+|---|---|---|
+| `first` | `Int` | Return the first N rows |
+| `last` | `Int` | Return the last N rows |
+| `offset` | `Int` | Skip N rows |
+| `after` | `Cursor` | Return rows after this cursor |
+| `before` | `Cursor` | Return rows before this cursor |
+| `orderBy` | `[TestAuthorsOrderBy!]` | Sort order. One value or a list. |
+| `orderByNull` | `NullOrder` | `NULLS_FIRST` or `NULLS_LAST` |
+| `filter` | `TestAuthorFilter` | Conditions on the rows |
+| `distinct` | `[test_authors_distinct_enum]` | Keep one row per value of these columns |
+| `timestamp` or `blockHeight` | `String` | Historical tables only. See [Historical Queries](#historical-queries). |
+
+Rules:
+
+- Without `first` and `last`, at most `--query-limit` rows are returned (default 100). With `--unsafe` there is no such default.
+- `first` and `last` are capped at `--query-limit`.
+- `first: 0`, `last: 0` and `offset: 0` mean "not given". An empty cursor (`""`) means "not given".
+- A negative `first`, `last` or `offset` is an error.
+- `first` cannot be combined with `last`. `last` cannot be combined with `offset`.
 
 ### Response Shape
 
-All connection queries return the same structure:
+```graphql
+type TestAuthorsConnection {
+  nodes: [TestAuthor]!
+  edges: [TestAuthorsEdge!]!
+  pageInfo: PageInfo!
+  totalCount: Int!
+  aggregates: TestAuthorAggregates
+  groupedAggregates(groupBy: [TestAuthorsGroupBy!]!, having: TestAuthorsHavingInput): [TestAuthorAggregates!]
+}
 
-```
-{Entity}Connection {
-  nodes: [{Entity}]
-  edges: [{Entity}Edge]     # each edge has { cursor, node }
-  pageInfo: PageInfo         # { hasNextPage, hasPreviousPage, startCursor, endCursor }
-  totalCount: Int
-  aggregates: {Entity}Aggregates   # when --aggregate is enabled
+type TestAuthorsEdge {
+  cursor: Cursor
+  node: TestAuthor
+}
+
+type PageInfo {
+  startCursor: Cursor
+  endCursor: Cursor
+  hasNextPage: Boolean!
+  hasPreviousPage: Boolean!
 }
 ```
+
+`aggregates` and `groupedAggregates` exist when `--aggregate` is on, which is the default.
+
+`totalCount` counts every row that matches the filter. Pagination, cursors and `distinct` do not change it.
+
+A root connection field is nullable. When it fails, it is `null` and the response has an error with the field's path. See [Errors](#errors).
 
 ### Basic List Query
 
 ```graphql
 query {
-  transfers(first: 10) {
+  testAuthors(first: 3) {
     totalCount
     nodes {
       id
-      fromId
-      toId
-      amount
-      blockNumber
+      name
+      birthYear
     }
   }
 }
@@ -62,44 +154,35 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
-      "totalCount": 248,
+    "testAuthors": {
+      "totalCount": 10,
       "nodes": [
-        {
-          "id": "0x001a2b3c",
-          "fromId": "0xAlice",
-          "toId": "0xBob",
-          "amount": "1000000000",
-          "blockNumber": 100
-        },
-        {
-          "id": "0x002d4e5f",
-          "fromId": "0xBob",
-          "toId": "0xCharlie",
-          "amount": "500000000",
-          "blockNumber": 101
-        }
+        { "id": "author-alice", "name": "Alice", "birthYear": 1902 },
+        { "id": "author-bob", "name": "Bob", "birthYear": 1903 },
+        { "id": "author-charlie", "name": "Charlie", "birthYear": 1904 }
       ]
     }
   }
 }
 ```
 
+Without `orderBy`, rows come in primary key order. On a historical table the primary key is the internal `_id` column, not `id`.
+
 ### Forward Cursor Pagination (first / after)
 
-Fetch the first page, then use `endCursor` to get subsequent pages.
+Fetch the first page. Then pass `endCursor` as `after` to get the next page.
 
 ```graphql
 # Page 1
 query {
-  transfers(first: 5) {
+  testAuthors(first: 3) {
     pageInfo {
       hasNextPage
       endCursor
     }
     nodes {
       id
-      amount
+      name
     }
   }
 }
@@ -108,17 +191,15 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
+    "testAuthors": {
       "pageInfo": {
         "hasNextPage": true,
-        "endCursor": "eyJpZCI6IjB4MDA1In0="
+        "endCursor": "WyJwcmltYXJ5X2tleV9hc2MiLFsiMTExMTExMTEtMTExMS0xMTExLTExMTEtMTExMTExMTExMTEzIl1d"
       },
       "nodes": [
-        { "id": "0x001", "amount": "1000000000" },
-        { "id": "0x002", "amount": "2000000000" },
-        { "id": "0x003", "amount": "500000000" },
-        { "id": "0x004", "amount": "750000000" },
-        { "id": "0x005", "amount": "100000000" }
+        { "id": "author-alice", "name": "Alice" },
+        { "id": "author-bob", "name": "Bob" },
+        { "id": "author-charlie", "name": "Charlie" }
       ]
     }
   }
@@ -128,7 +209,7 @@ query {
 ```graphql
 # Page 2
 query {
-  transfers(first: 5, after: "eyJpZCI6IjB4MDA1In0=") {
+  testAuthors(first: 3, after: "WyJwcmltYXJ5X2tleV9hc2MiLFsiMTExMTExMTEtMTExMS0xMTExLTExMTEtMTExMTExMTExMTEzIl1d") {
     pageInfo {
       hasNextPage
       hasPreviousPage
@@ -136,7 +217,7 @@ query {
     }
     nodes {
       id
-      amount
+      name
     }
   }
 }
@@ -145,38 +226,65 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
+    "testAuthors": {
       "pageInfo": {
         "hasNextPage": true,
         "hasPreviousPage": true,
-        "endCursor": "eyJpZCI6IjB4MDEwIn0="
+        "endCursor": "WyJwcmltYXJ5X2tleV9hc2MiLFsiMTExMTExMTEtMTExMS0xMTExLTExMTEtMTExMTExMTExMTE2Il1d"
       },
       "nodes": [
-        { "id": "0x006", "amount": "300000000" },
-        { "id": "0x007", "amount": "900000000" },
-        { "id": "0x008", "amount": "120000000" },
-        { "id": "0x009", "amount": "450000000" },
-        { "id": "0x010", "amount": "670000000" }
+        { "id": "author-diana", "name": "Diana" },
+        { "id": "author-eve", "name": "Eve" },
+        { "id": "author-frank", "name": "Frank" }
       ]
     }
   }
 }
 ```
 
+### Cursor Format
+
+A cursor is the base64 form of a JSON array. The `endCursor` of page 1 decodes to:
+
+```json
+["primary_key_asc", ["11111111-1111-1111-1111-111111111113"]]
+```
+
+The array holds two things:
+
+1. The name of each `orderBy` value. Without `orderBy` it is `primary_key_asc`. Most names are in lower case. A value that orders by an aggregate of related records keeps its upper case.
+2. A list with the row's value for each sort expression. The primary key is added at the end when the order does not identify a row by itself.
+
+More examples:
+
+| `orderBy` | Decoded cursor |
+|---|---|
+| none | `["primary_key_asc",["11111111-1111-1111-1111-111111111113"]]` |
+| `[ID_ASC]` | `["id_asc",["author-bob"]]` |
+| `[NAME_DESC]` | `["name_desc",["Henry","11111111-1111-1111-1111-111111111118"]]` |
+| `[CREATOR_ID_DESC, TITLE_ASC]` | `["creator_id_desc","title_asc",["author-alice","Book Four","22222222-2222-2222-2222-222222222205"]]` |
+| `[BOOKS_COUNT_DESC]` | `["BOOKS_COUNT_DESC",[3,"11111111-1111-1111-1111-111111111111"]]` |
+
+A cursor belongs to the `orderBy` that made it. Keep `orderBy` the same while paging. Under another ordering the cursor matches no row, or the database rejects its values.
+
+Cursors are interchangeable with the TypeScript service: a cursor from one works on the other.
+
+A set that has no key, such as the result of a search function, uses row numbers instead: `["natural", 2]`.
+
 ### Backward Cursor Pagination (last / before)
 
-Fetch the last N records, or the N records before a given cursor.
+`last` returns the last N rows. The rows keep the order of the connection.
 
 ```graphql
 query {
-  transfers(last: 3) {
+  testAuthors(last: 2) {
     pageInfo {
       hasPreviousPage
       startCursor
     }
     nodes {
       id
-      amount
+      name
     }
   }
 }
@@ -185,16 +293,45 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
+    "testAuthors": {
       "pageInfo": {
         "hasPreviousPage": true,
-        "startCursor": "eyJpZCI6IjB4MjQ2In0="
+        "startCursor": "WyJwcmltYXJ5X2tleV9hc2MiLFsiMTExMTExMTEtMTExMS0xMTExLTExMTEtMTExMTExMTExMTE5Il1d"
       },
-      "nodes": [
-        { "id": "0x246", "amount": "800000000" },
-        { "id": "0x247", "amount": "150000000" },
-        { "id": "0x248", "amount": "990000000" }
-      ]
+      "nodes": [{ "id": "author-iris", "name": "Iris" }, { "id": "author-jack", "name": "Jack" }]
+    }
+  }
+}
+```
+
+Pass `startCursor` as `before` to get the page in front of it:
+
+```graphql
+query {
+  testAuthors(last: 2, before: "WyJwcmltYXJ5X2tleV9hc2MiLFsiMTExMTExMTEtMTExMS0xMTExLTExMTEtMTExMTExMTExMTE5Il1d") {
+    pageInfo {
+      hasPreviousPage
+      hasNextPage
+      startCursor
+    }
+    nodes {
+      id
+      name
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "testAuthors": {
+      "pageInfo": {
+        "hasPreviousPage": true,
+        "hasNextPage": true,
+        "startCursor": "WyJwcmltYXJ5X2tleV9hc2MiLFsiMTExMTExMTEtMTExMS0xMTExLTExMTEtMTExMTExMTExMTE3Il1d"
+      },
+      "nodes": [{ "id": "author-grace", "name": "Grace" }, { "id": "author-henry", "name": "Henry" }]
     }
   }
 }
@@ -202,11 +339,11 @@ query {
 
 ### Offset Pagination
 
-Use `offset` to skip a fixed number of records. Can be combined with `first`.
+`offset` skips a fixed number of rows. It can be combined with `first`.
 
 ```graphql
 query {
-  transfers(first: 5, offset: 10) {
+  testAuthors(first: 2, offset: 4) {
     totalCount
     nodes {
       id
@@ -218,15 +355,9 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
-      "totalCount": 248,
-      "nodes": [
-        { "id": "0x011" },
-        { "id": "0x012" },
-        { "id": "0x013" },
-        { "id": "0x014" },
-        { "id": "0x015" }
-      ]
+    "testAuthors": {
+      "totalCount": 10,
+      "nodes": [{ "id": "author-eve" }, { "id": "author-frank" }]
     }
   }
 }
@@ -234,18 +365,25 @@ query {
 
 ### Ordering
 
-Use `orderBy` with enum values in the format `{COLUMN_NAME}_ASC` or `{COLUMN_NAME}_DESC`. Multiple columns are supported. Use `orderByNull` to control null placement.
+`orderBy` takes one value or a list of values from the entity's `…OrderBy` enum.
+
+| Kind of value | Example | Sorts by |
+|---|---|---|
+| Column | `BIRTH_YEAR_DESC` | A column of the table |
+| Primary key | `PRIMARY_KEY_ASC`, `PRIMARY_KEY_DESC` | The primary key |
+| Natural | `NATURAL` | Nothing. The primary key still decides the order. |
+| Column of a related record | `TEST_AUTHOR_BY_CREATOR_ID__NAME_ASC` | A column of the record a foreign key points to |
+| Count of related records | `BOOKS_COUNT_DESC`, `TEST_BOOKS_BY_CREATOR_ID__COUNT_DESC` | The number of child records |
+| Aggregate of related records | `BOOKS_MAX_TITLE_ASC` | An aggregate over a column of the child records |
+
+Order by a column:
 
 ```graphql
 query {
-  transfers(
-    first: 5
-    orderBy: [BLOCK_NUMBER_DESC, ID_ASC]
-    orderByNull: NULLS_LAST
-  ) {
+  testAuthors(first: 3, orderBy: [BIRTH_YEAR_DESC]) {
     nodes {
       id
-      blockNumber
+      birthYear
     }
   }
 }
@@ -254,32 +392,26 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
+    "testAuthors": {
       "nodes": [
-        { "id": "0x248", "blockNumber": 9999 },
-        { "id": "0x247", "blockNumber": 9998 },
-        { "id": "0x246", "blockNumber": 9997 },
-        { "id": "0x245", "blockNumber": 9996 },
-        { "id": "0x244", "blockNumber": 9995 }
+        { "id": "author-jack", "birthYear": 1911 },
+        { "id": "author-iris", "birthYear": 1910 },
+        { "id": "author-henry", "birthYear": 1909 }
       ]
     }
   }
 }
 ```
 
-Valid `orderByNull` values: `NULLS_FIRST`, `NULLS_LAST`.
-
-### Distinct
-
-Use `distinct` to deduplicate results by one or more columns. The distinct columns are automatically prepended to the ORDER BY clause.
+Order by several columns:
 
 ```graphql
 query {
-  transfers(first: 10, distinct: [FROM_ID]) {
+  testBooks(orderBy: [CREATOR_ID_DESC, TITLE_ASC]) {
     nodes {
       id
-      fromId
-      amount
+      title
+      creatorId
     }
   }
 }
@@ -288,51 +420,27 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
+    "testBooks": {
       "nodes": [
-        { "id": "0x001", "fromId": "0xAlice", "amount": "1000000000" },
-        { "id": "0x002", "fromId": "0xBob", "amount": "500000000" },
-        { "id": "0x010", "fromId": "0xCharlie", "amount": "670000000" }
+        { "id": "book-3", "title": "Book Three", "creatorId": "author-bob" },
+        { "id": "book-4", "title": "Book Four", "creatorId": "author-alice" },
+        { "id": "book-1", "title": "Book One v2", "creatorId": "author-alice" },
+        { "id": "book-2", "title": "Book Two", "creatorId": "author-alice" }
       ]
     }
   }
 }
 ```
 
-### Count-Only Query
-
-When you only request `totalCount` (no `nodes` or `edges`), the server skips fetching rows and runs only a count query.
+Order by a column of a related record:
 
 ```graphql
 query {
-  transfers {
-    totalCount
-  }
-}
-```
-
-```json
-{
-  "data": {
-    "transfers": {
-      "totalCount": 248
-    }
-  }
-}
-```
-
-### Edges with Cursors
-
-Each edge contains a `cursor` and a `node`. Use edges when you need individual cursors per record.
-
-```graphql
-query {
-  transfers(first: 3) {
-    edges {
-      cursor
-      node {
-        id
-        amount
+  testBooks(orderBy: [TEST_AUTHOR_BY_CREATOR_ID__NAME_DESC, ID_ASC]) {
+    nodes {
+      id
+      creator {
+        name
       }
     }
   }
@@ -342,19 +450,155 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
+    "testBooks": {
+      "nodes": [
+        { "id": "book-3", "creator": { "name": "Bob" } },
+        { "id": "book-1", "creator": { "name": "Alice" } },
+        { "id": "book-2", "creator": { "name": "Alice" } },
+        { "id": "book-4", "creator": { "name": "Alice" } }
+      ]
+    }
+  }
+}
+```
+
+Order by the number of related records:
+
+```graphql
+query {
+  testAuthors(first: 3, orderBy: [BOOKS_COUNT_DESC]) {
+    nodes {
+      id
+      books {
+        totalCount
+      }
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "testAuthors": {
+      "nodes": [
+        { "id": "author-alice", "books": { "totalCount": 3 } },
+        { "id": "author-bob", "books": { "totalCount": 1 } },
+        { "id": "author-charlie", "books": { "totalCount": 0 } }
+      ]
+    }
+  }
+}
+```
+
+`orderByNull` places NULL values. Its values are `NULLS_FIRST` and `NULLS_LAST`. Without it, PostgreSQL's default applies: NULLs come last in ascending order.
+
+```graphql
+query {
+  testCollectionBooks(orderBy: [COLLECTION_ID_ASC], orderByNull: NULLS_FIRST) {
+    nodes {
+      id
+      collectionId
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "testCollectionBooks": {
+      "nodes": [
+        { "id": "collection-book-4", "collectionId": null },
+        { "id": "collection-book-1", "collectionId": "collection-1" },
+        { "id": "collection-book-2", "collectionId": "collection-1" },
+        { "id": "collection-book-3", "collectionId": "collection-2" }
+      ]
+    }
+  }
+}
+```
+
+### Distinct
+
+`distinct` keeps one row for each value of the given columns. The values of the enum are the column names in upper case. Columns whose name starts with `_` are not in the enum.
+
+```graphql
+query {
+  testBooks(distinct: [CREATOR_ID]) {
+    totalCount
+    nodes {
+      id
+      creatorId
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "testBooks": {
+      "totalCount": 4,
+      "nodes": [
+        { "id": "book-1", "creatorId": "author-alice" },
+        { "id": "book-3", "creatorId": "author-bob" }
+      ]
+    }
+  }
+}
+```
+
+`totalCount` still counts every row.
+
+### Count-Only Query
+
+When you select only `totalCount`, the server runs a count and fetches no rows.
+
+```graphql
+query {
+  testAuthors {
+    totalCount
+  }
+}
+```
+
+```json
+{
+  "data": { "testAuthors": { "totalCount": 10 } }
+}
+```
+
+### Edges with Cursors
+
+Each edge has a `cursor` and a `node`. Use edges when you need a cursor for every record.
+
+```graphql
+query {
+  testAuthors(first: 2) {
+    edges {
+      cursor
+      node {
+        id
+        name
+      }
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "testAuthors": {
       "edges": [
         {
-          "cursor": "eyJpZCI6IjB4MDAxIn0=",
-          "node": { "id": "0x001", "amount": "1000000000" }
+          "cursor": "WyJwcmltYXJ5X2tleV9hc2MiLFsiMTExMTExMTEtMTExMS0xMTExLTExMTEtMTExMTExMTExMTExIl1d",
+          "node": { "id": "author-alice", "name": "Alice" }
         },
         {
-          "cursor": "eyJpZCI6IjB4MDAyIn0=",
-          "node": { "id": "0x002", "amount": "500000000" }
-        },
-        {
-          "cursor": "eyJpZCI6IjB4MDAzIn0=",
-          "node": { "id": "0x003", "amount": "750000000" }
+          "cursor": "WyJwcmltYXJ5X2tleV9hc2MiLFsiMTExMTExMTEtMTExMS0xMTExLTExMTEtMTExMTExMTExMTEyIl1d",
+          "node": { "id": "author-bob", "name": "Bob" }
         }
       ]
     }
@@ -366,19 +610,17 @@ query {
 
 ## Single Record Queries
 
-### Lookup by ID
+### Lookup by Key
 
-Each entity has a singular root query field that accepts an `id` argument.
+Each table has a root field named after the singular of the entity. Its arguments are the columns of the primary key, with the columns' own types. For most SubQuery entities that is `id: String!`.
 
 ```graphql
 query {
-  transfer(id: "0x001a2b3c") {
-    id
-    fromId
-    toId
-    amount
-    blockNumber
+  testAuthor(id: "author-alice") {
     nodeId
+    id
+    name
+    birthYear
   }
 }
 ```
@@ -386,13 +628,51 @@ query {
 ```json
 {
   "data": {
-    "transfer": {
-      "id": "0x001a2b3c",
-      "fromId": "0xAlice",
-      "toId": "0xBob",
-      "amount": "1000000000",
-      "blockNumber": 100,
-      "nodeId": "WyJ0cmFuc2ZlcnMiLCJhM2YyYzFkOC0xMjM0Il0="
+    "testAuthor": {
+      "nodeId": "WyJ0ZXN0X2F1dGhvcnMiLCIxMTExMTExMS0xMTExLTExMTEtMTExMS0xMTExMTExMTExMTEiXQ==",
+      "id": "author-alice",
+      "name": "Alice",
+      "birthYear": 1902
+    }
+  }
+}
+```
+
+A key that matches no record gives `null`:
+
+```graphql
+query {
+  testAuthor(id: "nope") {
+    id
+  }
+}
+```
+
+```json
+{ "data": { "testAuthor": null } }
+```
+
+### Lookup by a Unique Constraint
+
+Every unique constraint has its own lookup field, named `{entity}By{Columns}`.
+
+```graphql
+query {
+  testOrderReceiptByOrderId(orderId: "test-order-1") {
+    id
+    headline
+    orderId
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "testOrderReceiptByOrderId": {
+      "id": "test-order-receipt-1",
+      "headline": "Receipt for the first order",
+      "orderId": "test-order-1"
     }
   }
 }
@@ -400,29 +680,20 @@ query {
 
 ### Lookup by nodeId
 
-Every entity also exposes a `{entity}ByNodeId` query. The `nodeId` is a base64-encoded JSON array `["table_name", "_id_uuid"]`.
+Every table with a primary key has a `{entity}ByNodeId` field. It takes the `nodeId` of a record. See [Node Interface](#node-interface).
 
 ```graphql
 query {
-  transferByNodeId(nodeId: "WyJ0cmFuc2ZlcnMiLCJhM2YyYzFkOC0xMjM0Il0=") {
+  testAuthorByNodeId(nodeId: "WyJ0ZXN0X2F1dGhvcnMiLCIxMTExMTExMS0xMTExLTExMTEtMTExMS0xMTExMTExMTExMTEiXQ==") {
     id
-    fromId
-    toId
-    amount
+    name
   }
 }
 ```
 
 ```json
 {
-  "data": {
-    "transferByNodeId": {
-      "id": "0x001a2b3c",
-      "fromId": "0xAlice",
-      "toId": "0xBob",
-      "amount": "1000000000"
-    }
-  }
+  "data": { "testAuthorByNodeId": { "id": "author-alice", "name": "Alice" } }
 }
 ```
 
@@ -430,52 +701,47 @@ query {
 
 ## Filters
 
-Every entity generates a `{Entity}Filter` input type. Filters are passed via the `filter` argument on connection queries. Each field in the filter corresponds to a column and accepts a type-specific filter object.
+Every entity has a `{Entity}Filter` input type. Pass it as the `filter` argument of a connection. Each field of the filter is a column and takes an object of operators for the column's type.
 
-### Scalar Filter Operators
+### Operators
 
-The available operators depend on the field's scalar type. The following table lists common operators:
+Every scalar filter type has these operators:
 
-| Operator | Types | Description |
-|---|---|---|
-| `equalTo` | All | Exact match |
-| `notEqualTo` | All | Not equal |
-| `isNull` | All | True if column IS NULL, false if IS NOT NULL |
-| `in` | All except Boolean/JSON | Value is in the given list |
-| `notIn` | All except Boolean/JSON | Value is not in the given list |
-| `greaterThan` | String, Int, BigInt, Float, BigFloat, Date, Datetime | Greater than |
-| `greaterThanOrEqualTo` | String, Int, BigInt, Float, BigFloat, Date, Datetime | Greater than or equal |
-| `lessThan` | String, Int, BigInt, Float, BigFloat, Date, Datetime | Less than |
-| `lessThanOrEqualTo` | String, Int, BigInt, Float, BigFloat, Date, Datetime | Less than or equal |
-| `distinctFrom` | All | Not equal (treats NULL as a comparable value) |
-| `notDistinctFrom` | All | Equal (treats NULL as a comparable value) |
-| `includes` | String | Contains substring (case-sensitive) |
-| `notIncludes` | String | Does not contain substring |
-| `includesInsensitive` | String | Contains substring (case-insensitive) |
-| `notIncludesInsensitive` | String | Does not contain substring (case-insensitive) |
-| `startsWith` | String | Starts with prefix |
-| `notStartsWith` | String | Does not start with prefix |
-| `startsWithInsensitive` | String | Starts with prefix (case-insensitive) |
-| `endsWith` | String | Ends with suffix |
-| `notEndsWith` | String | Does not end with suffix |
-| `endsWithInsensitive` | String | Ends with suffix (case-insensitive) |
-| `like` | String | SQL LIKE pattern (use `%` for wildcard) |
-| `notLike` | String | Not matching LIKE pattern |
-| `likeInsensitive` | String | SQL ILIKE pattern (case-insensitive) |
-| `notLikeInsensitive` | String | Not matching ILIKE pattern |
-| `equalToInsensitive` | String | Exact match (case-insensitive) |
-| `notEqualToInsensitive` | String | Not equal (case-insensitive) |
+| Operator | Meaning |
+|---|---|
+| `isNull` | `true`: the column is NULL. `false`: it is not NULL. |
+| `equalTo`, `notEqualTo` | Equal, not equal |
+| `distinctFrom`, `notDistinctFrom` | Not equal and equal, where NULL counts as a value |
+| `in`, `notIn` | In the list, not in the list |
+| `lessThan`, `lessThanOrEqualTo` | Less than, at most |
+| `greaterThan`, `greaterThanOrEqualTo` | Greater than, at least |
+
+Some types have more:
+
+| Type | Extra operators |
+|---|---|
+| `String` | `includes`, `startsWith`, `endsWith`, `like`, each with a `not…` form and an `…Insensitive` form. Also `equalToInsensitive`, `inInsensitive`, `lessThanInsensitive` and the other comparisons in `…Insensitive` form. |
+| `JSON` (`jsonb` columns) | `contains`, `containedBy`, `containsKey`, `containsAllKeys`, `containsAnyKeys` |
+| `InternetAddress` | `contains`, `containsOrEqualTo`, `containedBy`, `containedByOrEqualTo`, `containsOrContainedBy` |
+| Ranges | `contains`, `containsElement`, `containedBy`, `overlaps`, `strictlyLeftOf`, `strictlyRightOf`, `notExtendsRightOf`, `notExtendsLeftOf`, `adjacentTo` |
+| Arrays | `contains`, `containedBy`, `overlaps`, and `anyEqualTo`, `anyNotEqualTo`, `anyLessThan`, `anyLessThanOrEqualTo`, `anyGreaterThan`, `anyGreaterThanOrEqualTo`. Arrays have no `in` and `notIn`. |
+
+Rules:
+
+- `includes`, `startsWith` and `endsWith` take the text literally. `%` and `_` are wildcards only in `like`.
+- `null` or an empty object `{}` anywhere inside a filter is an error.
+- Columns of type `json`, `bytea` and a few other types have no filter.
 
 ### equalTo
 
 ```graphql
 query {
-  transfers(filter: { fromId: { equalTo: "0xAlice" } }) {
+  testAuthors(filter: { name: { equalTo: "Alice" } }) {
     totalCount
     nodes {
       id
-      fromId
-      amount
+      name
+      birthYear
     }
   }
 }
@@ -484,12 +750,9 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
-      "totalCount": 42,
-      "nodes": [
-        { "id": "0x001", "fromId": "0xAlice", "amount": "1000000000" },
-        { "id": "0x003", "fromId": "0xAlice", "amount": "500000000" }
-      ]
+    "testAuthors": {
+      "totalCount": 1,
+      "nodes": [{ "id": "author-alice", "name": "Alice", "birthYear": 1902 }]
     }
   }
 }
@@ -499,7 +762,7 @@ query {
 
 ```graphql
 query {
-  transfers(filter: { fromId: { notEqualTo: "0xAlice" } }) {
+  testAuthors(filter: { name: { notEqualTo: "Alice" } }) {
     totalCount
   }
 }
@@ -507,11 +770,7 @@ query {
 
 ```json
 {
-  "data": {
-    "transfers": {
-      "totalCount": 206
-    }
-  }
+  "data": { "testAuthors": { "totalCount": 9 } }
 }
 ```
 
@@ -519,10 +778,10 @@ query {
 
 ```graphql
 query {
-  transfers(filter: { id: { in: ["0x001", "0x002", "0x003"] } }) {
+  testAuthors(filter: { id: { in: ["author-alice", "author-bob"] } }) {
     nodes {
       id
-      amount
+      name
     }
   }
 }
@@ -531,12 +790,8 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
-      "nodes": [
-        { "id": "0x001", "amount": "1000000000" },
-        { "id": "0x002", "amount": "500000000" },
-        { "id": "0x003", "amount": "750000000" }
-      ]
+    "testAuthors": {
+      "nodes": [{ "id": "author-alice", "name": "Alice" }, { "id": "author-bob", "name": "Bob" }]
     }
   }
 }
@@ -544,13 +799,15 @@ query {
 
 ### greaterThan / lessThan
 
+Several operators on one column must all match.
+
 ```graphql
 query {
-  transfers(filter: { blockNumber: { greaterThan: 500, lessThan: 1000 } }) {
+  testAuthors(filter: { birthYear: { greaterThan: 1905, lessThan: 1909 } }) {
     totalCount
     nodes {
       id
-      blockNumber
+      birthYear
     }
   }
 }
@@ -559,11 +816,12 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
-      "totalCount": 73,
+    "testAuthors": {
+      "totalCount": 3,
       "nodes": [
-        { "id": "0x050", "blockNumber": 501 },
-        { "id": "0x051", "blockNumber": 502 }
+        { "id": "author-eve", "birthYear": 1906 },
+        { "id": "author-frank", "birthYear": 1907 },
+        { "id": "author-grace", "birthYear": 1908 }
       ]
     }
   }
@@ -572,13 +830,14 @@ query {
 
 ### like / likeInsensitive
 
-Use `%` as a wildcard character. `like` is case-sensitive; `likeInsensitive` is case-insensitive.
+`%` matches any text and `_` matches one character. `like` is case-sensitive. `likeInsensitive` is not.
 
 ```graphql
 query {
-  accounts(filter: { id: { like: "0xAlice%" } }) {
+  testBooks(filter: { title: { like: "Book T%" } }) {
     nodes {
       id
+      title
     }
   }
 }
@@ -587,23 +846,21 @@ query {
 ```json
 {
   "data": {
-    "accounts": {
-      "nodes": [
-        { "id": "0xAlice01" },
-        { "id": "0xAlice02" }
-      ]
+    "testBooks": {
+      "nodes": [{ "id": "book-2", "title": "Book Two" }, { "id": "book-3", "title": "Book Three" }]
     }
   }
 }
 ```
 
-### includes / includesInsensitive (contains)
+### includes / includesInsensitive
 
 ```graphql
 query {
-  transfers(filter: { id: { includes: "2c5edd" } }) {
+  testBooks(filter: { title: { includes: "One" } }) {
     nodes {
       id
+      title
     }
   }
 }
@@ -612,10 +869,8 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
-      "nodes": [
-        { "id": "0x2c5edd8ec6" }
-      ]
+    "testBooks": {
+      "nodes": [{ "id": "book-1", "title": "Book One v2" }]
     }
   }
 }
@@ -625,9 +880,10 @@ query {
 
 ```graphql
 query {
-  transfers(filter: { id: { startsWith: "0x2c5" } }) {
+  testAuthors(filter: { name: { startsWith: "A" } }) {
     nodes {
       id
+      name
     }
   }
 }
@@ -636,10 +892,8 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
-      "nodes": [
-        { "id": "0x2c5edd8ec6" }
-      ]
+    "testAuthors": {
+      "nodes": [{ "id": "author-alice", "name": "Alice" }]
     }
   }
 }
@@ -647,10 +901,16 @@ query {
 
 ### isNull
 
+This example uses the `edge` schema.
+
 ```graphql
 query {
-  transfers(filter: { toId: { isNull: true } }) {
+  items(filter: { score: { isNull: true } }) {
     totalCount
+    nodes {
+      id
+      score
+    }
   }
 }
 ```
@@ -658,8 +918,9 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
-      "totalCount": 5
+    "items": {
+      "totalCount": 2,
+      "nodes": [{ "id": "i-06", "score": null }, { "id": "i-05", "score": null }]
     }
   }
 }
@@ -667,25 +928,25 @@ query {
 
 ### Logical Operators: and / or / not
 
-Combine multiple filter conditions with `and`, `or`, and `not`. These accept arrays of filter objects (or a single filter object for `not`).
+`and` and `or` take a list of filters. `not` takes one filter.
 
 #### and
 
 ```graphql
 query {
-  transfers(
+  testAuthors(
     filter: {
       and: [
-        { fromId: { equalTo: "0xAlice" } }
-        { blockNumber: { greaterThan: 500 } }
+        { name: { startsWith: "A" } }
+        { birthYear: { lessThan: 1905 } }
       ]
     }
   ) {
     totalCount
     nodes {
       id
-      fromId
-      blockNumber
+      name
+      birthYear
     }
   }
 }
@@ -694,12 +955,9 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
-      "totalCount": 18,
-      "nodes": [
-        { "id": "0x060", "fromId": "0xAlice", "blockNumber": 501 },
-        { "id": "0x061", "fromId": "0xAlice", "blockNumber": 602 }
-      ]
+    "testAuthors": {
+      "totalCount": 1,
+      "nodes": [{ "id": "author-alice", "name": "Alice", "birthYear": 1902 }]
     }
   }
 }
@@ -709,11 +967,11 @@ query {
 
 ```graphql
 query {
-  transfers(
+  testAuthors(
     filter: {
       or: [
-        { fromId: { equalTo: "0xAlice" } }
-        { fromId: { equalTo: "0xBob" } }
+        { name: { equalTo: "Alice" } }
+        { name: { equalTo: "Bob" } }
       ]
     }
   ) {
@@ -724,11 +982,7 @@ query {
 
 ```json
 {
-  "data": {
-    "transfers": {
-      "totalCount": 95
-    }
-  }
+  "data": { "testAuthors": { "totalCount": 2 } }
 }
 ```
 
@@ -736,11 +990,7 @@ query {
 
 ```graphql
 query {
-  transfers(
-    filter: {
-      not: { fromId: { equalTo: "0xAlice" } }
-    }
-  ) {
+  testAuthors(filter: { not: { name: { equalTo: "Alice" } } }) {
     totalCount
   }
 }
@@ -748,32 +998,41 @@ query {
 
 ```json
 {
-  "data": {
-    "transfers": {
-      "totalCount": 206
-    }
-  }
+  "data": { "testAuthors": { "totalCount": 9 } }
 }
 ```
 
 ### Relation Filters
 
-Filter parent records based on properties of their related records.
+A filter can look at related records. The filter fields are named like the relation fields of the entity.
+
+| Relation | Filter fields | Example |
+|---|---|---|
+| To one record, through a foreign key | `{relation}: {Related}Filter` | `creator: { name: { equalTo: "Bob" } }` |
+| To one record, when the key is nullable | `{relation}Exists: Boolean` | `ownerExists: false` |
+| To many records | `{relation}: { some, every, none, aggregates }` | `books: { some: { … } }` |
+| To many records | `{relation}Exist: Boolean` | `booksExist: true` |
 
 #### Forward Relation Filter
 
-Filter by properties of a related parent entity (FK column points to another table).
+Keep the books whose author is named Bob:
 
 ```graphql
 query {
-  transfers(
-    filter: {
-      account: { id: { equalTo: "0xAlice" } }
-    }
-  ) {
+  testBooks(filter: { creator: { name: { equalTo: "Bob" } } }) {
     nodes {
       id
-      amount
+      title
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "testBooks": {
+      "nodes": [{ "id": "book-3", "title": "Book Three" }]
     }
   }
 }
@@ -781,16 +1040,16 @@ query {
 
 #### Exists Filter
 
-Check whether a related record exists at all.
+`{relation}Exists` tests whether the related record exists. It is present only when the foreign key column is nullable. This example uses the `edge` schema.
 
 ```graphql
 query {
-  transfers(
-    filter: {
-      accountExists: true
-    }
-  ) {
+  items(filter: { ownerExists: false }) {
     totalCount
+    nodes {
+      id
+      ownerId
+    }
   }
 }
 ```
@@ -798,8 +1057,31 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
-      "totalCount": 243
+    "items": {
+      "totalCount": 2,
+      "nodes": [{ "id": "i-07", "ownerId": null }, { "id": "i-08", "ownerId": "o-missing" }]
+    }
+  }
+}
+```
+
+For a to-many relation the field is `{relation}Exist`:
+
+```graphql
+query {
+  testAuthors(filter: { booksExist: true }) {
+    nodes {
+      id
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "testAuthors": {
+      "nodes": [{ "id": "author-alice" }, { "id": "author-bob" }]
     }
   }
 }
@@ -807,21 +1089,14 @@ query {
 
 #### Backward Relation Filters: some / none / every
 
-Filter parent records based on their child records (one-to-many relations).
-
-**some** -- at least one child matches:
+**some**: at least one child matches.
 
 ```graphql
 query {
-  accounts(
-    filter: {
-      transfersByFromId: {
-        some: { amount: { greaterThan: "5000000000" } }
-      }
-    }
-  ) {
+  testAuthors(filter: { books: { some: { title: { includes: "Three" } } } }) {
     nodes {
       id
+      name
     }
   }
 }
@@ -830,65 +1105,141 @@ query {
 ```json
 {
   "data": {
-    "accounts": {
+    "testAuthors": {
+      "nodes": [{ "id": "author-bob", "name": "Bob" }]
+    }
+  }
+}
+```
+
+**none**: no child matches.
+
+```graphql
+query {
+  testAuthors(filter: { books: { none: { title: { startsWith: "Book" } } } }) {
+    totalCount
+  }
+}
+```
+
+```json
+{
+  "data": { "testAuthors": { "totalCount": 8 } }
+}
+```
+
+**every**: all children match. A parent without children matches too, so this example adds `booksExist`.
+
+```graphql
+query {
+  testAuthors(
+    filter: {
+      books: { every: { title: { startsWith: "Book T" } } }
+      booksExist: true
+    }
+  ) {
+    nodes {
+      id
+      name
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "testAuthors": {
+      "nodes": [{ "id": "author-bob", "name": "Bob" }]
+    }
+  }
+}
+```
+
+A to-many relation filter also has `aggregates`, which compares an aggregate of the child records.
+
+### Array Column Filters
+
+These examples use the `edge` schema, where `tags` is a `text[]` column.
+
+`contains`: the array holds all the given values.
+
+```graphql
+query {
+  items(filter: { tags: { contains: ["a"] } }) {
+    nodes {
+      id
+      tags
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "items": {
       "nodes": [
-        { "id": "0xAlice" },
-        { "id": "0xDave" }
+        { "id": "i-01", "tags": ["a", "b"] }
       ]
     }
   }
 }
 ```
 
-**none** -- no children match:
+`anyEqualTo`: some element equals the value.
 
 ```graphql
 query {
-  accounts(
-    filter: {
-      transfersByFromId: {
-        none: { amount: { greaterThan: "5000000000" } }
-      }
-    }
-  ) {
+  items(filter: { tags: { anyEqualTo: "x" } }) {
     nodes {
       id
+      tags
     }
   }
 }
 ```
 
-**every** -- all children match:
-
-```graphql
-query {
-  accounts(
-    filter: {
-      transfersByFromId: {
-        every: { blockNumber: { greaterThan: 100 } }
-      }
-    }
-  ) {
-    nodes {
-      id
+```json
+{
+  "data": {
+    "items": {
+      "nodes": [
+        { "id": "i-06", "tags": ["x"] }
+      ]
     }
   }
 }
 ```
 
-### List (Array) Column Filters
+### JSON Column Filters
 
-For array-typed columns, use list filter operators: `every`, `some`, `none`, `isEmpty`.
+This example uses the `edge` schema, where `meta` is a `jsonb` column.
 
 ```graphql
 query {
-  accounts(
-    filter: {
-      tags: { some: { equalTo: "validator" } }
-    }
-  ) {
+  items(filter: { meta: { containsKey: "a" } }) {
     nodes {
       id
+      meta
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "items": {
+      "nodes": [
+        {
+          "id": "i-01",
+          "meta": {
+            "a": 1,
+            "b": { "c": [1, 2, 3] }
+          }
+        }
+      ]
     }
   }
 }
@@ -898,42 +1249,44 @@ query {
 
 ## Aggregates
 
-When the server is started with `--aggregate` (enabled by default), every connection type includes an `aggregates` field. Aggregates are computed against the same filter as the connection query.
+With `--aggregate` (on by default), every connection has an `aggregates` field and a `groupedAggregates` field. Both cover every row that matches the connection's `filter`. Pagination and cursors do not change them.
 
 ### Available Aggregate Fields
 
-| Field | Return Type | Description |
+| Field | Applies to | Result type |
 |---|---|---|
-| `count` | `BigInt` (string) | Total row count matching the filter |
-| `distinctCount` | Per-column `BigInt` (string) | Count of distinct values per column |
-| `sum` | Per-numeric-column `BigFloat` (string) | Sum of values |
-| `average` | Per-numeric-column `BigFloat` (string) | Average of values |
-| `min` | Per-numeric-column (Int/Float as number, BigInt/BigFloat as string) | Minimum value |
-| `max` | Per-numeric-column (Int/Float as number, BigInt/BigFloat as string) | Maximum value |
-| `stddevSample` | Per-numeric-column `BigFloat` (string) | Sample standard deviation |
-| `stddevPopulation` | Per-numeric-column `BigFloat` (string) | Population standard deviation |
-| `varianceSample` | Per-numeric-column `BigFloat` (string) | Sample variance |
-| `variancePopulation` | Per-numeric-column `BigFloat` (string) | Population variance |
+| `sum` | Numeric columns | `BigInt!` for `Int`, `BigFloat!` for `BigInt` and `BigFloat`, `Float!` for `Float`. Over no rows it is `"0"`. |
+| `distinctCount` | Every column | `BigInt` |
+| `min`, `max` | Numeric columns | The column's own type |
+| `average` | Numeric columns | `BigFloat`, or `Float` for `Float` columns |
+| `stddevSample`, `stddevPopulation` | Numeric columns | `BigFloat`, or `Float` for `Float` columns |
+| `varianceSample`, `variancePopulation` | Numeric columns | `BigFloat`, or `Float` for `Float` columns |
+| `count` | The rows | `BigInt!`. omnihedron only. |
+
+`BigInt` and `BigFloat` values are JSON strings. `Int` and `Float` values are JSON numbers.
+
+Only the aggregates you select are computed.
 
 ### Basic Aggregates
 
 ```graphql
 query {
-  transfers {
+  testAuthors {
     aggregates {
-      count
       sum {
-        amount
-        blockNumber
+        birthYear
       }
       average {
-        amount
+        birthYear
       }
       min {
-        blockNumber
+        birthYear
       }
       max {
-        blockNumber
+        birthYear
+      }
+      distinctCount {
+        name
       }
     }
   }
@@ -943,38 +1296,28 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
+    "testAuthors": {
       "aggregates": {
-        "count": "248",
-        "sum": {
-          "amount": "98500000000000",
-          "blockNumber": "1234500"
-        },
-        "average": {
-          "amount": "397177419354.84"
-        },
-        "min": {
-          "blockNumber": 1
-        },
-        "max": {
-          "blockNumber": 9999
-        }
+        "sum": { "birthYear": "19065" },
+        "average": { "birthYear": "1906.5000000000000000" },
+        "min": { "birthYear": 1902 },
+        "max": { "birthYear": 1911 },
+        "distinctCount": { "name": "10" }
       }
     }
   }
 }
 ```
 
-### Distinct Count
+### count
+
+`count` is the number of rows that match the filter. It exists only in omnihedron. The TypeScript service rejects the field. To work with both services, use `totalCount` on the connection.
 
 ```graphql
 query {
-  transfers {
+  testAuthors {
     aggregates {
-      distinctCount {
-        fromId
-        toId
-      }
+      count
     }
   }
 }
@@ -983,14 +1326,7 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
-      "aggregates": {
-        "distinctCount": {
-          "fromId": "15",
-          "toId": "22"
-        }
-      }
-    }
+    "testAuthors": { "aggregates": { "count": "10" } }
   }
 }
 ```
@@ -999,19 +1335,19 @@ query {
 
 ```graphql
 query {
-  transfers {
+  testAuthors {
     aggregates {
       stddevSample {
-        blockNumber
+        birthYear
       }
       stddevPopulation {
-        blockNumber
+        birthYear
       }
       varianceSample {
-        blockNumber
+        birthYear
       }
       variancePopulation {
-        blockNumber
+        birthYear
       }
     }
   }
@@ -1021,20 +1357,12 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
+    "testAuthors": {
       "aggregates": {
-        "stddevSample": {
-          "blockNumber": "2886.7513459481287"
-        },
-        "stddevPopulation": {
-          "blockNumber": "2880.9238454923"
-        },
-        "varianceSample": {
-          "blockNumber": "8333309.12345"
-        },
-        "variancePopulation": {
-          "blockNumber": "8299731.98765"
-        }
+        "stddevSample": { "birthYear": "3.0276503540974917" },
+        "stddevPopulation": { "birthYear": "2.8722813232690143" },
+        "varianceSample": { "birthYear": "9.166666666666666" },
+        "variancePopulation": { "birthYear": "8.25" }
       }
     }
   }
@@ -1043,16 +1371,18 @@ query {
 
 ### Aggregates with Filters
 
-Aggregates respect the connection's `filter` argument.
+Aggregates use the connection's `filter` argument.
 
 ```graphql
 query {
-  transfers(filter: { fromId: { equalTo: "0xAlice" } }) {
+  testAuthors(filter: { birthYear: { greaterThan: 1905 } }) {
     totalCount
     aggregates {
-      count
       sum {
-        amount
+        birthYear
+      }
+      max {
+        birthYear
       }
     }
   }
@@ -1062,13 +1392,44 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
-      "totalCount": 42,
+    "testAuthors": {
+      "totalCount": 6,
+      "aggregates": { "sum": { "birthYear": "11451" }, "max": { "birthYear": 1911 } }
+    }
+  }
+}
+```
+
+Over no rows, `sum` is `"0"` and the other aggregates are `null`:
+
+```graphql
+query {
+  testAuthors(filter: { birthYear: { greaterThan: 3000 } }) {
+    totalCount
+    aggregates {
+      sum {
+        birthYear
+      }
+      average {
+        birthYear
+      }
+      min {
+        birthYear
+      }
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "testAuthors": {
+      "totalCount": 0,
       "aggregates": {
-        "count": "42",
-        "sum": {
-          "amount": "42000000000000"
-        }
+        "sum": { "birthYear": "0" },
+        "average": { "birthYear": null },
+        "min": { "birthYear": null }
       }
     }
   }
@@ -1077,12 +1438,45 @@ query {
 
 ### Grouped Aggregates
 
-Use `groupedAggregates` with a `groupBy` argument to compute aggregates per group. Supports time-truncation variants: `{COLUMN}_TRUNCATED_TO_HOUR` and `{COLUMN}_TRUNCATED_TO_DAY`.
+`groupedAggregates` computes the aggregates once per group. `groupBy` is required. Its values come from the entity's `…GroupBy` enum: one value per column, named like the column in upper case.
+
+Each group has `keys`: the value of each `groupBy` entry, as text.
 
 ```graphql
 query {
-  transfers {
-    groupedAggregates(groupBy: [FROM_ID]) {
+  testOrderLegs {
+    groupedAggregates(groupBy: [ORDER_ID]) {
+      keys
+      sum {
+        hop
+      }
+      max {
+        hop
+      }
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "testOrderLegs": {
+      "groupedAggregates": [
+        { "keys": ["test-order-1"], "sum": { "hop": "3" }, "max": { "hop": 2 } },
+        { "keys": ["test-order-2"], "sum": { "hop": "1" }, "max": { "hop": 1 } }
+      ]
+    }
+  }
+}
+```
+
+Date and time columns have two more values, `{COLUMN}_TRUNCATED_TO_HOUR` and `{COLUMN}_TRUNCATED_TO_DAY`:
+
+```graphql
+query {
+  assetTeleporteds {
+    groupedAggregates(groupBy: [CREATED_AT_TRUNCATED_TO_DAY]) {
       keys
       sum {
         amount
@@ -1095,16 +1489,38 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
+    "assetTeleporteds": {
       "groupedAggregates": [
-        {
-          "keys": ["0xAlice"],
-          "sum": { "amount": "42000000000000" }
-        },
-        {
-          "keys": ["0xBob"],
-          "sum": { "amount": "28000000000000" }
-        }
+        { "keys": ["2024-10-22 00:00:00"], "sum": { "amount": "199000800000" } }
+      ]
+    }
+  }
+}
+```
+
+### having
+
+`having` keeps only the groups whose aggregate passes a condition.
+
+```graphql
+query {
+  testOrderLegs {
+    groupedAggregates(groupBy: [ORDER_ID], having: { sum: { hop: { greaterThan: 2 } } }) {
+      keys
+      sum {
+        hop
+      }
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "testOrderLegs": {
+      "groupedAggregates": [
+        { "keys": ["test-order-1"], "sum": { "hop": "3" } }
       ]
     }
   }
@@ -1115,25 +1531,21 @@ query {
 
 ## Relations
 
-Relations are automatically derived from foreign key constraints in the database schema.
+Relations come from foreign keys. SubQuery declares the foreign keys of historical tables in table comments, and omnihedron reads those too.
 
 ### Forward Relation (Many-to-One)
 
-When a table has a foreign key column (e.g., `transfers.from_id` references `accounts.id`), the entity type gets a field that resolves to the single related parent record. The field name is derived from the FK column with `_id` stripped (e.g., `from_id` becomes `from`).
+A foreign key column gives the entity a field for the record it points to. The field is named after the column without its `_id` suffix: `creator_id` gives `creator`.
 
 ```graphql
 query {
-  transfers(first: 3) {
+  testBooks(first: 2) {
     nodes {
       id
-      amount
-      from {
+      title
+      creator {
         id
-        balance
-      }
-      to {
-        id
-        balance
+        name
       }
     }
   }
@@ -1143,31 +1555,17 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
+    "testBooks": {
       "nodes": [
         {
-          "id": "0x001",
-          "amount": "1000000000",
-          "from": {
-            "id": "0xAlice",
-            "balance": "50000000000000"
-          },
-          "to": {
-            "id": "0xBob",
-            "balance": "30000000000000"
-          }
+          "id": "book-1",
+          "title": "Book One v2",
+          "creator": { "id": "author-alice", "name": "Alice" }
         },
         {
-          "id": "0x002",
-          "amount": "500000000",
-          "from": {
-            "id": "0xBob",
-            "balance": "30000000000000"
-          },
-          "to": {
-            "id": "0xCharlie",
-            "balance": "10000000000000"
-          }
+          "id": "book-2",
+          "title": "Book Two",
+          "creator": { "id": "author-alice", "name": "Alice" }
         }
       ]
     }
@@ -1175,23 +1573,22 @@ query {
 }
 ```
 
-### Backward Relation (One-to-Many as Connection)
+### Backward Relation (One-to-Many)
 
-When another table's FK points to this table, the entity type gets a connection field. The field is named `{childEntities}By{FkColumn}` (e.g., `transfersByFromId`).
+A foreign key in another table gives this entity a connection field. It takes the same arguments as a root connection.
 
-This field supports the full set of connection arguments: `first`, `last`, `after`, `before`, `offset`, `filter`, `orderBy`, `orderByNull`, `distinct`.
+The field name follows PostGraphile's rules. See [Naming Conventions](/docs/naming-conventions).
 
 ```graphql
 query {
-  account(id: "0xAlice") {
+  testAuthor(id: "author-alice") {
     id
-    balance
-    transfersByFromId(first: 5, orderBy: [BLOCK_NUMBER_DESC]) {
+    name
+    books(first: 2, orderBy: [TITLE_DESC]) {
       totalCount
       nodes {
         id
-        amount
-        blockNumber
+        title
       }
     }
   }
@@ -1201,35 +1598,43 @@ query {
 ```json
 {
   "data": {
-    "account": {
-      "id": "0xAlice",
-      "balance": "50000000000000",
-      "transfersByFromId": {
-        "totalCount": 42,
-        "nodes": [
-          { "id": "0x200", "amount": "800000000", "blockNumber": 9500 },
-          { "id": "0x198", "amount": "300000000", "blockNumber": 9200 },
-          { "id": "0x180", "amount": "1500000000", "blockNumber": 8800 },
-          { "id": "0x170", "amount": "200000000", "blockNumber": 8500 },
-          { "id": "0x150", "amount": "950000000", "blockNumber": 8000 }
-        ]
+    "testAuthor": {
+      "id": "author-alice",
+      "name": "Alice",
+      "books": {
+        "totalCount": 3,
+        "nodes": [{ "id": "book-2", "title": "Book Two" }, { "id": "book-1", "title": "Book One v2" }]
       }
     }
   }
 }
 ```
+
+A nested connection field is non-null. An error inside it fails the root field it is under.
 
 ### One-to-One Backward Relation
 
-When a foreign key has a unique constraint, the backward relation resolves to a single record instead of a connection.
+When the foreign key column is unique, the entity gets a single-record field. The connection field exists too, marked deprecated.
 
 ```graphql
 query {
-  account(id: "0xAlice") {
+  testOrder(id: "test-order-1") {
     id
-    profileByAccountId {
-      displayName
-      avatarUrl
+    testOrderReceiptByOrderId {
+      headline
+    }
+    testOrderDispatchByOrderId {
+      carrier
+    }
+    testOrderLegsByOrderId {
+      totalCount
+      nodes {
+        id
+        hop
+      }
+    }
+    events {
+      totalCount
     }
   }
 }
@@ -1238,11 +1643,56 @@ query {
 ```json
 {
   "data": {
-    "account": {
-      "id": "0xAlice",
-      "profileByAccountId": {
-        "displayName": "Alice",
-        "avatarUrl": "https://example.com/alice.png"
+    "testOrder": {
+      "id": "test-order-1",
+      "testOrderReceiptByOrderId": { "headline": "Receipt for the first order" },
+      "testOrderDispatchByOrderId": { "carrier": "Carrier One" },
+      "testOrderLegsByOrderId": {
+        "totalCount": 2,
+        "nodes": [{ "id": "test-order-leg-1", "hop": 1 }, { "id": "test-order-leg-2", "hop": 2 }]
+      },
+      "events": { "totalCount": 2 }
+    }
+  }
+}
+```
+
+### Many-to-Many Relation
+
+A table with two foreign keys links the tables they point to. Each side gets a connection to the other, named `{others}By{Junction}{Key}And{OtherKey}`. The edges carry the columns of the junction row.
+
+This example uses the `edge` schema. `conn_owner_tags` links `owners` and `conn_tags`, and has a `weight` column.
+
+```graphql
+query {
+  owner(id: "o-2") {
+    id
+    connTagsByConnOwnerTagOwnerIdAndTagId(orderBy: [ID_ASC]) {
+      totalCount
+      edges {
+        weight
+        node {
+          id
+          label
+        }
+      }
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "owner": {
+      "id": "o-2",
+      "connTagsByConnOwnerTagOwnerIdAndTagId": {
+        "totalCount": 3,
+        "edges": [
+          { "weight": 5, "node": { "id": "tag-1", "label": "one" } },
+          { "weight": 3, "node": { "id": "tag-2", "label": "two" } },
+          { "weight": null, "node": { "id": "tag-3", "label": "three" } }
+        ]
       }
     }
   }
@@ -1251,25 +1701,21 @@ query {
 
 ### Nested Relation Queries
 
-Relations can be nested arbitrarily deep.
+Relations nest to any depth.
 
 ```graphql
 query {
-  accounts(first: 2) {
+  testAuthors(first: 1) {
     nodes {
       id
-      transfersByFromId(first: 2) {
+      books(first: 1) {
         nodes {
           id
-          amount
-          to {
-            id
-            balance
-            transfersByFromId(first: 1) {
-              nodes {
-                id
-                amount
-              }
+          title
+          creator {
+            name
+            testCollectionsByOwnerId {
+              totalCount
             }
           }
         }
@@ -1282,24 +1728,16 @@ query {
 ```json
 {
   "data": {
-    "accounts": {
+    "testAuthors": {
       "nodes": [
         {
-          "id": "0xAlice",
-          "transfersByFromId": {
+          "id": "author-alice",
+          "books": {
             "nodes": [
               {
-                "id": "0x001",
-                "amount": "1000000000",
-                "to": {
-                  "id": "0xBob",
-                  "balance": "30000000000000",
-                  "transfersByFromId": {
-                    "nodes": [
-                      { "id": "0x002", "amount": "500000000" }
-                    ]
-                  }
-                }
+                "id": "book-1",
+                "title": "Book One v2",
+                "creator": { "name": "Alice", "testCollectionsByOwnerId": { "totalCount": 1 } }
               }
             ]
           }
@@ -1314,9 +1752,11 @@ query {
 
 ## Metadata
 
-The `_metadata` and `_metadatas` queries provide information about the indexer state and the indexed chain.
+`_metadata` and `_metadatas` report the state of the indexer. Each chain of a project has one metadata table.
 
 ### Single Metadata Query
+
+Without `chainId`, `_metadata` reads the first metadata table of the schema.
 
 ```graphql
 query {
@@ -1327,12 +1767,11 @@ query {
     chain
     specName
     genesisHash
+    startHeight
     indexerHealthy
     indexerNodeVersion
-    queryNodeVersion
-    dynamicDatasources
     deployments
-    rowCountEstimate
+    dynamicDatasources
     dbSize
   }
 }
@@ -1342,30 +1781,43 @@ query {
 {
   "data": {
     "_metadata": {
-      "lastProcessedHeight": 1234567,
-      "lastProcessedTimestamp": "2025-01-15T10:30:00Z",
-      "targetHeight": 1234600,
-      "chain": "11155111",
-      "specName": "sepolia",
-      "genesisHash": "0xabcdef1234567890",
+      "lastProcessedHeight": 9172841,
+      "lastProcessedTimestamp": "1760970320257",
+      "targetHeight": 9172841,
+      "chain": "KILT Peregrine",
+      "specName": "mashnet-node",
+      "genesisHash": "0xa0c6e3bac382b316a68bca7141af1fba507207594c761076847ce358aeedcc21",
+      "startHeight": 8430884,
       "indexerHealthy": true,
-      "indexerNodeVersion": "4.7.1",
-      "queryNodeVersion": "0.2.0",
-      "dynamicDatasources": "[]",
-      "deployments": { "1234567": "QmXyz..." },
-      "rowCountEstimate": [
-        { "table": "transfers", "estimate": 248 },
-        { "table": "accounts", "estimate": 50 }
-      ],
-      "dbSize": "52428800"
+      "indexerNodeVersion": "5.9.1",
+      "deployments": { "8430884": "/app" },
+      "dynamicDatasources": [],
+      "dbSize": null
     }
   }
 }
 ```
 
-### Metadata with chainId Filter
+All fields of `_Metadata`:
 
-For multi-chain projects, pass the `chainId` argument to select a specific chain's metadata.
+| Field | Type |
+|---|---|
+| `lastProcessedHeight`, `targetHeight`, `startHeight` | `Int` |
+| `lastFinalizedVerifiedHeight`, `lastCreatedPoiHeight`, `latestSyncedPoiHeight` | `Int` |
+| `lastProcessedTimestamp` | `Date` |
+| `chain`, `specName`, `genesisHash`, `evmChainId`, `unfinalizedBlocks` | `String` |
+| `indexerHealthy` | `Boolean` |
+| `indexerNodeVersion`, `queryNodeVersion` | `String` |
+| `rowCountEstimate` | `[TableEstimate]`, each with `table` and `estimate` |
+| `dynamicDatasources` | `[JSON]` |
+| `deployments` | `JSON` |
+| `dbSize` | `BigInt` |
+
+`queryNodeVersion` is the version of the service that answers: omnihedron's version here, the version of `@subql/query` on the TypeScript service.
+
+### Metadata with chainId
+
+On a multi-chain project, `chainId` selects the chain.
 
 ```graphql
 query {
@@ -1378,18 +1830,15 @@ query {
 
 ```json
 {
-  "data": {
-    "_metadata": {
-      "chain": "11155111",
-      "lastProcessedHeight": 1234567
-    }
-  }
+  "data": { "_metadata": { "chain": "11155111", "lastProcessedHeight": 10391386 } }
 }
 ```
 
-### All Metadatas (Connection)
+A `chainId` that has no metadata table is an error.
 
-The `_metadatas` query returns metadata for all chains in a connection format.
+### All Metadatas
+
+`_metadatas` returns the metadata of every chain. It has `totalCount` and `nodes`.
 
 ```graphql
 query {
@@ -1398,13 +1847,6 @@ query {
     nodes {
       chain
       lastProcessedHeight
-      queryNodeVersion
-    }
-    edges {
-      cursor
-      node {
-        chain
-      }
     }
   }
 }
@@ -1414,22 +1856,22 @@ query {
 {
   "data": {
     "_metadatas": {
-      "totalCount": 2,
+      "totalCount": 14,
       "nodes": [
-        {
-          "chain": "11155111",
-          "lastProcessedHeight": 1234567,
-          "queryNodeVersion": "0.2.0"
-        },
-        {
-          "chain": "80002",
-          "lastProcessedHeight": 987654,
-          "queryNodeVersion": "0.2.0"
-        }
-      ],
-      "edges": [
-        { "cursor": "WzBd", "node": { "chain": "11155111" } },
-        { "cursor": "WzFd", "node": { "chain": "80002" } }
+        { "chain": "Hyperbridge (Gargantua)", "lastProcessedHeight": 8175696 },
+        { "chain": "KILT Peregrine", "lastProcessedHeight": 9172841 },
+        { "chain": "10200", "lastProcessedHeight": 20285831 },
+        { "chain": "11155420", "lastProcessedHeight": 40467250 },
+        { "chain": "11155111", "lastProcessedHeight": 10391386 },
+        { "chain": "Bifrost Paseo", "lastProcessedHeight": 5748842 },
+        { "chain": "zkVerify Volta", "lastProcessedHeight": 4502052 },
+        { "chain": "84532", "lastProcessedHeight": 38484375 },
+        { "chain": "80002", "lastProcessedHeight": 34804773 },
+        { "chain": "Hydration Paseo Testnet", "lastProcessedHeight": 2132295 },
+        { "chain": "97", "lastProcessedHeight": 94001277 },
+        { "chain": "421614", "lastProcessedHeight": 247258351 },
+        { "chain": "Hydration Paseo Testnet", "lastProcessedHeight": 1218790 },
+        { "chain": null, "lastProcessedHeight": null }
       ]
     }
   }
@@ -1440,22 +1882,27 @@ query {
 
 ## Historical Queries
 
-Tables that track historical state (those with a `_block_range` column) expose a `blockHeight` argument on their connection queries. This argument lets you query the state of entities at a specific block height.
+A table that keeps history has a `_block_range` column. Its fields take a historical argument that selects the state at a point in history. Without the argument you get the latest state.
 
-When `blockHeight` is provided, only records whose `_block_range` contains that block height are returned. Without `blockHeight`, only the current (latest) version of each record is returned.
+The argument is a `String` that holds an integer. Its name depends on the project:
 
-### Query at a Specific Block Height
+| Project keeps history by | Argument |
+|---|---|
+| Block height | `blockHeight` |
+| Timestamp | `timestamp`. omnihedron also accepts `blockHeight` with the same meaning. |
+
+The schema `app` keeps history by timestamp.
+
+### Query at a Point in History
+
+The latest version of a book:
 
 ```graphql
 query {
-  accounts(
-    blockHeight: "5000000"
-    first: 10
-  ) {
-    totalCount
+  testBooks(filter: { id: { equalTo: "book-1" } }) {
     nodes {
       id
-      balance
+      title
     }
   }
 }
@@ -1464,30 +1911,72 @@ query {
 ```json
 {
   "data": {
-    "accounts": {
-      "totalCount": 35,
-      "nodes": [
-        { "id": "0xAlice", "balance": "25000000000000" },
-        { "id": "0xBob", "balance": "18000000000000" }
-      ]
+    "testBooks": {
+      "nodes": [{ "id": "book-1", "title": "Book One v2" }]
     }
+  }
+}
+```
+
+The version that was current at `200`:
+
+```graphql
+query {
+  testBooks(timestamp: "200", filter: { id: { equalTo: "book-1" } }) {
+    nodes {
+      id
+      title
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "testBooks": {
+      "nodes": [{ "id": "book-1", "title": "Book One v1" }]
+    }
+  }
+}
+```
+
+Single-record lookups take the argument too:
+
+```graphql
+query {
+  testBook(id: "book-1", timestamp: "200") {
+    id
+    title
+    creator {
+      name
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "testBook": { "id": "book-1", "title": "Book One v1", "creator": { "name": "Alice" } }
   }
 }
 ```
 
 ### Historical Queries with Relations
 
-Block height propagates to nested relation queries automatically. When you query transfers at a specific block height, forward and backward relations also respect that block height.
+Relations below an entity are read at the same point in history as the entity. This example uses the `edge` schema, which keeps history by block height.
 
 ```graphql
 query {
-  transfers(blockHeight: "5000000", first: 5) {
+  owners(blockHeight: "5", filter: { id: { equalTo: "o-1" } }) {
     nodes {
       id
-      amount
-      from {
-        id
-        balance
+      name
+      ownerProfiles {
+        nodes {
+          bio
+        }
       }
     }
   }
@@ -1497,14 +1986,13 @@ query {
 ```json
 {
   "data": {
-    "transfers": {
+    "owners": {
       "nodes": [
         {
-          "id": "0x050",
-          "amount": "500000000",
-          "from": {
-            "id": "0xAlice",
-            "balance": "25000000000000"
+          "id": "o-1",
+          "name": "Old Name",
+          "ownerProfiles": {
+            "nodes": [{ "bio": "old bio" }]
           }
         }
       ]
@@ -1513,47 +2001,19 @@ query {
 }
 ```
 
-> **Note:** Some schemas use `timestamp` instead of `blockHeight` for historical queries. The argument name is determined by the `historicalStateEnabled` metadata key. Pass a stringified integer in either case.
-
----
-
-## Full-Text Search
-
-If your SubQuery project defines full-text search functions, they are exposed as root query fields. Each search function returns a connection of the target entity type.
-
-### Search Query
-
-```graphql
-query {
-  searchTransfers(search: "Alice Bob", first: 10) {
-    totalCount
-    nodes {
-      id
-      fromId
-      toId
-      amount
-    }
-  }
-}
-```
+The same query without `blockHeight`:
 
 ```json
 {
   "data": {
-    "searchTransfers": {
-      "totalCount": 15,
+    "owners": {
       "nodes": [
         {
-          "id": "0x001",
-          "fromId": "0xAlice",
-          "toId": "0xBob",
-          "amount": "1000000000"
-        },
-        {
-          "id": "0x045",
-          "fromId": "0xBob",
-          "toId": "0xAlice",
-          "amount": "200000000"
+          "id": "o-1",
+          "name": "New Name",
+          "ownerProfiles": {
+            "nodes": [{ "bio": "new bio" }]
+          }
         }
       ]
     }
@@ -1561,55 +2021,218 @@ query {
 }
 ```
 
-**Arguments:**
-
-| Argument | Type | Description |
-|---|---|---|
-| `search` | `String!` | The search query string. Internally sanitized and converted to a PostgreSQL `tsquery`. |
-| `first` | `Int` | Maximum number of results to return. |
-| `offset` | `Int` | Number of results to skip. |
-
----
-
-## Subscriptions
-
-When the server is started with `--subscription`, entities expose real-time subscription fields over WebSocket (GraphQL over WebSocket protocol).
-
-Each entity generates a subscription field named after the plural entity (e.g., `transfers`). The subscription streams `{Entity}SubscriptionPayload` events containing the affected record's `id`, the `mutation_type`, and the full `_entity` object.
-
-### Subscribe to All Changes
+A value that is not an integer is a database error:
 
 ```graphql
-subscription {
-  transfers {
-    id
-    mutation_type
-    _entity {
+query {
+  owners(blockHeight: "abc") {
+    nodes {
       id
-      fromId
-      toId
-      amount
-      blockNumber
     }
   }
 }
 ```
 
-Example event pushed to the client:
+```json
+{
+  "errors": [
+    {
+      "message": "invalid input syntax for type bigint: \"abc\"",
+      "locations": [{ "line": 2, "column": 3 }],
+      "path": ["owners"],
+      "extensions": { "code": "INTERNAL_SERVER_ERROR" }
+    }
+  ],
+  "data": { "owners": null }
+}
+```
+
+See [Historical Queries](/docs/historical-queries) for how this works.
+
+---
+
+## Full-Text Search
+
+A SubQuery entity with the `@fullText` directive has a search function in the database. omnihedron exposes it as a root field named like the function in camelCase: `search_test_books` gives `searchTestBooks`.
+
+The field returns the same connection type as the table's own list. It takes `search` plus every connection argument except `distinct`.
+
+### Search Query
+
+```graphql
+query {
+  searchTestBooks(search: "two") {
+    totalCount
+    nodes {
+      id
+      title
+    }
+  }
+}
+```
 
 ```json
 {
   "data": {
-    "transfers": {
-      "id": "0x300",
-      "mutation_type": "INSERT",
-      "_entity": {
-        "id": "0x300",
-        "fromId": "0xAlice",
-        "toId": "0xEve",
-        "amount": "750000000",
-        "blockNumber": 10050
-      }
+    "searchTestBooks": {
+      "totalCount": 1,
+      "nodes": [{ "id": "book-2", "title": "Book Two" }]
+    }
+  }
+}
+```
+
+### Search Syntax
+
+`search` is parsed like the `pg-tsquery` package parses it.
+
+| Input | Meaning |
+|---|---|
+| `two three` | Both words |
+| `two \| three` | Either word |
+| `book !three` | `book` and not `three` |
+| `thr:*` | Words that start with `thr` |
+| `(two \| three) & book` | Grouping |
+
+```graphql
+query {
+  searchTestBooks(search: "two | three") {
+    totalCount
+    nodes {
+      id
+      title
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "searchTestBooks": {
+      "totalCount": 2,
+      "nodes": [{ "id": "book-2", "title": "Book Two" }, { "id": "book-3", "title": "Book Three" }]
+    }
+  }
+}
+```
+
+### Search with Other Arguments
+
+```graphql
+query {
+  searchTestBooks(
+    search: "book"
+    orderBy: [TITLE_DESC]
+    filter: { creatorId: { equalTo: "author-alice" } }
+  ) {
+    nodes {
+      id
+      title
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "searchTestBooks": {
+      "nodes": [
+        { "id": "book-2", "title": "Book Two" },
+        { "id": "book-1", "title": "Book One v2" },
+        { "id": "book-4", "title": "Book Four" }
+      ]
+    }
+  }
+}
+```
+
+Search results have no key order of their own, so their cursors are row numbers:
+
+```graphql
+query {
+  searchTestBooks(search: "book !three", first: 2) {
+    totalCount
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+    nodes {
+      id
+      title
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "searchTestBooks": {
+      "totalCount": 3,
+      "pageInfo": { "hasNextPage": true, "endCursor": "WyJuYXR1cmFsIiwyXQ==" },
+      "nodes": [{ "id": "book-1", "title": "Book One v2" }, { "id": "book-2", "title": "Book Two" }]
+    }
+  }
+}
+```
+
+`WyJuYXR1cmFsIiwyXQ==` decodes to `["natural",2]`.
+
+---
+
+## Subscriptions
+
+With `--subscription`, the schema has a `Subscription` type. Subscriptions run over WebSocket.
+
+Every table has one subscription field, named like its connection field (`testAuthors`). Tables whose name contains `_metadata` have none.
+
+```graphql
+type Subscription {
+  testAuthors(id: [ID!], mutation: [MutationType!]): TestAuthorPayload
+}
+
+type TestAuthorPayload {
+  id: ID!
+  mutation_type: MutationType!
+  _entity: TestAuthor
+}
+
+enum MutationType {
+  INSERT
+  UPDATE
+  DELETE
+}
+```
+
+`_entity` is the record, read from the table when the event arrives. It is `null` for a deleted record.
+
+### Subscribe to All Changes
+
+```graphql
+subscription {
+  testAuthors {
+    id
+    mutation_type
+    _entity {
+      id
+      name
+      birthYear
+    }
+  }
+}
+```
+
+An event pushed to the client looks like this:
+
+```json
+{
+  "data": {
+    "testAuthors": {
+      "id": "author-alice",
+      "mutation_type": "UPDATE",
+      "_entity": { "id": "author-alice", "name": "Alice", "birthYear": 1902 }
     }
   }
 }
@@ -1617,19 +2240,16 @@ Example event pushed to the client:
 
 ### Subscribe with Filters
 
-Filter subscriptions by `id` (list of IDs) and/or `mutation` (list of mutation types: `INSERT`, `UPDATE`, `DELETE`).
+`id` keeps the events of the listed records. `mutation` keeps the events of the listed kinds. An empty list matches nothing.
 
 ```graphql
 subscription {
-  transfers(
-    id: ["0x001", "0x002"]
-    mutation: [INSERT, UPDATE]
-  ) {
+  testAuthors(id: ["author-alice", "author-bob"], mutation: [INSERT, UPDATE]) {
     id
     mutation_type
     _entity {
       id
-      amount
+      name
     }
   }
 }
@@ -1637,13 +2257,16 @@ subscription {
 
 ### WebSocket Connection
 
-Connect using the `graphql-ws` protocol:
+Connect to `/`, as with the TypeScript service, or to `/ws`:
 
 ```
-ws://localhost:3000/graphql
+ws://localhost:3000/
+ws://localhost:3000/ws
 ```
 
-Example connection init message:
+Both WebSocket subprotocols are accepted: `graphql-transport-ws` and `graphql-ws`.
+
+Connection init message:
 
 ```json
 {
@@ -1652,14 +2275,14 @@ Example connection init message:
 }
 ```
 
-Example subscribe message:
+Subscribe message of the `graphql-transport-ws` protocol:
 
 ```json
 {
   "id": "1",
   "type": "subscribe",
   "payload": {
-    "query": "subscription { transfers { id mutation_type } }"
+    "query": "subscription { testAuthors { id mutation_type } }"
   }
 }
 ```
@@ -1668,19 +2291,20 @@ Example subscribe message:
 
 ## Batch Queries
 
-Send multiple GraphQL operations in a single HTTP request by POSTing a JSON array. Each operation in the array is executed independently and returns its own result.
+POST a JSON array to run several operations in one HTTP request. Each operation runs on its own and has its own result. The response is an array in the same order.
 
 ### Request
 
 ```bash
-curl -X POST http://localhost:3000/graphql \
+curl -X POST http://localhost:3000/ \
   -H "Content-Type: application/json" \
   -d '[
     {
-      "query": "{ transfers(first: 2) { nodes { id amount } } }"
+      "query": "{ testAuthors(first: 1) { nodes { id name } } }"
     },
     {
-      "query": "{ accounts(first: 2) { nodes { id balance } } }"
+      "query": "query Book($id: String!) { testBook(id: $id) { id title } }",
+      "variables": { "id": "book-2" }
     }
   ]'
 ```
@@ -1691,57 +2315,36 @@ curl -X POST http://localhost:3000/graphql \
 [
   {
     "data": {
-      "transfers": {
-        "nodes": [
-          { "id": "0x001", "amount": "1000000000" },
-          { "id": "0x002", "amount": "500000000" }
-        ]
+      "testAuthors": {
+        "nodes": [{ "id": "author-alice", "name": "Alice" }]
       }
     }
   },
   {
     "data": {
-      "accounts": {
-        "nodes": [
-          { "id": "0xAlice", "balance": "50000000000000" },
-          { "id": "0xBob", "balance": "30000000000000" }
-        ]
-      }
+      "testBook": { "id": "book-2", "title": "Book Two" }
     }
   }
 ]
 ```
 
-### Batch with Variables
+A batch always answers HTTP 200. An operation that fails has `errors` in its own item.
 
-```bash
-curl -X POST http://localhost:3000/graphql \
-  -H "Content-Type: application/json" \
-  -d '[
-    {
-      "query": "query GetTransfers($count: Int!) { transfers(first: $count) { nodes { id } } }",
-      "variables": { "count": 5 }
-    },
-    {
-      "query": "query GetAccount($id: ID!) { account(id: $id) { id balance } }",
-      "variables": { "id": "0xAlice" }
-    }
-  ]'
-```
+`--query-batch-limit` sets the most operations in one batch. A larger batch answers HTTP 500 with the message `Batch query limit exceeded`.
 
 ---
 
 ## Node Interface
 
-Every entity type implements the `Node` interface, which exposes a globally unique `nodeId` field. The root `node` query allows looking up any entity by its `nodeId`, regardless of type.
+Every entity with a primary key implements the `Node` interface and has a `nodeId` field. A `nodeId` identifies one record across all tables.
 
-### Fetching nodeId
+### nodeId Format
 
-The `nodeId` field is available on every entity. It is a base64-encoded JSON array: `["table_name", "_id_uuid"]`.
+A `nodeId` is the base64 form of a JSON array: the table name in its plural form, then the primary key values.
 
 ```graphql
 query {
-  transfer(id: "0x001") {
+  testAuthor(id: "author-alice") {
     nodeId
     id
   }
@@ -1751,31 +2354,28 @@ query {
 ```json
 {
   "data": {
-    "transfer": {
-      "nodeId": "WyJ0cmFuc2ZlcnMiLCJhM2YyYzFkOC0xMjM0LTU2NzgtOWFiYy1kZWYwMTIzNDU2NzgiXQ==",
-      "id": "0x001"
+    "testAuthor": {
+      "nodeId": "WyJ0ZXN0X2F1dGhvcnMiLCIxMTExMTExMS0xMTExLTExMTEtMTExMS0xMTExMTExMTExMTEiXQ==",
+      "id": "author-alice"
     }
   }
 }
 ```
 
+This `nodeId` decodes to `["test_authors","11111111-1111-1111-1111-111111111111"]`. `test_authors` is a historical table, so its primary key is the internal `_id` column. On a table without history the key is usually `id`: `["test_orders","test-order-1"]`.
+
 ### Global Node Lookup
 
-Use `node(nodeId: ID!)` with inline fragments to resolve any entity type.
+`node(nodeId: ID!)` returns the record of any type. Use inline fragments to select its fields.
 
 ```graphql
 query {
-  node(nodeId: "WyJ0cmFuc2ZlcnMiLCJhM2YyYzFkOC0xMjM0LTU2NzgtOWFiYy1kZWYwMTIzNDU2NzgiXQ==") {
-    ... on Transfer {
+  node(nodeId: "WyJ0ZXN0X2F1dGhvcnMiLCIxMTExMTExMS0xMTExLTExMTEtMTExMS0xMTExMTExMTExMTEiXQ==") {
+    nodeId
+    ... on TestAuthor {
       id
-      fromId
-      toId
-      amount
-      blockNumber
-    }
-    ... on Account {
-      id
-      balance
+      name
+      birthYear
     }
   }
 }
@@ -1785,32 +2385,280 @@ query {
 {
   "data": {
     "node": {
-      "id": "0x001",
-      "fromId": "0xAlice",
-      "toId": "0xBob",
-      "amount": "1000000000",
-      "blockNumber": 100
+      "nodeId": "WyJ0ZXN0X2F1dGhvcnMiLCIxMTExMTExMS0xMTExLTExMTEtMTExMS0xMTExMTExMTExMTEiXQ==",
+      "id": "author-alice",
+      "name": "Alice",
+      "birthYear": 1902
     }
   }
 }
 ```
 
-The `node` query decodes the `nodeId` to determine the table and internal UUID, then fetches the record and returns it with the correct GraphQL type so that inline fragments resolve properly.
+A `nodeId` that is malformed, or that matches no record, gives `null`. It is not an error.
+
+```graphql
+query {
+  node(nodeId: "not-a-node-id") {
+    nodeId
+  }
+}
+```
+
+```json
+{ "data": { "node": null } }
+```
+
+### The Query Node
+
+The root `Query` type is a `Node` too. Its `nodeId` is `query`, and the `query` field returns the root again.
+
+```graphql
+query {
+  query {
+    nodeId
+    testAuthors(first: 1) {
+      nodes {
+        id
+      }
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "query": {
+      "nodeId": "query",
+      "testAuthors": {
+        "nodes": [{ "id": "author-alice" }]
+      }
+    }
+  }
+}
+```
+
+---
+
+## Errors
+
+There are two kinds of error response.
+
+### The Request Never Ran
+
+A request that cannot be parsed, fails validation, or passes a query limit never runs. The answer has HTTP status 400, an `errors` list and no `data`. Each error has `extensions.code`.
+
+```graphql
+query {
+  testAuthors {
+    nodes {
+      nope
+    }
+  }
+}
+```
+
+```json
+{
+  "errors": [
+    {
+      "message": "Unknown field \"nope\" on type \"TestAuthor\".",
+      "extensions": { "code": "GRAPHQL_VALIDATION_FAILED" }
+    }
+  ]
+}
+```
+
+| `extensions.code` | When |
+|---|---|
+| `GRAPHQL_PARSE_FAILED` | The query text is not valid GraphQL |
+| `GRAPHQL_VALIDATION_FAILED` | Unknown field, unknown argument, wrong type |
+| `BAD_USER_INPUT` | A variable has a value of the wrong type |
+| `INTERNAL_SERVER_ERROR` | A query limit was passed, or the operation name is unknown |
+
+The wording of parse and validation messages is omnihedron's own. The TypeScript service words them differently. Status and code are the same.
+
+### A Field Failed
+
+When a field fails while the request runs, the answer has HTTP status 200, `data` and `errors`. The failed field is `null`. Its error has the `path` of the field and the code `INTERNAL_SERVER_ERROR`.
+
+An error inside a root field fails the whole root field. Other root fields still answer.
+
+```graphql
+query {
+  a: testAuthors(after: "garbage") {
+    nodes {
+      id
+    }
+  }
+  b: testBooks(first: 1) {
+    nodes {
+      id
+    }
+  }
+}
+```
+
+```json
+{
+  "errors": [
+    {
+      "message": "Invalid cursor, please enter a cursor from a previous request, or null.",
+      "locations": [{ "line": 2, "column": 3 }],
+      "path": ["a"],
+      "extensions": { "code": "INTERNAL_SERVER_ERROR" }
+    }
+  ],
+  "data": {
+    "a": null,
+    "b": {
+      "nodes": [{ "id": "book-1" }]
+    }
+  }
+}
+```
+
+Messages you may see:
+
+| Message | Cause |
+|---|---|
+| `Invalid cursor, please enter a cursor from a previous request, or null.` | `after` or `before` is not a cursor |
+| `We don't support setting both first and last` | `first` together with `last` |
+| `We don't support setting both offset and last` | `last` together with `offset` |
+| `LIMIT must not be negative` | A negative `first` or `last` |
+| `Empty objects are forbidden in filter argument input.` | `{}` inside a filter |
+| `Null literals are forbidden in filter argument input.` | `null` inside a filter |
+
+A database error is reported with PostgreSQL's own message, such as `invalid input syntax for type bigint: "abc"`.
+
+---
+
+## Query Limits
+
+These flags protect the service. All are off until you set them, except `--query-limit`.
+
+| Flag | Limit | Answer when passed |
+|---|---|---|
+| `--query-limit` | Rows per connection (default 100) | The page is cut to the limit. No error. |
+| `--query-depth-limit` | Depth of field nesting. Root fields have depth 0. | HTTP 400, `Query is too deep. Maximum depth allowed is N.` |
+| `--query-complexity` | Complexity score. Each field costs 1. | HTTP 400, `Sorry, too complicated query! Current N is over M that is the max allowed complexity.` |
+| `--query-alias-limit` | Number of aliased fields in the document | HTTP 400, `Alias limit exceeded` |
+| `--query-batch-limit` | Operations in one batch | HTTP 500, `Batch query limit exceeded` |
+| `--query-timeout` | Time one SQL statement may run, in ms (default 10000) | The field fails with PostgreSQL's timeout message |
+
+`--unsafe` removes only the default page size. The other limits still apply when they are set.
+
+Every response carries the `query-complexity` header, so a client can see how close a query is to the limit.
+
+Some bounds are built in and cannot be changed. A document whose selections nest deeper than 64 levels, whose brackets nest deeper than 128 levels, or that has a fragment cycle is rejected.
 
 ---
 
 ## Scalar Types
 
-| GraphQL Type | JSON Serialization | Notes |
+Values are rendered by PostgreSQL. This row of the fixture's `type_coverages` table shows the common types:
+
+```graphql
+query {
+  typeCoverages(first: 1, orderBy: [ID_ASC]) {
+    nodes {
+      id
+      colBool
+      colInt4
+      colInt8
+      colFloat8
+      colNumeric
+      colText
+      colBytea
+      colJsonb
+      colTimestamp
+      colTimestamptz
+      colDate
+      colTime
+      colInterval {
+        years
+        months
+        days
+        hours
+        minutes
+        seconds
+      }
+      colUuid
+      colBit
+      colInet
+      colPoint {
+        x
+        y
+      }
+      colEnum
+      colInt4Arr
+      colTextArr
+    }
+  }
+}
+```
+
+```json
+{
+  "data": {
+    "typeCoverages": {
+      "nodes": [
+        {
+          "id": "type-test-1",
+          "colBool": true,
+          "colInt4": 2147483647,
+          "colInt8": "9223372036854775807",
+          "colFloat8": 2.718281828459045,
+          "colNumeric": "99999999999999.123456",
+          "colText": "hello world",
+          "colBytea": "\\xdeadbeef",
+          "colJsonb": { "nested": { "num": 42 } },
+          "colTimestamp": "2024-01-15T10:30:00",
+          "colTimestamptz": "2024-01-15T10:30:00+00:00",
+          "colDate": "2024-01-15",
+          "colTime": "14:30:00",
+          "colInterval": { "years": 1, "months": 2, "days": 3, "hours": 4, "minutes": 5, "seconds": 6 },
+          "colUuid": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+          "colBit": "10101010",
+          "colInet": "192.168.1.1",
+          "colPoint": { "x": 1.5, "y": 2.5 },
+          "colEnum": "active",
+          "colInt4Arr": [10, 20, 30],
+          "colTextArr": ["foo", "bar", "baz"]
+        }
+      ]
+    }
+  }
+}
+```
+
+| PostgreSQL type | GraphQL type | JSON form |
 |---|---|---|
-| `String` | `"text"` | |
-| `Int` | `123` | 32-bit integer |
-| `Float` | `1.23` | 64-bit floating point |
-| `Boolean` | `true` / `false` | |
-| `BigInt` | `"9950040000"` | Serialized as a **string** to preserve precision |
-| `BigFloat` | `"1234.5678"` | Serialized as a **string** to preserve precision |
-| `Date` | `"2025-01-15"` | ISO 8601 date |
-| `Datetime` | `"2025-01-15T10:30:00Z"` | RFC 3339 timestamp |
-| `JSON` | `{...}` / `[...]` | Arbitrary JSON |
-| `Cursor` | `"eyJpZCI6IjB4MDAxIn0="` | Base64-encoded JSON |
-| `ID` | `"0x001"` | String identifier |
+| `text`, `varchar`, `char`, `citext` | `String` | `"hello world"` |
+| `int2`, `int4` | `Int` | `2147483647` |
+| `int8` | `BigInt` | `"9223372036854775807"`, a string, so no digit is lost |
+| `numeric` | `BigFloat` | `"99999999999999.123456"`, a string, so no digit is lost |
+| `float4`, `float8` | `Float` | `2.718281828459045` |
+| `bool` | `Boolean` | `true` |
+| `timestamp` | `Datetime` | `"2024-01-15T10:30:00"` |
+| `timestamptz` | `Datetime` | `"2024-01-15T10:30:00+00:00"`, in the time zone of the database session |
+| `date` | `Date` | `"2024-01-15"` |
+| `time`, `timetz` | `Time` | `"14:30:00"` |
+| `interval` | `Interval` | An object with `years`, `months`, `days`, `hours`, `minutes`, `seconds` |
+| `uuid` | `UUID` | `"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"` |
+| `json`, `jsonb` | `JSON` | Any JSON value |
+| `bytea` | `String` | `"\\xdeadbeef"` |
+| `bit`, `varbit` | `BitString` | `"10101010"` |
+| `inet` | `InternetAddress` | `"192.168.1.1"` |
+| `point` | `Point` | An object with `x` and `y` |
+| Range types | `IntRange`, `BigIntRange`, `BigFloatRange`, `DatetimeRange`, `DateRange` | An object with `start` and `end`, each with `value` and `inclusive` |
+| Enum types | A GraphQL enum | `"active"` |
+| Arrays | A list of the element type | `[10, 20, 30]` |
+| Other types | `String` | PostgreSQL's text form |
+
+Two more scalars appear in arguments and results:
+
+| GraphQL type | Meaning |
+|---|---|
+| `Cursor` | A string from `pageInfo` or `edges`. See [Cursor Format](#cursor-format). |
+| `ID` | A `nodeId`. See [Node Interface](#node-interface). |
