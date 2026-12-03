@@ -17,7 +17,8 @@
 //!
 //! [`start_schema_listener`] spawns a long-running Tokio task that:
 //! 1. Acquires a dedicated PostgreSQL connection (separate from the query pool).
-//! 2. `LISTEN`s on the SubQuery schema-change channel.
+//! 2. `LISTEN`s on the SubQuery schema-change channel, and on the one omnihedron 1.x used, which
+//!    Omniplex notifies.
 //! 3. On receiving a `schema_updated` notification, re-runs full introspection and atomically
 //!    replaces the live schema via the [`server::SharedSchema`] `Arc<RwLock<Schema>>`.
 //! 4. Sends a keep-alive `SELECT 1` on that same connection every `sl_keep_alive_interval` ms, so
@@ -35,7 +36,10 @@ use tracing::{error, info, warn};
 
 use crate::{
 	config::Config,
-	db::{hash::hash_name, pool::build_tls_connector},
+	db::{
+		hash::{hash_name, schema_channel_1x},
+		pool::build_tls_connector,
+	},
 	introspection::{introspect_enums, introspect_schema, introspect_search_functions},
 	schema::build_schema,
 	server::SchemaState,
@@ -53,7 +57,8 @@ pub async fn start_schema_listener(
 		return;
 	}
 
-	let channel = hash_name(&cfg.name, "schema_channel", "_metadata");
+	let channels =
+		[hash_name(&cfg.name, "schema_channel", "_metadata"), schema_channel_1x(&cfg.name)];
 
 	tokio::spawn(async move {
 		// The schema was built just before this task started, so only a
@@ -64,7 +69,7 @@ pub async fn start_schema_listener(
 				pool.clone(),
 				schema.clone(),
 				cfg.clone(),
-				&channel,
+				&channels,
 				schema_state.clone(),
 				catch_up,
 			)
@@ -85,7 +90,7 @@ async fn listen_for_changes(
 	pool: Arc<Pool>,
 	schema: Arc<RwLock<Schema>>,
 	cfg: Arc<Config>,
-	channel: &str,
+	channels: &[String],
 	schema_state: Arc<SchemaState>,
 	catch_up: bool,
 ) -> anyhow::Result<()> {
@@ -120,8 +125,10 @@ async fn listen_for_changes(
 		}
 	});
 
-	client.execute(&format!(r#"LISTEN "{channel}""#), &[]).await?;
-	info!(channel = %channel, "Listening for schema changes");
+	for channel in channels {
+		client.execute(&format!(r#"LISTEN "{channel}""#), &[]).await?;
+		info!(channel = %channel, "Listening for schema changes");
+	}
 
 	// Notifications sent while no connection was listening are lost, so rebuild
 	// once now that this one is.

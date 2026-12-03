@@ -425,6 +425,30 @@ async fn f31_unknown_chain_id_is_an_error() {
 	}
 }
 
+/// Omniplex names its metadata tables after its own hash of the chain's name, so SubQuery's name
+/// for a chain finds none of them. A chain is then found by the `chain` key its table holds. The
+/// TypeScript service fails there: this is an addition, kept for Omniplex databases.
+#[tokio::test]
+async fn a_chain_without_a_subquery_table_is_found_by_its_chain_key() {
+	let Some(edge) = edge() else { return };
+	let chain = edge.rust.query("{ _metadata { chain } }").await["data"]["_metadata"]["chain"]
+		.as_str()
+		.expect("the edge schema names its chain")
+		.to_string();
+	let gql = format!(
+		"{{ _metadata(chainId: {}) {{ chain lastProcessedHeight }} }}",
+		serde_json::to_string(&chain).unwrap()
+	);
+
+	let rust = edge.rust.query(&gql).await;
+	assert!(!has_graphql_errors(&rust), "{rust}");
+	assert_eq!(rust["data"]["_metadata"]["chain"], chain.as_str());
+	assert!(rust["data"]["_metadata"]["lastProcessedHeight"].is_number(), "{rust}");
+
+	let ts = edge.ts.query(&gql).await;
+	assert!(has_graphql_errors(&ts), "the TypeScript service finds chains by name now: {ts}");
+}
+
 #[tokio::test]
 async fn f36_fields_that_only_this_service_had_are_gone() {
 	let Some(app) = app() else { return };

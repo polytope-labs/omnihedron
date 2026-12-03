@@ -20,7 +20,7 @@
 //! `0x` and 16 hex digits.
 
 use blake2::{
-	Blake2bVar,
+	Blake2b512, Blake2bVar, Digest,
 	digest::{Update, VariableOutput},
 };
 
@@ -51,9 +51,27 @@ pub fn hash_name(schema: &str, channel_type: &str, table: &str) -> String {
 	name
 }
 
+/// The channel omnihedron 1.x listened on for schema changes: the 512-bit BLAKE2b hash of the
+/// same text, in hex without `0x`, cut to 63 characters. SubQuery never notifies it, but Omniplex
+/// was written against 1.x and announces its new tables there.
+pub fn schema_channel_1x(schema: &str) -> String {
+	let mut name = hex::encode(Blake2b512::digest(format!("{schema}__metadata_schema_channel")));
+	name.truncate(63);
+	name
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn the_1x_schema_channel_is_the_one_omniplex_notifies() {
+		// The value Omniplex asserts in `omniplex/src/metadata.rs`.
+		assert_eq!(
+			schema_channel_1x("app"),
+			"9d679a5c8ab87467a7e5a14e0e727eb318af1e19cdf781e2aafa793629461a4"
+		);
+	}
 
 	#[test]
 	fn channel_names_match_the_ones_the_indexer_notifies() {

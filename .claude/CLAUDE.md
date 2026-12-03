@@ -421,7 +421,7 @@ Never send a `GET /?query=…` carrying a mutation or a subscription to the Type
 
 The full lists are in `docs/content/docs/migration.mdx`. Keep them in step with the code.
 
-**Kept on purpose** (omnihedron has it, TypeScript does not): `OMNIHEDRON_*` variables and the `--unsafe-mode` alias; `/ws`, `/health`, `/metrics`, the `healthcheck` subcommand; `blockHeight` beside `timestamp` on timestamp projects; `aggregates { count }`.
+**Kept on purpose** (omnihedron has it, TypeScript does not): `OMNIHEDRON_*` variables and the `--unsafe-mode` alias; `/ws`, `/health`, `/metrics`, the `healthcheck` subcommand; `blockHeight` beside `timestamp` on timestamp projects; `aggregates { count }`. For Omniplex databases (built against 1.x): `_metadata(chainId:)` also finds a metadata table by its `chain` key, `lastProcessedTimestamp` is read when stored as text, and the schema listener also listens on the 1.x channel name (`db::hash::schema_channel_1x`).
 
 **Deliberately different** (a TypeScript defect that is not copied): numbers above 2^53 in cursors and JSON keep their digits; a forward relation under `node(nodeId:)` / `…ByNodeId` on a historical table returns the row; search on a table without history has no historical argument and works; the plain `PLAYGROUND` variable is off for `false`, `0`, `no`, `off`; `_MetadatasEdge` is not in the schema; errors carry no `extensions.exception` stack trace.
 

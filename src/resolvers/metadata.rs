@@ -83,6 +83,21 @@ const METADATA_TYPES: &[(&str, Kind)] = &[
 /// Keys stored as a string that holds JSON, which is parsed (`META_JSON_FIELDS`).
 const META_JSON_FIELDS: &[&str] = &["deployments"];
 
+/// Number keys that are also read when stored as the same digits in a string. SubQuery stores
+/// `lastProcessedTimestamp` as a number; Omniplex stores a string, because omnihedron 1.x served
+/// the key only then. Either way a client gets the same value.
+const NUMBERS_ALSO_AS_TEXT: &[&str] = &["lastProcessedTimestamp"];
+
+/// The stored `value` of `key`, with the digits of a [`NUMBERS_ALSO_AS_TEXT`] key read as the
+/// number they spell.
+fn number_from_text(key: &str, value: &Value) -> Value {
+	match value {
+		Value::String(digits) if NUMBERS_ALSO_AS_TEXT.contains(&key) =>
+			digits.parse::<u64>().map_or_else(|_| value.clone(), Value::from),
+		value => value.clone(),
+	}
+}
+
 /// `METADATA_REGEX` or `MULTI_METADATA_REGEX`: `_metadata`, or `_metadata_` and one or more
 /// letters, digits and dashes.
 fn is_metadata_table(name: &str) -> bool {
@@ -100,6 +115,52 @@ fn metadata_table_name(chain_id: &str) -> String {
 
 fn quote(identifier: &str) -> String {
 	format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+/// The metadata table of the chain `chain_id`: the one SubQuery names after it or, when the schema
+/// has no such table, the one whose `chain` key is `chain_id`. Omniplex names its tables after its
+/// own hash of the chain's name, so only what they hold tells them apart. When neither exists the
+/// answer is SubQuery's name, and reading it fails as it does in the TypeScript service.
+async fn chain_metadata_table(
+	client: &RequestClient,
+	schema: &str,
+	chain_id: &str,
+) -> async_graphql::Result<String> {
+	let named = metadata_table_name(chain_id);
+	let tables = metadata_tables(client, schema).await?;
+	if tables.contains(&named) {
+		return Ok(named);
+	}
+	for table in tables {
+		let sql = format!(r#"SELECT value FROM "{schema}".{} WHERE key = 'chain'"#, quote(&table));
+		let row = client.query_opt(&sql, &[]).await.map_err(pg_to_gql_error)?;
+		let chain = row.and_then(|row| row.try_get::<_, Option<Value>>(0).ok().flatten());
+		if chain.as_ref().and_then(Value::as_str) == Some(chain_id) {
+			return Ok(table);
+		}
+	}
+	Ok(named)
+}
+
+/// Every metadata table of the schema, in the order PostGraphile lists them: by class OID.
+async fn metadata_tables(
+	client: &RequestClient,
+	schema: &str,
+) -> async_graphql::Result<Vec<String>> {
+	let rows = client
+		.query(
+			"SELECT c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+			 WHERE n.nspname = $1 AND c.relpersistence = 'p' AND c.relkind IN ('r', 'v', 'm', 'c', \
+			 'f') AND c.relname LIKE '\\_metadata%' ORDER BY c.oid",
+			&[&schema],
+		)
+		.await
+		.map_err(pg_to_gql_error)?;
+	Ok(rows
+		.iter()
+		.map(|row| row.get::<_, String>(0))
+		.filter(|name| is_metadata_table(name))
+		.collect())
 }
 
 /// The table `_metadata` reads without a `chainId`, kept after the first lookup as the
@@ -155,7 +216,8 @@ async fn read_metadata(
 
 	let mut metadata = Map::new();
 	for (key, kind) in METADATA_TYPES {
-		let Some(value) = stored.get(*key).filter(|value| kind.matches(value)) else { continue };
+		let value = stored.get(*key).map(|value| number_from_text(key, value));
+		let Some(value) = value.as_ref().filter(|value| kind.matches(value)) else { continue };
 		if META_JSON_FIELDS.contains(key) {
 			let parsed = value.as_str().map(serde_json::from_str::<Value>).transpose();
 			metadata.insert(
@@ -225,7 +287,10 @@ pub async fn resolve_metadata(
 	let Some(default_table) = default_metadata_table(client, schema).await? else {
 		return Ok(indexer_metadata(cfg).await.map(Value::Object));
 	};
-	let table = chain_id.map_or(default_table, metadata_table_name);
+	let table = match chain_id {
+		Some(chain_id) => chain_metadata_table(client, schema, chain_id).await?,
+		None => default_table,
+	};
 	debug!(table = %table, "Fetching metadata from table");
 
 	let with_estimates = ctx.look_ahead().field("rowCountEstimate").exists();
@@ -241,21 +306,7 @@ pub async fn resolve_metadatas(
 		.data::<Arc<RequestClient>>()
 		.map_err(|_| async_graphql::Error::new("Missing RequestClient in context"))?;
 
-	// PostGraphile lists the tables in the order of its introspection: by class OID.
-	let rows = client
-		.query(
-			"SELECT c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-			 WHERE n.nspname = $1 AND c.relpersistence = 'p' AND c.relkind IN ('r', 'v', 'm', 'c', \
-			 'f') AND c.relname LIKE '\\_metadata%' ORDER BY c.oid",
-			&[&schema.as_str()],
-		)
-		.await
-		.map_err(pg_to_gql_error)?;
-	let tables: Vec<String> = rows
-		.iter()
-		.map(|row| row.get::<_, String>(0))
-		.filter(|name| is_metadata_table(name))
-		.collect();
+	let tables = metadata_tables(client, schema).await?;
 
 	let with_estimates = ctx.look_ahead().field("nodes").field("rowCountEstimate").exists();
 	let mut nodes = Vec::with_capacity(tables.len());
@@ -342,6 +393,22 @@ mod tests {
 		assert!(!is_metadata_table("_metadatas"));
 		assert!(!is_metadata_table("_multi_metadata_x"));
 		assert!(!is_metadata_table("metadata"));
+	}
+
+	#[test]
+	fn a_timestamp_stored_as_text_is_the_number_it_spells() {
+		let read = |key, value| number_from_text(key, &value);
+		assert_eq!(read("lastProcessedTimestamp", json!("1796298912795")), json!(1796298912795u64));
+		assert_eq!(
+			read("lastProcessedTimestamp", json!(1796298912795u64)),
+			json!(1796298912795u64)
+		);
+		// Text that is not a whole number stays text, and is then absent like any wrong type.
+		assert_eq!(read("lastProcessedTimestamp", json!("soon")), json!("soon"));
+		assert_eq!(read("lastProcessedTimestamp", json!("-5")), json!("-5"));
+		// Only that key: SubQuery never stores the others as text.
+		assert_eq!(read("lastProcessedHeight", json!("12")), json!("12"));
+		assert_eq!(read("chain", json!("137")), json!("137"));
 	}
 
 	#[test]

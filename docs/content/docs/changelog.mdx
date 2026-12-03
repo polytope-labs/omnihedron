@@ -105,6 +105,9 @@ Command line, environment and HTTP
 - The TypeScript service's whole command line, in every spelling yargs accepts
   (`--no-flag`, `--flag=false`, `--queryLimit`), and its `SUBQL_QUERY_*` variables.
 - The plain `PLAYGROUND` variable.
+- For databases written by Omniplex: `_metadata(chainId:)` finds a chain by its `chain` key,
+  `lastProcessedTimestamp` is served when stored as text, and the schema is also reloaded on the
+  channel name 1.x listened on.
 - GraphQL on every path, by `POST` and by `GET ?query=`.
 - Automatic persisted queries, form-encoded bodies, compressed request bodies, and the
   `/.well-known/apollo/server-health` endpoint.
