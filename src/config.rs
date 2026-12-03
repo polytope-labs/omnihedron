@@ -68,12 +68,14 @@ pub struct Config {
 	#[arg(long, env = "OMNIHEDRON_QUERY_TIMEOUT", default_value_t = 10_000, value_parser = whole::<u64>)]
 	pub query_timeout: u64,
 
-	/// Disable all query limit protections
+	/// Remove the default page size. An explicit `first`/`last` is still capped at
+	/// --query-limit, and the depth, alias, complexity and batch limits still apply
 	#[arg(long = "unsafe", visible_alias = "unsafe-mode", env = "OMNIHEDRON_UNSAFE", default_value_t = false, num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
 	pub unsafe_mode: bool,
 
 	// ── Features ───────────────────────────────────────────────────────────────
-	/// Enable aggregation queries (default: true)
+	/// Enable the aggregate functions (sum, min, max, ...). The `aggregates` and
+	/// `groupedAggregates` fields stay either way (default: true)
 	#[arg(long, env = "OMNIHEDRON_AGGREGATE", default_value_t = true, num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
 	pub aggregate: bool,
 
@@ -87,7 +89,7 @@ pub struct Config {
 	#[arg(long, env = "OMNIHEDRON_NO_HISTORICAL", default_value_t = false, num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
 	pub no_historical: bool,
 
-	/// Log SQL EXPLAIN output for each query
+	/// Log every GraphQL query and the SQL statements it runs
 	#[arg(long, env = "OMNIHEDRON_QUERY_EXPLAIN", default_value_t = false, num_args = 0..=1, default_missing_value = "true", value_parser = BoolishValueParser::new())]
 	pub query_explain: bool,
 
@@ -160,9 +162,10 @@ pub struct HealthcheckArgs {
 	#[arg(long, env = "OMNIHEDRON_HEALTHCHECK_URL")]
 	pub url: Option<String>,
 
-	/// Port the local omnihedron server listens on (used when --url is not set)
-	#[arg(short = 'p', long, env = "OMNIHEDRON_PORT", default_value_t = 3000)]
-	pub port: u16,
+	/// The server's --port (used when --url is not set). The port is chosen as the server
+	/// chooses it: PORT, --port, SUBQL_QUERY_PORT, OMNIHEDRON_PORT, else 3000
+	#[arg(short = 'p', long)]
+	pub port: Option<u16>,
 
 	/// Request timeout in seconds
 	#[arg(
@@ -175,11 +178,34 @@ pub struct HealthcheckArgs {
 }
 
 impl HealthcheckArgs {
-	/// The URL to probe: `--url` if given, else `http://127.0.0.1:{port}/health`.
-	pub fn target_url(&self) -> String {
-		self.url
-			.clone()
-			.unwrap_or_else(|| format!("http://127.0.0.1:{}/health", self.port))
+	/// The URL to probe: `--url` if given, else `/health` on the port a server started with this
+	/// `--port` in this environment listens on. The probe runs in the server's container, so it
+	/// must read the port from the same variables or it reports a healthy server as down.
+	pub fn target_url(&self, env: &dyn Fn(&str) -> Option<String>) -> String {
+		self.url.clone().unwrap_or_else(|| {
+			let flag = self.port.or_else(|| {
+				["SUBQL_QUERY_PORT", "OMNIHEDRON_PORT"]
+					.iter()
+					.find_map(|name| whole(&env(name)?).ok())
+			});
+			let port = requested_port(flag, env("PORT").as_deref())
+				.ok()
+				.flatten()
+				.unwrap_or(DEFAULT_PORT);
+			format!("http://127.0.0.1:{port}/health")
+		})
+	}
+}
+
+/// The port the server tries first when none is asked for.
+pub const DEFAULT_PORT: u16 = 3000;
+
+/// The port asked for: `PORT` if `parseInt` can read it, else `--port`, else none.
+pub fn requested_port(flag: Option<u16>, env: Option<&str>) -> anyhow::Result<Option<u16>> {
+	match env.and_then(yargs::parse_int).or(flag.map(i64::from)) {
+		Some(port @ 1..=65535) => Ok(Some(port as u16)),
+		Some(port) => anyhow::bail!("Invalid port {port}"),
+		None => Ok(None),
 	}
 }
 
@@ -255,14 +281,19 @@ impl Cli {
 impl Config {
 	/// The plain environment variables the TypeScript service reads through its `Config` class
 	/// (`process.env[KEY.toUpperCase()] ?? flag`): `NAME` replaces the project name, `PLAYGROUND`
-	/// turns the playground on whenever it is not empty (even `false`), and `NODE_ENV` set to
-	/// `production` turns introspection off.
+	/// turns the playground on, and `NODE_ENV` set to `production` turns introspection off.
+	///
+	/// The TypeScript service takes any non-empty `PLAYGROUND` as "on", `false` included. That is
+	/// not copied: an empty value or a word for "no" leaves the playground off.
 	pub fn apply_environment(&mut self, env: &dyn Fn(&str) -> Option<String>) {
 		if let Some(name) = env("NAME") {
 			self.name = name;
 		}
 		if let Some(playground) = env("PLAYGROUND") {
-			self.playground = !playground.is_empty();
+			self.playground = !matches!(
+				playground.to_ascii_lowercase().as_str(),
+				"" | "false" | "0" | "no" | "off"
+			);
 		}
 		self.production = env("NODE_ENV").as_deref() == Some("production");
 	}
@@ -345,20 +376,64 @@ mod tests {
 		.unwrap();
 		match cli {
 			Cli::Command(Command::Healthcheck(args)) => {
-				assert_eq!(args.target_url(), "http://10.0.0.1:9/health");
+				assert_eq!(args.target_url(&|_| None), "http://10.0.0.1:9/health");
 			},
+			other => panic!("expected healthcheck, got {other:?}"),
+		}
+	}
+
+	/// The URL `omnihedron healthcheck <args>` probes in an environment holding `vars`.
+	fn probed(args: &[&str], vars: &'static [(&'static str, &'static str)]) -> String {
+		let line = ["omnihedron", "healthcheck"].iter().chain(args).copied();
+		match Cli::try_parse_from(line).unwrap() {
+			Cli::Command(Command::Healthcheck(args)) =>
+				args.target_url(&|k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())),
 			other => panic!("expected healthcheck, got {other:?}"),
 		}
 	}
 
 	#[test]
 	fn healthcheck_port_builds_url() {
-		let cli = Cli::try_parse_from(["omnihedron", "healthcheck", "--port", "4000"]).unwrap();
-		match cli {
-			Cli::Command(Command::Healthcheck(args)) => {
-				assert_eq!(args.target_url(), "http://127.0.0.1:4000/health");
-			},
-			other => panic!("expected healthcheck, got {other:?}"),
+		assert_eq!(probed(&["--port", "4000"], &[]), "http://127.0.0.1:4000/health");
+		assert_eq!(probed(&[], &[]), "http://127.0.0.1:3000/health");
+	}
+
+	/// The probe finds a server whose port was set the TypeScript way, in the server's order.
+	#[test]
+	fn healthcheck_reads_the_port_as_the_server_does() {
+		let port = |args: &[&str], vars| {
+			probed(args, vars)
+				.trim_start_matches("http://127.0.0.1:")
+				.trim_end_matches("/health")
+				.to_string()
+		};
+		assert_eq!(port(&[], &[("OMNIHEDRON_PORT", "4001")]), "4001");
+		assert_eq!(port(&[], &[("OMNIHEDRON_PORT", "4001"), ("SUBQL_QUERY_PORT", "4002")]), "4002");
+		assert_eq!(port(&["--port", "4003"], &[("SUBQL_QUERY_PORT", "4002")]), "4003");
+		assert_eq!(port(&["--port", "4003"], &[("PORT", "4004")]), "4004");
+		assert_eq!(port(&[], &[("PORT", "abc"), ("SUBQL_QUERY_PORT", "4002")]), "4002");
+	}
+
+	#[test]
+	fn the_port_variable_beats_the_flag() {
+		assert_eq!(requested_port(Some(5000), Some("4000")).unwrap(), Some(4000));
+		assert_eq!(requested_port(Some(5000), None).unwrap(), Some(5000));
+		assert_eq!(requested_port(None, None).unwrap(), None);
+	}
+
+	#[test]
+	fn a_variable_parse_int_cannot_read_is_passed_over() {
+		for env in ["", "abc", "  "] {
+			assert_eq!(requested_port(Some(5000), Some(env)).unwrap(), Some(5000), "{env:?}");
+		}
+		assert_eq!(requested_port(None, Some("4000abc")).unwrap(), Some(4000));
+		assert_eq!(requested_port(None, Some(" 4000")).unwrap(), Some(4000));
+	}
+
+	#[test]
+	fn port_zero_and_out_of_range_are_errors() {
+		for env in ["0", "-1", "65536", "99999"] {
+			assert!(requested_port(None, Some(env)).is_err(), "{env}");
 		}
 	}
 
@@ -526,12 +601,28 @@ mod tests {
 		assert_eq!((cfg.name.as_str(), cfg.playground, cfg.production), ("app", false, false));
 		cfg.apply_environment(&env(&[
 			("NAME", "other"),
-			("PLAYGROUND", "false"),
+			("PLAYGROUND", "anything"),
 			("NODE_ENV", "production"),
 		]));
 		assert_eq!((cfg.name.as_str(), cfg.playground, cfg.production), ("other", true, true));
 		cfg.apply_environment(&env(&[("PLAYGROUND", ""), ("NODE_ENV", "development")]));
 		assert_eq!((cfg.playground, cfg.production), (false, false));
+	}
+
+	#[test]
+	fn a_playground_variable_that_says_no_leaves_it_off() {
+		let mut cfg = match Cli::try_parse_from(["omnihedron", "--name", "app", "--playground"]) {
+			Ok(Cli::Serve(cfg)) => cfg,
+			other => panic!("{other:?}"),
+		};
+		for (value, on) in
+			[("false", false), ("FALSE", false), ("0", false), ("no", false), ("off", false)]
+				.into_iter()
+				.chain([("true", true), ("1", true), ("yes", true)])
+		{
+			cfg.apply_environment(&|name| (name == "PLAYGROUND").then(|| value.to_string()));
+			assert_eq!(cfg.playground, on, "PLAYGROUND={value}");
+		}
 	}
 
 	#[test]

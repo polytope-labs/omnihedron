@@ -77,7 +77,8 @@ pub fn run(args: &HealthcheckArgs) -> i32 {
 		},
 	};
 
-	let result = runtime.block_on(probe(&args.target_url(), Duration::from_secs(args.timeout)));
+	let url = args.target_url(&|name| std::env::var(name).ok());
+	let result = runtime.block_on(probe(&url, Duration::from_secs(args.timeout)));
 	// Dropping the runtime waits for the blocking pool (reqwest resolves names
 	// via spawn_blocking), which can outlive the probe timeout. Don't block.
 	runtime.shutdown_background();

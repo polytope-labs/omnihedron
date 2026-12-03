@@ -276,13 +276,13 @@ check with `["CMD", "omnihedron", "healthcheck"]`.
 | Flag | Env var | Default | Description |
 |---|---|---|---|
 | `--url` | `OMNIHEDRON_HEALTHCHECK_URL` | `http://127.0.0.1:<port>/health` | Full URL to probe (overrides `--port`) |
-| `--port` / `-p` | `OMNIHEDRON_PORT` | `3000` | Port the local server listens on |
+| `--port` / `-p` | `PORT`, `SUBQL_QUERY_PORT`, `OMNIHEDRON_PORT` | `3000` | Port the local server listens on, chosen the way the server chooses it |
 | `--timeout` | `OMNIHEDRON_HEALTHCHECK_TIMEOUT` | `3` | Request timeout in seconds |
 
-The check inherits the container's environment but not its `command:` arguments. If the
-server port is set only via `--port` in `command:`, set `OMNIHEDRON_PORT` on the container
-instead (or pass `--port` in the healthcheck test). The check does not read `PORT` or
-`SUBQL_QUERY_PORT`.
+The check inherits the container's environment but not its `command:` arguments. It reads
+the port from the same variables as the server, in the same order, so a port set through
+`PORT`, `SUBQL_QUERY_PORT` or `OMNIHEDRON_PORT` needs nothing more. If the port is set only
+via `--port` in `command:`, pass the same `--port` in the healthcheck test.
 
 Exit codes: `0` when `/health` returns 2xx; `1` when the probe fails (non-2xx, including
 `503` when the database is down or the server is shutting down, timeout, connection error);

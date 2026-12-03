@@ -39,7 +39,7 @@ use tokio::sync::RwLock;
 use tracing::info;
 use tracing_subscriber::{EnvFilter, fmt, fmt::writer::BoxMakeWriter, prelude::*};
 
-use config::{Cli, Command, Config, DbConfig};
+use config::{Cli, Command, Config, DEFAULT_PORT, DbConfig, requested_port};
 use db::{create_pool, discover_schema};
 use hot_reload::start_schema_listener;
 use introspection::{introspect_enums, introspect_schema, introspect_search_functions};
@@ -222,7 +222,6 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 /// `--port`, then the first free port from 3000 to 3010. A value `parseInt` cannot read is
 /// passed over; port 0 is an error, never "any port".
 async fn listen(flag: Option<u16>, env: Option<&str>) -> anyhow::Result<tokio::net::TcpListener> {
-	const DEFAULT_PORT: u16 = 3000;
 	match requested_port(flag, env)? {
 		Some(port) => Ok(bind(port).await?),
 		None => {
@@ -238,15 +237,6 @@ async fn listen(flag: Option<u16>, env: Option<&str>) -> anyhow::Result<tokio::n
 				DEFAULT_PORT + 10
 			)
 		},
-	}
-}
-
-/// The port asked for: `PORT` if `parseInt` can read it, else `--port`, else none.
-fn requested_port(flag: Option<u16>, env: Option<&str>) -> anyhow::Result<Option<u16>> {
-	match env.and_then(yargs::parse_int).or(flag.map(i64::from)) {
-		Some(port @ 1..=65535) => Ok(Some(port as u16)),
-		Some(port) => anyhow::bail!("Invalid port {port}"),
-		None => Ok(None),
 	}
 }
 
@@ -311,32 +301,4 @@ fn setup_logging(cfg: &Config) -> anyhow::Result<()> {
 			.init();
 	}
 	Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-	use super::requested_port;
-
-	#[test]
-	fn the_port_variable_beats_the_flag() {
-		assert_eq!(requested_port(Some(5000), Some("4000")).unwrap(), Some(4000));
-		assert_eq!(requested_port(Some(5000), None).unwrap(), Some(5000));
-		assert_eq!(requested_port(None, None).unwrap(), None);
-	}
-
-	#[test]
-	fn a_variable_parse_int_cannot_read_is_passed_over() {
-		for env in ["", "abc", "  "] {
-			assert_eq!(requested_port(Some(5000), Some(env)).unwrap(), Some(5000), "{env:?}");
-		}
-		assert_eq!(requested_port(None, Some("4000abc")).unwrap(), Some(4000));
-		assert_eq!(requested_port(None, Some(" 4000")).unwrap(), Some(4000));
-	}
-
-	#[test]
-	fn port_zero_and_out_of_range_are_errors() {
-		for env in ["0", "-1", "65536", "99999"] {
-			assert!(requested_port(None, Some(env)).is_err(), "{env}");
-		}
-	}
 }

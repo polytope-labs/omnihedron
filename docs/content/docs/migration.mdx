@@ -257,7 +257,6 @@ Here the TypeScript service has a defect that omnihedron does not copy.
 |---|---|---|
 | Text of a validation or syntax error | graphql-js wording | async-graphql wording. Both answer HTTP 400 with the same `extensions.code`. |
 | A filter value of the wrong shape, such as `filter: {name: "Bob"}` | Rejected while validating: HTTP 400 | Rejected while executing: HTTP 200, the root field is `null`, same message |
-| A negative `offset` | The field fails with a Node.js assertion message | The field fails with PostgreSQL's `OFFSET must not be negative`. If only `totalCount` is selected, the count is returned. |
 | A NULL element inside an array of enums, intervals, points or ranges | Returned as `null` | Cannot be returned as `null`. This is a limit of async-graphql's dynamic schema. |
 | Several non-null sibling fields fail together | Reports the first | Reports each |
 | `ETag` and `304 Not Modified` | Supported by Express | Not supported |
@@ -412,7 +411,7 @@ services:
 
 1. **Image:** `subquerynetwork/subql-query:latest` becomes `polytopelabs/omnihedron:latest`.
 2. **Command and environment:** unchanged.
-3. **Health check:** the image has a built-in `HEALTHCHECK` that runs `omnihedron healthcheck`. It probes port 3000. If the server listens on another port, set `OMNIHEDRON_PORT` on the container, or pass `--port` in the health check command. See [Docker](/docs/docker).
+3. **Health check:** the image has a built-in `HEALTHCHECK` that runs `omnihedron healthcheck`. It reads the port from the environment as the server does (`PORT`, `SUBQL_QUERY_PORT`, `OMNIHEDRON_PORT`, else 3000). If the port is set only by `--port` in the container command, pass the same `--port` in the health check command. See [Docker](/docs/docker).
 
 ### Building from source with Docker
 

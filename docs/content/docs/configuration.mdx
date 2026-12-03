@@ -111,12 +111,12 @@ omnihedron healthcheck --port 3000
 | Flag | Env var | Default | Description |
 |---|---|---|---|
 | `--url` | `OMNIHEDRON_HEALTHCHECK_URL` | `http://127.0.0.1:<port>/health` | Full URL to probe (overrides `--port`) |
-| `--port` / `-p` | `OMNIHEDRON_PORT` | `3000` | Port the local server listens on |
+| `--port` / `-p` | `PORT`, `SUBQL_QUERY_PORT`, `OMNIHEDRON_PORT` | `3000` | Port the local server listens on, chosen the way the server chooses it |
 | `--timeout` | `OMNIHEDRON_HEALTHCHECK_TIMEOUT` | `3` | Request timeout in seconds |
 
-`OMNIHEDRON_PORT` is used here because the container's `HEALTHCHECK` process inherits its
-environment but not its `command:` arguments. The subcommand does not read `PORT` or
-`SUBQL_QUERY_PORT`.
+The container's `HEALTHCHECK` process inherits its environment but not its `command:`
+arguments. The subcommand reads the port from the same variables as the server, in the same
+order: `PORT`, then `--port`, then `SUBQL_QUERY_PORT`, then `OMNIHEDRON_PORT`, else 3000.
 
 Exit codes: `0` when `/health` returns 2xx; `1` when the probe fails (non-2xx, including
 `503` when the database is down or the server is shutting down, timeout, connection error);
