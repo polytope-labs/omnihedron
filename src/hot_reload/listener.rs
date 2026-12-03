@@ -42,17 +42,15 @@ use std::{
 
 use async_graphql::dynamic::Schema;
 use deadpool_postgres::Pool;
-use tokio::{sync::Notify, task::JoinHandle};
-use tokio_postgres::AsyncMessage;
-use tracing::{error, info, warn};
+use tokio::sync::Notify;
+use tracing::{error, info};
 
 use super::state::SchemaState;
 use crate::{
 	config::{Config, DbConfig},
 	db::{
 		hash::{hash_name, schema_channel_1x},
-		notifier::listen_statement,
-		pool::{build_tls_connector, session_config},
+		listen::Listener,
 	},
 	introspection::{Introspection, introspect},
 	schema::build_schema,
@@ -93,15 +91,9 @@ impl Default for Timing {
 	}
 }
 
-/// The connection that listens, and the mark its driver sets.
-struct Session {
-	client: tokio_postgres::Client,
-	driver: JoinHandle<()>,
-}
-
 /// What [`listen_for_changes`] opened, for [`Reloader::start`].
 pub struct Listening {
-	session: Option<Session>,
+	session: Option<Listener>,
 	dirty: Arc<Notify>,
 }
 
@@ -135,41 +127,20 @@ async fn connect(
 	db: &DbConfig,
 	dirty: &Arc<Notify>,
 	timing: &Timing,
-) -> anyhow::Result<Session> {
-	let tls = build_tls_connector(cfg)?;
-	let (client, mut connection) = session_config(db, cfg, &db.host, false).connect(tls).await?;
-
+) -> anyhow::Result<Listener> {
 	let dirty = dirty.clone();
-	let driver = tokio::spawn(async move {
-		loop {
-			match futures::future::poll_fn(|cx| connection.poll_message(cx)).await {
-				// Any role may `NOTIFY` on a channel it knows the name of: only this payload
-				// counts.
-				Some(Ok(AsyncMessage::Notification(n))) if n.payload() == "schema_updated" =>
-					dirty.notify_one(),
-				Some(Ok(_)) => {},
-				Some(Err(e)) => {
-					warn!(error = %e, "The connection that listens for schema changes failed");
-					break;
-				},
-				None => break,
-			}
+	let channels = channels(cfg);
+	let listener = Listener::open(cfg, db, &channels, timing.statement_timeout, move |n| {
+		// Any role may `NOTIFY` on a channel it knows the name of: only this payload counts.
+		if n.payload() == "schema_updated" {
+			dirty.notify_one();
 		}
-	});
-
-	for channel in channels(cfg) {
-		let listen = tokio::time::timeout(
-			timing.statement_timeout,
-			client.batch_execute(&listen_statement(&channel)),
-		)
-		.await;
-		if let Err(e) = listen.map_err(anyhow::Error::from).and_then(|r| Ok(r?)) {
-			driver.abort();
-			return Err(e.context(format!("LISTEN on {channel}")));
-		}
+	})
+	.await?;
+	for channel in channels {
 		info!(channel = %channel, "Listening for schema changes");
 	}
-	Ok(Session { client, driver })
+	Ok(listener)
 }
 
 /// Everything a schema is rebuilt from, and swapped into.
@@ -200,21 +171,17 @@ pub struct Loaded {
 /// every reload does. The build is CPU work, so it runs on the threads made for that; a panic in
 /// it, which nothing in the database should be able to cause, is an error here and not the end of
 /// the task that reloads.
-pub async fn load_schema(
-	pool: &Arc<Pool>,
-	schema_pool: &Arc<Pool>,
-	cfg: &Arc<Config>,
-) -> anyhow::Result<Loaded> {
+pub async fn load_schema(schema_pool: &Arc<Pool>, cfg: &Arc<Config>) -> anyhow::Result<Loaded> {
 	let Introspection { tables, listed, enums, search_functions } =
 		introspect(schema_pool, &cfg.name).await?;
 	// The history mode may have changed too. Not being able to read it fails the load: a schema
 	// without the `timestamp` argument of a project that has it would be wrong until the next one.
 	let historical =
 		crate::resolvers::metadata::historical_arg_name(schema_pool, &cfg.name).await?;
-	let (pool, cfg) = (pool.clone(), cfg.clone());
+	let cfg = cfg.clone();
 	let counts = (tables.len(), enums.len(), search_functions.len());
 	let schema =
-		blocking(move || build_schema(&tables, &enums, pool, cfg, &historical, &search_functions))
+		blocking(move || build_schema(&tables, &enums, cfg, &historical, &search_functions))
 			.await??;
 	Ok(Loaded { schema, tables: counts.0, listed, enums: counts.1, search_functions: counts.2 })
 }
@@ -241,7 +208,7 @@ impl Reloader {
 		let start = Instant::now();
 		let loaded = tokio::time::timeout(
 			self.timing.rebuild_timeout,
-			load_schema(&self.pool, &self.schema_pool, &self.cfg),
+			load_schema(&self.schema_pool, &self.cfg),
 		)
 		.await
 		.map_err(|_| {
@@ -294,7 +261,12 @@ impl Reloader {
 	}
 
 	/// Serve one connection until it fails: say why.
-	async fn serve(&self, mut session: Session, dirty: &Notify, retry: &mut Retry) -> &'static str {
+	async fn serve(
+		&self,
+		mut session: Listener,
+		dirty: &Notify,
+		retry: &mut Retry,
+	) -> &'static str {
 		let period = Duration::from_millis(self.cfg.sl_keep_alive_interval.max(1));
 		let mut keep_alive = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
 		keep_alive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -315,19 +287,13 @@ impl Reloader {
 				},
 				_ = retry_due => self.attempt(retry).await,
 				_ = keep_alive.tick() => {
-					let ping = tokio::time::timeout(
-						self.timing.statement_timeout,
-						session.client.batch_execute("SELECT 1"),
-					)
-					.await;
-					if !matches!(ping, Ok(Ok(()))) {
+					if session.keep_alive().await.is_err() {
 						break "the keep-alive statement failed";
 					}
 				},
-				_ = &mut session.driver => break "the connection closed",
+				() = session.closed() => break "the connection closed",
 			}
 		};
-		session.driver.abort();
 		reason
 	}
 

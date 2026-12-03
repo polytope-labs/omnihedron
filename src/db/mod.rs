@@ -21,6 +21,7 @@
 //!   project name supplied via `--name`.
 
 pub mod hash;
+pub mod listen;
 pub mod notifier;
 pub mod pool;
 pub mod schema_discovery;
@@ -89,6 +90,11 @@ impl std::fmt::Display for Error {
 /// once, leave every connection held by a request that waits for one.
 pub struct RequestClient {
 	source: Source,
+	/// The statements run since the request began, or since the last [`Self::reset`]. A client may
+	/// run `limit`: every nested connection costs one per parent row, and the timeout of a
+	/// statement does not bound their sum.
+	statements: AtomicUsize,
+	limit: usize,
 	/// `--query-explain`: log every statement before it runs.
 	explain: bool,
 }
@@ -96,17 +102,12 @@ pub struct RequestClient {
 enum Source {
 	/// One connection for the whole request, with its statement cache. The first statement takes
 	/// it from the pool, so a request that is refused before it runs, or that asks nothing
-	/// from the database, never waits for a connection. A request may run `limit` statements:
-	/// every nested connection costs one per parent row, and the timeout of a statement does
-	/// not bound their sum.
-	Held {
-		pool: deadpool_postgres::Pool,
-		held: tokio::sync::OnceCell<Lease>,
-		statements: AtomicUsize,
-		limit: usize,
-	},
-	/// A connection for as long as one statement runs, for clients that outlive a request.
-	Pooled(deadpool_postgres::Pool),
+	/// from the database, never waits for a connection.
+	Held { pool: deadpool_postgres::Pool, held: tokio::sync::OnceCell<Lease> },
+	/// A connection for as long as one statement runs, for clients that outlive a request. At most
+	/// as many statements run at once as `gate` has permits, so that what a burst of events asks
+	/// of the pool leaves connections for requests.
+	Pooled { pool: deadpool_postgres::Pool, gate: std::sync::Arc<tokio::sync::Semaphore> },
 }
 
 /// How long a connection whose statement was abandoned is given to finish it before it is closed.
@@ -227,31 +228,39 @@ impl RequestClient {
 
 	/// [`Self::new`], logging each statement at info level when `explain` is set.
 	pub fn with_explain(pool: &deadpool_postgres::Pool, explain: bool) -> Self {
-		let source = Source::Held {
-			pool: pool.clone(),
-			held: tokio::sync::OnceCell::new(),
-			statements: AtomicUsize::new(0),
-			limit: MAX_STATEMENTS,
-		};
-		Self { source, explain }
+		let source = Source::Held { pool: pool.clone(), held: tokio::sync::OnceCell::new() };
+		Self::of(source, explain)
 	}
 
 	/// A client that takes a connection from the pool for each statement and gives it back at
-	/// once. A subscription lives for as long as its client stays connected, and must not keep a
-	/// pooled connection that long.
-	pub fn pooled(pool: deadpool_postgres::Pool) -> Self {
-		Self { source: Source::Pooled(pool), explain: false }
+	/// once, after waiting for a permit of `gate`. A subscription lives for as long as its client
+	/// stays connected, and must not keep a pooled connection that long. What it may ask for
+	/// between two calls of [`Self::reset`] is bounded like a request's statements.
+	pub fn pooled(
+		pool: deadpool_postgres::Pool,
+		gate: std::sync::Arc<tokio::sync::Semaphore>,
+		explain: bool,
+	) -> Self {
+		Self::of(Source::Pooled { pool, gate }, explain)
 	}
 
-	/// Count a statement against the request's bound, and log it when `--query-explain` asks.
+	fn of(source: Source, explain: bool) -> Self {
+		Self { source, statements: AtomicUsize::new(0), limit: MAX_STATEMENTS, explain }
+	}
+
+	/// Start counting again: the client serves the next event of a subscription, which has its
+	/// own bound.
+	pub fn reset(&self) {
+		self.statements.store(0, Ordering::Relaxed);
+	}
+
+	/// Count a statement against the bound, and log it when `--query-explain` asks.
 	fn begin(
 		&self,
 		sql: &str,
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<(), Error> {
-		if let Source::Held { statements, limit, .. } = &self.source &&
-			statements.fetch_add(1, Ordering::Relaxed) >= *limit
-		{
+		if self.statements.fetch_add(1, Ordering::Relaxed) >= self.limit {
 			return Err(Error::TooManyStatements);
 		}
 		if self.explain {
@@ -271,6 +280,17 @@ impl RequestClient {
 			.map_err(pool_error)
 	}
 
+	/// A connection for one statement of a pooled client, once the gate lets it through, and the
+	/// permit that is kept until the statement is over.
+	async fn lease<'a>(
+		pool: &deadpool_postgres::Pool,
+		gate: &'a tokio::sync::Semaphore,
+	) -> Result<(Option<tokio::sync::SemaphorePermit<'a>>, Lease), Error> {
+		// A closed gate is one nothing waits at any more: nothing closes it.
+		let permit = gate.acquire().await.ok();
+		Ok((permit, Lease::new(checkout(pool).await.map_err(pool_error)?)))
+	}
+
 	/// Execute a query using the shared connection and statement cache.
 	pub async fn query(
 		&self,
@@ -281,8 +301,10 @@ impl RequestClient {
 		Ok(match &self.source {
 			Source::Held { pool, held, .. } =>
 				Self::connection(pool, held).await?.query(sql, params).await?,
-			Source::Pooled(pool) =>
-				Lease::new(checkout(pool).await.map_err(pool_error)?).query(sql, params).await?,
+			Source::Pooled { pool, gate } => {
+				let (_permit, lease) = Self::lease(pool, gate).await?;
+				lease.query(sql, params).await?
+			},
 		})
 	}
 
@@ -296,10 +318,10 @@ impl RequestClient {
 		Ok(match &self.source {
 			Source::Held { pool, held, .. } =>
 				Self::connection(pool, held).await?.query_one(sql, params).await?,
-			Source::Pooled(pool) =>
-				Lease::new(checkout(pool).await.map_err(pool_error)?)
-					.query_one(sql, params)
-					.await?,
+			Source::Pooled { pool, gate } => {
+				let (_permit, lease) = Self::lease(pool, gate).await?;
+				lease.query_one(sql, params).await?
+			},
 		})
 	}
 
@@ -314,10 +336,10 @@ impl RequestClient {
 		Ok(match &self.source {
 			Source::Held { pool, held, .. } =>
 				Self::connection(pool, held).await?.query_opt(sql, params).await?,
-			Source::Pooled(pool) =>
-				Lease::new(checkout(pool).await.map_err(pool_error)?)
-					.query_opt(sql, params)
-					.await?,
+			Source::Pooled { pool, gate } => {
+				let (_permit, lease) = Self::lease(pool, gate).await?;
+				lease.query_opt(sql, params).await?
+			},
 		})
 	}
 }
@@ -330,16 +352,14 @@ mod tests {
 
 	impl RequestClient {
 		/// A client that may run `limit` statements.
-		fn with_limit(mut self, new: usize) -> Self {
-			if let Source::Held { limit, .. } = &mut self.source {
-				*limit = new;
-			}
+		fn with_limit(mut self, limit: usize) -> Self {
+			self.limit = limit;
 			self
 		}
 	}
 
-	/// The bound is on the statements of a request, whether they run or fail, and a client that
-	/// outlives requests has none.
+	/// The bound is on the statements of a request, whether they run or fail, and on those of a
+	/// client that outlives requests between two resets.
 	#[tokio::test]
 	async fn a_request_runs_a_bounded_number_of_statements() {
 		let pool = unreachable_pool(1);
@@ -352,10 +372,49 @@ mod tests {
 			assert!(matches!(error, Error::TooManyStatements), "{error}");
 			assert_eq!(error.to_string(), "The request ran more than 10000 statements.");
 		}
-		let pooled = RequestClient::pooled(pool).with_limit(3);
-		for _ in 0..5 {
-			assert!(matches!(pooled.query("SELECT 1", &[]).await, Err(Error::Postgres(_))));
+		let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+		let pooled = RequestClient::pooled(pool, gate, false).with_limit(3);
+		for round in 0..2 {
+			for _ in 0..3 {
+				assert!(matches!(pooled.query("SELECT 1", &[]).await, Err(Error::Postgres(_))));
+			}
+			let error = pooled.query("SELECT 1", &[]).await.unwrap_err();
+			assert!(matches!(error, Error::TooManyStatements), "round {round}: {error}");
+			// The next event of a subscription has a bound of its own.
+			pooled.reset();
 		}
+	}
+
+	/// A pooled client runs as many statements at a time as its gate has permits, and gives the
+	/// permit back when the statement is over, whether it worked or not.
+	#[tokio::test]
+	async fn a_pooled_client_waits_at_its_gate() {
+		let Some(pool) = pool::database_pool(4).await else { return };
+		let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+		let client = std::sync::Arc::new(RequestClient::pooled(pool.clone(), gate.clone(), false));
+		let slow = {
+			let client = client.clone();
+			tokio::spawn(async move { client.query("SELECT pg_sleep(0.5)", &[]).await.map(|_| ()) })
+		};
+		while gate.available_permits() > 0 {
+			tokio::time::sleep(Duration::from_millis(5)).await;
+		}
+		// One statement is running: another waits, and the pool still has connections for
+		// requests.
+		let waiting = {
+			let client = client.clone();
+			tokio::spawn(async move { client.query_one("SELECT 1", &[]).await.map(|_| ()) })
+		};
+		tokio::time::sleep(Duration::from_millis(150)).await;
+		assert!(!waiting.is_finished(), "the second statement did not wait for the gate");
+		let request = RequestClient::new(&pool);
+		let started = Instant::now();
+		request.query_one("SELECT 1", &[]).await.unwrap();
+		assert!(started.elapsed() < Duration::from_millis(300), "a request waited for the gate");
+		slow.await.unwrap().unwrap();
+		waiting.await.unwrap().unwrap();
+		assert!(client.query("SELECT * FROM no_such_table", &[]).await.is_err());
+		assert_eq!(gate.available_permits(), 1);
 	}
 
 	/// A statement whose caller went away is still running. Its connection is not idle, so it is

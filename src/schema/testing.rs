@@ -50,9 +50,8 @@ pub async fn database_schema(
 		eprintln!("SKIP: no schema {name}");
 		return None;
 	}
-	let schema =
-		build_schema(&tables, &enums, pool.clone(), cfg.clone(), "blockHeight", &search_functions)
-			.expect("schema");
+	let schema = build_schema(&tables, &enums, cfg.clone(), "blockHeight", &search_functions)
+		.expect("schema");
 	Some((schema, cfg))
 }
 

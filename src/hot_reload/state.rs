@@ -23,6 +23,7 @@
 use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
+use tokio::sync::watch;
 
 use crate::metrics::{
 	SCHEMA_LAST_RELOAD_TIMESTAMP_SECONDS, SCHEMA_RELOAD_FAILURES_TOTAL, SCHEMA_STALE,
@@ -33,6 +34,8 @@ pub struct SchemaState {
 	/// The PostgreSQL schema the service serves.
 	pub schema_name: String,
 	inner: Mutex<Inner>,
+	/// The number of reloads that succeeded, for what must end when the schema is replaced.
+	reloaded: watch::Sender<u64>,
 }
 
 struct Inner {
@@ -79,6 +82,7 @@ impl SchemaState {
 				reloads: 0,
 				failure: None,
 			}),
+			reloaded: watch::channel(0).0,
 		};
 		state.publish(Utc::now(), false);
 		state
@@ -95,6 +99,13 @@ impl SchemaState {
 			inner.failure = None;
 		}
 		self.publish(now, false);
+		self.reloaded.send_modify(|reloads| *reloads += 1);
+	}
+
+	/// Changes each time a reload succeeds. A WebSocket is served the schema that was current when
+	/// it connected, and ends when this changes.
+	pub fn reloads(&self) -> watch::Receiver<u64> {
+		self.reloaded.subscribe()
 	}
 
 	/// A reload failed, for `error`: the schema in use is the one built before.
@@ -164,6 +175,22 @@ mod tests {
 		let snapshot = state.snapshot();
 		assert!(snapshot.stale.is_none());
 		assert_eq!((snapshot.table_count, snapshot.reloads), (5, 1));
+	}
+
+	/// Whoever waits for the schema to be replaced is told when a reload succeeds, and not when
+	/// one fails.
+	#[test]
+	fn a_reload_that_works_is_told_to_those_who_wait_for_one() {
+		let state = SchemaState::new("app".into(), 3);
+		let mut reloads = state.reloads();
+		assert!(!reloads.has_changed().unwrap());
+		state.failed("boom");
+		assert!(!reloads.has_changed().unwrap());
+		state.loaded(3);
+		assert!(reloads.has_changed().unwrap());
+		reloads.mark_unchanged();
+		state.loaded(3);
+		assert!(reloads.has_changed().unwrap());
 	}
 
 	/// The metric says what `/health` says: 1 while stale, 0 once a reload works, and the failures

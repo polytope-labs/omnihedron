@@ -12,7 +12,7 @@ omnihedron takes the same command line and environment as the TypeScript `@subql
 | `--name` / `-n` | `OMNIHEDRON_NAME` | required | Project name: the PostgreSQL schema, or a name in `public.subqueries` |
 | `--port` / `-p` | `OMNIHEDRON_PORT` | first free port from 3000 to 3010 | HTTP port |
 | `--playground` | `OMNIHEDRON_PLAYGROUND` | off | Serve the GraphiQL page to browsers |
-| `--subscription` | `OMNIHEDRON_SUBSCRIPTION` | off | Enable WebSocket subscriptions |
+| `--subscription` | `OMNIHEDRON_SUBSCRIPTION` | off | Enable WebSocket subscriptions on `/` and `/ws`. See [WebSockets](#websockets). |
 | `--aggregate` | `OMNIHEDRON_AGGREGATE` | on | Enable the aggregate functions (`sum`, `min`, `average`, …) |
 | `--unsafe` | `OMNIHEDRON_UNSAFE` | off | Remove the default page size. Alias: `--unsafe-mode`. |
 | `--query-limit` | `OMNIHEDRON_QUERY_LIMIT` | `100` | Largest page a connection returns |
@@ -25,7 +25,7 @@ omnihedron takes the same command line and environment as the TypeScript `@subql
 | `--disable-hot-schema` | `OMNIHEDRON_DISABLE_HOT_SCHEMA` | off | Do not reload the schema when the indexer changes it |
 | `--sl-keep-alive-interval` | `OMNIHEDRON_SL_KEEP_ALIVE_INTERVAL` | `180000` | Keep-alive interval of the schema listener, in ms |
 | `--metrics` | `OMNIHEDRON_METRICS` | on | Serve Prometheus metrics at `/metrics` |
-| `--shutdown-timeout` | `OMNIHEDRON_SHUTDOWN_TIMEOUT` | `30` | Seconds to wait for running requests on shutdown, then 5 more for responses being written. The process exits after that. |
+| `--shutdown-timeout` | `OMNIHEDRON_SHUTDOWN_TIMEOUT` | `30` | Seconds to wait for running requests on shutdown, then 5 more for responses being written. The process exits after that. Open WebSockets are closed with a close frame at once, and count in the wait until they are gone. |
 | `--dictionary-optimisation` | `OMNIHEDRON_DICTIONARY_OPTIMISATION` | off | Treat any `orderBy` as unique, so no primary key is added to the `ORDER BY` |
 | `--no-historical` | `OMNIHEDRON_NO_HISTORICAL` | off | Skip the `_block_range` condition and the historical argument |
 | `--query-explain` | `OMNIHEDRON_QUERY_EXPLAIN` | off | Log every GraphQL query (written escaped, on one line) and every SQL statement at info level |
@@ -82,11 +82,33 @@ Time bounds on a connection close it, so they have no message either:
 Six more bounds have no message, because nothing is refused:
 
 - A burst of `schema_updated` notifications is one rebuild, made when 0.5 s have passed without a new one (and at the latest 5 s after the first).
-- `LISTEN` and the keep-alive statement of the schema listener have 10 s each; a connection that does not answer is opened again, 5 s later.
+- `LISTEN` and the keep-alive statement of the schema listener, and of the connection that delivers subscription events, have 10 s each; a connection that does not answer is opened again, 5 s later.
 - The operations of a batch run at most four at a time, and at most half the pool at a time, so one batch cannot hold every connection.
 - A request takes its pool connection when its first statement runs. A request that is refused, or that asks nothing of the database (`{ __typename }`), never waits for one.
 - A pool connection keeps at most 1,000 prepared statements, about twice what every document the client applications send prepares on one connection. When it has more, it drops them all, and PostgreSQL deallocates them; the next request prepares again what it needs.
 - The persisted-query store holds at most 16 MiB of queries. When it is full the query used longest ago is dropped, and the client that sent it registers it again.
+
+### WebSockets
+
+With `--subscription`, `/` and `/ws` upgrade to WebSockets that speak `graphql-transport-ws` and `graphql-ws`. A socket runs any operation, queries included, as the TypeScript service's does, and each one is checked as an HTTP request is, by the same code: the fixed limits above, `--query-depth-limit`, `--query-alias-limit`, `--query-complexity`, the introspection block of `NODE_ENV=production` and the check of variables. A query has the deadline and the bound on statements of a request. The TypeScript service applies none of them to a socket.
+
+What a client can make the service hold over sockets is bounded too, and applies in `--unsafe` mode as well. A socket that passes a bound is closed with a close frame whose code and reason say why.
+
+| Bound | Value | What happens |
+|---|---|---|
+| Size of a message | 100 kB, as a request body | The socket is closed, code 1009. |
+| Operations on one socket (queries running and subscriptions live) | 100 | The operation is answered with ``The socket has 100 operations running, the most it takes. Complete one before you start another.`` The socket stays. |
+| Sockets open at once. They are counted beside the requests in flight, not among them: a socket that waits for events holds no pool connection. | 50 × `--max-connection` (500 by default) | The upgrade is answered HTTP 503 with `Retry-After: 1`, ``The server has 500 WebSockets open, the most it takes. Try again shortly.`` |
+| Silence from the client. The server pings every 30 s, and a client that is there answers, whatever it says itself, so a quiet subscription is not closed. | 90 s | The socket is closed, code 4408. |
+| Events a subscriber may fall behind by. A subscriber that is not read as fast as events come would otherwise make the service hold them. | 1,024 | The socket is closed, code 1013, so that the client connects again and reads what it needs with a query. What was sent to it before is delivered first. |
+| Statements of subscriptions that run at once | Half of `--max-connection`, at least 1 | They wait, so that a burst of events leaves the other half of the pool to requests. |
+| Statements one event may run (`_entity` and what is under it) | 10,000, as a request | The field fails with `The request ran more than 10000 statements.` |
+
+A socket is also closed when the server shuts down (code 1001, at once), and when the schema is reloaded (code 1012): it was given the schema that was current when it connected, and a client that connects again gets the new one. A reload happens when the indexer changes the schema, and again when the connection of the schema listener is lost and opened again. Clients of `graphql-ws` connect again by themselves after both codes.
+
+An event is parsed once, whoever subscribes to it, and the row of `_entity` is read once for it, however many subscribers select it. `_entity` has the columns the schema shows, as a query has, and a table the schema hides has no subscription. What a client writes never names a channel: the channel of a subscription is derived from the schema's name and the table's when the schema is built.
+
+The connection that receives events is opened again 5 s after it is lost, and listens to every channel again. What was notified in between is lost, as with any `LISTEN`, so a subscription that was listening is ended with ``The service lost the connection that delivers events …`` and the client subscribes again. The TypeScript service keeps such a subscription and says nothing.
 
 ### How the command line is read
 

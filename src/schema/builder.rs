@@ -51,7 +51,6 @@ use crate::{
 	},
 };
 use async_graphql::{Value as GqlValue, dynamic::*};
-use deadpool_postgres::Pool;
 use std::collections::{HashMap, HashSet};
 use tracing::warn;
 
@@ -107,7 +106,6 @@ impl FieldNames {
 pub fn build_schema(
 	tables: &[TableInfo],
 	enums: &[EnumInfo],
-	pool: Arc<Pool>,
 	cfg: Arc<Config>,
 	historical_arg_name: &str,
 	search_functions: &[crate::introspection::SearchFunction],
@@ -116,7 +114,7 @@ pub fn build_schema(
 	loop {
 		forget_warnings();
 		let (builder, clashes) =
-			assemble(&tables, &enums, &pool, &cfg, historical_arg_name, search_functions).finish();
+			assemble(&tables, &enums, &cfg, historical_arg_name, search_functions).finish();
 		if clashes.is_empty() {
 			say_warnings();
 			return builder
@@ -182,7 +180,6 @@ fn leave_out(
 fn assemble(
 	tables: &[TableInfo],
 	enums: &[EnumInfo],
-	pool: &Arc<Pool>,
 	cfg: &Arc<Config>,
 	historical_arg_name: &str,
 	search_functions: &[crate::introspection::SearchFunction],
@@ -502,7 +499,7 @@ fn assemble(
 
 	// ── Subscriptions (optional) ──────────────────────────────────────────────
 	if cfg.subscription {
-		builder = register_subscriptions(tables, pool.clone(), cfg.clone(), builder);
+		builder = register_subscriptions(tables, cfg.clone(), builder);
 	}
 
 	builder
@@ -1366,10 +1363,7 @@ mod tests {
 
 	fn build(tables: &[TableInfo]) -> anyhow::Result<Schema> {
 		let cfg = Arc::new(Config::parse_from(["omnihedron", "-n", "app"]));
-		let db = crate::config::DbConfig::from_env().unwrap();
-		// No connection is opened here — the pool is lazy.
-		let pool = Arc::new(crate::db::create_pool(&db, &cfg, false).unwrap());
-		build_schema(tables, &[], pool, cfg, "blockHeight", &[])
+		build_schema(tables, &[], cfg, "blockHeight", &[])
 	}
 
 	/// A SubQuery entity rename leaves the old table in place, still carrying the

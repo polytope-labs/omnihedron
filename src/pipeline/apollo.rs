@@ -464,116 +464,25 @@ async fn process_inner(
 		}
 	};
 
-	// ── Parse, bounded ──────────────────────────────────────────────────────────────────────
-	if let Err(error) = guard::check_source_nesting(&query) {
-		return Outcome::failed(vec![error], None);
-	}
-	let doc = match parse_query(&query) {
-		Ok(doc) => doc,
-		Err(error) => return Outcome::failed(vec![parse_error(&error)], None),
+	let Prepared { request, state, coerced, .. } = match prepare(
+		&ctx.schema,
+		ctx.cfg,
+		&query,
+		params.operation_name.as_ref(),
+		params.variables.as_ref(),
+	) {
+		Ok(prepared) => prepared,
+		Err(errors) => return Outcome::failed(errors, None),
 	};
-	// The variables as sent. What graphql-js would find at execution, such as variables that are
-	// not an object, is held back until validation and the limits have passed.
-	let (variables, mut execution_errors) = match &params.variables {
-		None | Some(Json::Null) | Some(Json::Array(_)) => (Map::new(), vec![]),
-		Some(Json::Object(map)) => (map.clone(), vec![]),
-		Some(_) => (
-			Map::new(),
-			vec![coded(
-				"Variables must be provided as an Object where each property is a variable value. Perhaps look to see if an unparsed JSON string was provided.",
-				None,
-				INTERNAL_SERVER_ERROR,
-			)],
-		),
-	};
-	if let Err(errors) = guard::check_expansion(&doc, &variables) {
-		return Outcome::failed(errors, None);
-	}
-	// A root type that does not exist. The TypeScript service answers this from the complexity
-	// plugin with a 400, which is where the request ends up in the pipeline as well.
-	if let Ok((_, op)) = select_operation(&doc, params.operation_name.as_ref()) {
-		let registry = ctx.schema.registry();
-		let missing = match op.node.ty {
-			OperationType::Query => false,
-			OperationType::Mutation => registry.mutation_type.is_none(),
-			OperationType::Subscription => registry.subscription_type.is_none(),
-		};
-		if missing {
-			let message = format!("Schema is not configured for {}s.", op.node.ty);
-			return fail(&message);
-		}
-	}
-
-	// ── What graphql-js would find at execution, held back until validation and the limits ─
-	let mut coerced = Variables::default();
-	let mut engine_operation: Option<String> = None;
-	match &select_operation(&doc, params.operation_name.as_ref()) {
-		Err(error) =>
-			if execution_errors.is_empty() {
-				execution_errors.push(error.clone());
-			},
-		Ok((name, op)) => {
-			engine_operation = name.map(|n| n.to_string());
-			match coerce_variable_values(
-				ctx.schema.registry(),
-				&op.node.variable_definitions,
-				&variables,
-			) {
-				Ok(values) => coerced = values,
-				Err(errors) =>
-					if execution_errors.is_empty() {
-						execution_errors = errors;
-					},
-			}
-		},
-	}
-
-	let state = Arc::new(RequestState {
-		operation_name: params
-			.operation_name
-			.as_ref()
-			.filter(|n| truthy(n))
-			.map(|n| n.as_str().map(str::to_owned).unwrap_or_else(|| n.to_string())),
-		variables,
-		limits: Limits {
-			complexity: ctx.cfg.query_complexity,
-			depth: ctx.cfg.query_depth_limit,
-			aliases: ctx.cfg.query_alias_limit,
-		},
-		introspection: !ctx.cfg.production,
-		execution_errors,
-		doc: doc.clone(),
-		complexity: Mutex::default(),
-		executed: Default::default(),
-		hooks_passed: Default::default(),
-		field_errors: Mutex::default(),
-	});
 
 	// ── Execute ─────────────────────────────────────────────────────────────────────────────
 	let start = std::time::Instant::now();
-	if ctx.cfg.query_explain &&
-		params.operation_name.as_ref().and_then(Json::as_str) != Some("IntrospectionQuery")
-	{
-		// Escaped: the text is the client's, and may hold a line break.
-		tracing::info!("GraphQL query: {query:?}");
-	}
-	let mut request = GqlRequest::new(query.as_str()).variables(coerced.clone());
-	request.set_parsed_query(doc);
-	if let Some(name) = &engine_operation {
-		request.operation_name = Some(name.clone());
-	}
-	let mut request = request.data(ctx.cfg.name.clone()).data(state.clone());
-	// Resolvers share one pooled connection per request, which the first statement takes. Without
-	// a pool (tests with a schema that never touches the database) there is nothing to hand them.
-	if let Some(pool) = ctx.pool {
-		// The relation loader runs its statements on the request's connection too.
-		let client = Arc::new(crate::db::RequestClient::with_explain(pool, ctx.cfg.query_explain));
-		let loader = async_graphql::dataloader::DataLoader::new(
-			RelationLoader::new(client.clone()),
-			tokio::spawn,
-		);
-		request = request.data(loader).data(client);
-	}
+	// Without a pool (tests with a schema that never touches the database) there is nothing to
+	// hand the resolvers.
+	let request = match ctx.pool {
+		Some(pool) => with_database(request, pool, ctx.cfg.query_explain),
+		None => request,
+	};
 	// Past the deadline the operation is dropped, wherever it is: waiting for a connection or for
 	// a statement. A statement already sent runs on until PostgreSQL's statement timeout ends it,
 	// and its connection goes back to the pool and serves the next request after it.
@@ -587,12 +496,7 @@ async fn process_inner(
 	}
 	let Ok(mut response) = execution else {
 		crate::metrics::record_graphql_error();
-		let message = format!(
-			"The request did not finish within {} ms, {} times --query-timeout, and was cancelled.",
-			ctx.cfg.request_deadline().as_millis(),
-			crate::config::REQUEST_DEADLINE_FACTOR
-		);
-		return Outcome::failed(vec![coded(message, None, INTERNAL_SERVER_ERROR)], Some(500));
+		return Outcome::failed(vec![deadline_error(ctx.cfg)], Some(500));
 	};
 
 	let executed = state.executed.load(Ordering::Acquire);
@@ -611,8 +515,7 @@ async fn process_inner(
 
 	// ── Shape the result like graphql-js ────────────────────────────────────────────────────
 	let mut data = response.data;
-	let mut errors: Vec<ServerError> =
-		std::mem::take(&mut *state.field_errors.lock().expect("lock"));
+	let mut errors: Vec<ServerError> = state.take_field_errors();
 	let dropped = std::mem::take(&mut response.errors);
 	shape::null_holders(&mut data, &dropped);
 	errors.extend(dropped);
@@ -647,6 +550,152 @@ async fn process_inner(
 		headers.push(("cache-control", "max-age=5, public".into()));
 	}
 	Outcome { errors, data: Some(data), status: None }
+}
+
+/// An operation that has passed what every operation passes before it runs, and is ready to.
+pub struct Prepared {
+	pub request: GqlRequest,
+	pub state: Arc<RequestState>,
+	/// The variables as the engine reads them.
+	pub coerced: Variables,
+	/// What kind of operation it is, when the request names one the document has.
+	pub operation: Option<OperationType>,
+}
+
+/// Everything an operation is checked for before it runs, whichever way it arrived: a request over
+/// HTTP and an operation on a WebSocket both go through here, and a check added here is one both
+/// get. The limits on the size and the nesting of the document, the root type that must exist, the
+/// variables, and what [`super::ext`] applies once the engine has validated it
+/// (`--query-depth-limit`, `--query-alias-limit`, `--query-complexity`, introspection in
+/// production, `Int` literals).
+///
+/// The errors of nullable fields are held back in the returned state
+/// ([`RequestState::take_field_errors`]), for whoever builds the answer to put in it.
+pub fn prepare(
+	schema: &Schema,
+	cfg: &Config,
+	query: &str,
+	operation_name: Option<&Json>,
+	variables: Option<&Json>,
+) -> Result<Prepared, Vec<ServerError>> {
+	let fail = |message: &str| vec![coded(message, None, INTERNAL_SERVER_ERROR)];
+
+	// ── Parse, bounded ──────────────────────────────────────────────────────────────────────
+	guard::check_source_nesting(query).map_err(|error| vec![error])?;
+	let doc = parse_query(query).map_err(|error| vec![parse_error(&error)])?;
+	// The variables as sent. What graphql-js would find at execution, such as variables that are
+	// not an object, is held back until validation and the limits have passed.
+	let (variables, mut execution_errors) = match variables {
+		None | Some(Json::Null) | Some(Json::Array(_)) => (Map::new(), vec![]),
+		Some(Json::Object(map)) => (map.clone(), vec![]),
+		Some(_) => (
+			Map::new(),
+			fail(
+				"Variables must be provided as an Object where each property is a variable value. Perhaps look to see if an unparsed JSON string was provided.",
+			),
+		),
+	};
+	guard::check_expansion(&doc, &variables)?;
+	// A root type that does not exist. The TypeScript service answers this from the complexity
+	// plugin with a 400, which is where the request ends up in the pipeline as well.
+	let selected = select_operation(&doc, operation_name);
+	if let Ok((_, op)) = &selected {
+		let registry = schema.registry();
+		let missing = match op.node.ty {
+			OperationType::Query => false,
+			OperationType::Mutation => registry.mutation_type.is_none(),
+			OperationType::Subscription => registry.subscription_type.is_none(),
+		};
+		if missing {
+			return Err(fail(&format!("Schema is not configured for {}s.", op.node.ty)));
+		}
+	}
+
+	// ── What graphql-js would find at execution, held back until validation and the limits ─
+	let mut coerced = Variables::default();
+	let mut engine_operation: Option<String> = None;
+	let mut operation = None;
+	match &selected {
+		Err(error) =>
+			if execution_errors.is_empty() {
+				execution_errors.push(error.clone());
+			},
+		Ok((name, op)) => {
+			engine_operation = name.map(|n| n.to_string());
+			operation = Some(op.node.ty);
+			match coerce_variable_values(
+				schema.registry(),
+				&op.node.variable_definitions,
+				&variables,
+			) {
+				Ok(values) => coerced = values,
+				Err(errors) =>
+					if execution_errors.is_empty() {
+						execution_errors = errors;
+					},
+			}
+		},
+	}
+
+	let state = Arc::new(RequestState {
+		operation_name: operation_name
+			.filter(|n| truthy(n))
+			.map(|n| n.as_str().map(str::to_owned).unwrap_or_else(|| n.to_string())),
+		variables,
+		limits: Limits {
+			complexity: cfg.query_complexity,
+			depth: cfg.query_depth_limit,
+			aliases: cfg.query_alias_limit,
+		},
+		introspection: !cfg.production,
+		execution_errors,
+		doc: doc.clone(),
+		complexity: Mutex::default(),
+		executed: Default::default(),
+		hooks_passed: Default::default(),
+		field_errors: Mutex::default(),
+	});
+
+	if cfg.query_explain && operation_name.and_then(Json::as_str) != Some("IntrospectionQuery") {
+		// Escaped: the text is the client's, and may hold a line break.
+		tracing::info!("GraphQL query: {query:?}");
+	}
+	let mut request = GqlRequest::new(query).variables(coerced.clone());
+	request.set_parsed_query(doc);
+	if let Some(name) = engine_operation {
+		request.operation_name = Some(name);
+	}
+	let request = request.data(cfg.name.clone()).data(state.clone());
+	Ok(Prepared { request, state, coerced, operation })
+}
+
+/// What an operation reads the database through: one connection for all of it, which the first
+/// statement takes from the pool, and a bound on its statements. The loader of relations runs its
+/// statements on the same connection.
+pub fn with_database(
+	request: GqlRequest,
+	pool: &deadpool_postgres::Pool,
+	explain: bool,
+) -> GqlRequest {
+	let client = Arc::new(crate::db::RequestClient::with_explain(pool, explain));
+	let loader = async_graphql::dataloader::DataLoader::new(
+		RelationLoader::new(client.clone()),
+		tokio::spawn,
+	);
+	request.data(loader).data(client)
+}
+
+/// What a request that was dropped at its deadline is told.
+pub fn deadline_error(cfg: &Config) -> ServerError {
+	coded(
+		format!(
+			"The request did not finish within {} ms, {} times --query-timeout, and was cancelled.",
+			cfg.request_deadline().as_millis(),
+			crate::config::REQUEST_DEADLINE_FACTOR
+		),
+		None,
+		INTERNAL_SERVER_ERROR,
+	)
 }
 
 /// `getOperationAST` plus the errors graphql-js `execute` reports when it cannot choose.

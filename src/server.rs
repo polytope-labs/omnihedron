@@ -37,8 +37,10 @@ use std::sync::{
 	atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use async_graphql::dynamic::Schema;
-use async_graphql_axum::{GraphQLProtocol, GraphQLWebSocket};
+use async_graphql::{
+	dynamic::Schema,
+	http::{ALL_WEBSOCKET_PROTOCOLS, WebSocketProtocols},
+};
 use axum::{
 	Router,
 	extract::{FromRequestParts, MatchedPath, State, WebSocketUpgrade},
@@ -64,6 +66,7 @@ use crate::{
 		apollo::{ApqCache, Ctx, Reply, run_http_query},
 		request::{BODY_LIMIT, BodyError, parse_body, parse_query_string},
 	},
+	websocket::{self, Sockets},
 };
 
 /// Thread-safe shared reference to the live GraphQL schema, swapped atomically on hot reload.
@@ -87,6 +90,8 @@ pub struct AppState {
 	pub apq: Arc<ApqCache>,
 	/// What the last check of the database for `/health` found.
 	pub database_check: Arc<DatabaseCheck>,
+	/// The open WebSockets, and what they share.
+	pub sockets: Arc<Sockets>,
 }
 
 /// How long what `/health` found in the database is kept. A load balancer asks every few seconds,
@@ -292,11 +297,11 @@ async fn graphql_entry(State(state): State<AppState>, req: axum::extract::Reques
 		is_websocket_upgrade(&parts.headers) &&
 		matches!(parts.uri.path(), "/" | "/ws")
 	{
-		let protocol = GraphQLProtocol::from_request_parts(&mut parts, &state).await;
+		let protocol = websocket::protocol(&parts.headers);
 		return match (WebSocketUpgrade::from_request_parts(&mut parts, &state).await, protocol) {
-			(Ok(ws), Ok(protocol)) => graphql_ws(state, ws, protocol).await,
+			(Ok(ws), Some(protocol)) => graphql_ws(state, ws, protocol).await,
 			(Err(rejection), _) => rejection.into_response(),
-			(_, Err(rejection)) => rejection.into_response(),
+			(_, None) => StatusCode::BAD_REQUEST.into_response(),
 		};
 	}
 
@@ -485,15 +490,50 @@ impl IntoResponse for Reply {
 	}
 }
 
-async fn graphql_ws(state: AppState, ws: WebSocketUpgrade, protocol: GraphQLProtocol) -> Response {
+/// Upgrade to a WebSocket, unless the server is shutting down or has as many as it takes. The
+/// socket is served the schema of now, and ends when the schema is reloaded.
+async fn graphql_ws(
+	state: AppState,
+	ws: WebSocketUpgrade,
+	protocol: WebSocketProtocols,
+) -> Response {
+	let admission =
+		if state.shutting_down.load(Ordering::Relaxed) { None } else { state.sockets.admit() };
+	let Some(admission) = admission else {
+		let message = if state.shutting_down.load(Ordering::Relaxed) {
+			"The server is shutting down.".to_string()
+		} else {
+			format!(
+				"The server has {} WebSockets open, the most it takes. Try again shortly.",
+				state.sockets.limit()
+			)
+		};
+		let mut reply = Reply::raw_json(
+			503,
+			serde_json::json!({
+				"errors": [{ "message": message, "extensions": { "code": "SERVICE_UNAVAILABLE" } }]
+			})
+			.to_string(),
+		);
+		reply.headers.push(("retry-after", "1".into()));
+		reply.headers.push(("access-control-allow-origin", "*".into()));
+		return early(reply);
+	};
+	// Before the schema is read: a reload between the two must end the socket, not leave it on a
+	// schema that is already gone.
+	let reloads = state.schema_state.reloads();
 	let schema: Schema = state.schema.read().await.clone();
-	let data = crate::schema::subscriptions::session_data(&state.cfg, &state.pool);
-	ws.protocols(["graphql-transport-ws", "graphql-ws"])
-		.on_upgrade(move |stream| async move {
-			metrics::gauge!(crate::metrics::WEBSOCKET_CONNECTIONS_ACTIVE).increment(1.0);
-			GraphQLWebSocket::new(stream, schema, protocol).with_data(data).serve().await;
-			metrics::gauge!(crate::metrics::WEBSOCKET_CONNECTIONS_ACTIVE).decrement(1.0);
-		})
+	let executor = websocket::SocketExecutor::new(
+		schema,
+		state.cfg.clone(),
+		state.pool.clone(),
+		state.sockets.clone(),
+	);
+	// A message is no larger than a request body may be.
+	ws.protocols(ALL_WEBSOCKET_PROTOCOLS)
+		.max_message_size(BODY_LIMIT)
+		.max_frame_size(BODY_LIMIT)
+		.on_upgrade(move |socket| websocket::serve(socket, protocol, executor, admission, reloads))
 }
 
 async fn health_handler(State(state): State<AppState>) -> Response {
@@ -771,9 +811,10 @@ mod tests {
 			.extension(crate::pipeline::ext::PipelineExtension)
 			.finish()
 			.unwrap();
+		let cfg = Arc::new(*cfg);
 		let state = AppState {
 			schema: Arc::new(RwLock::new(schema)),
-			cfg: Arc::new(*cfg),
+			cfg: cfg.clone(),
 			pool: Arc::new(crate::db::unreachable_pool(10)),
 			metrics_handle: None,
 			schema_state: Arc::new(SchemaState::new("t".into(), 0)),
@@ -781,6 +822,7 @@ mod tests {
 			in_flight: Default::default(),
 			apq: Default::default(),
 			database_check: Default::default(),
+			sockets: Arc::new(Sockets::new(&cfg)),
 		};
 		(build_router(state.clone()), state)
 	}

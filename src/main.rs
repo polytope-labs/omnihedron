@@ -27,6 +27,7 @@ mod schema;
 mod server;
 mod sql;
 mod validation;
+mod websocket;
 mod yargs;
 
 use std::sync::{
@@ -44,6 +45,7 @@ use config::{Cli, Command, Config, DEFAULT_PORT, DbConfig, requested_port};
 use db::{create_pool, discover_schema};
 use hot_reload::{Reloader, SchemaState, Timing, listen_for_changes, load_schema};
 use server::{AppState, SharedSchema, build_router};
+use websocket::Sockets;
 
 /// Stack of each runtime worker thread. The default 2 MiB leaves little room for the recursion of
 /// a deeply nested but legal query; the limits in [`validation::guard`] are what keep a hostile
@@ -101,7 +103,7 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 	let listening = listen_for_changes(&cfg, &db_cfg).await;
 
 	// ── Introspection, history mode, and the GraphQL schema ──────────────────────
-	let loaded = load_schema(&pool, &schema_pool, &cfg).await?;
+	let loaded = load_schema(&schema_pool, &cfg).await?;
 	info!(
 		tables = loaded.tables,
 		enums = loaded.enums,
@@ -158,6 +160,7 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 	let in_flight = Arc::new(AtomicUsize::new(0));
 	let shutdown_timeout = cfg.shutdown_timeout;
 
+	let sockets = Arc::new(Sockets::new(&cfg));
 	let app = build_router(AppState {
 		schema: shared_schema,
 		cfg,
@@ -168,6 +171,7 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 		in_flight: in_flight.clone(),
 		apq: Default::default(),
 		database_check: Default::default(),
+		sockets: sockets.clone(),
 	});
 
 	let shutdown_signal = {
@@ -190,29 +194,34 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 
 			// Mark as shutting down — health endpoint will return 503
 			shutting_down.store(true, Ordering::SeqCst);
+			// WebSockets are closed with a frame that says why, and a client that has not read it
+			// by the deadline is cut off with the rest.
+			sockets.close();
 
-			// Drain in-flight requests
-			let current = in_flight.load(Ordering::Relaxed);
+			// Drain in-flight requests and open sockets
+			let busy = || in_flight.load(Ordering::Relaxed) + sockets.open();
+			let current = busy();
 			if current > 0 {
 				info!(
-					in_flight = current,
+					in_flight = in_flight.load(Ordering::Relaxed),
+					sockets = sockets.open(),
 					timeout_secs = shutdown_timeout,
-					"Waiting for in-flight requests to complete"
+					"Waiting for in-flight requests and open sockets to end"
 				);
 
 				let deadline =
 					tokio::time::Instant::now() + std::time::Duration::from_secs(shutdown_timeout);
 
 				loop {
-					let remaining = in_flight.load(Ordering::Relaxed);
+					let remaining = busy();
 					if remaining == 0 {
-						info!("All in-flight requests completed");
+						info!("All in-flight requests and sockets ended");
 						break;
 					}
 					if tokio::time::Instant::now() >= deadline {
 						tracing::warn!(
 							remaining,
-							"Shutdown timeout reached, {remaining} requests forcefully terminated"
+							"Shutdown timeout reached, {remaining} requests and sockets forcefully terminated"
 						);
 						break;
 					}

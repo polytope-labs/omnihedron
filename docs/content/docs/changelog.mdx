@@ -128,6 +128,29 @@ Limits on one request
   waited for every connection for ever, so a client that never read its response kept the process
   alive until it was killed. The count of requests in flight, which shutdown waits for, no longer
   grows with every client that hangs up.
+- A WebSocket (`--subscription`) runs its operations through the checks of an HTTP request, by the
+  same code, and with the same deadline and bound on statements. They bypassed all of them: a
+  query over a socket had no nesting or expansion bound, no depth, alias or complexity limit and no
+  introspection block, and one message could crash the process the way a request did. A socket is
+  bounded too: 100 kB a message (close code 1009), 100 operations, 50 sockets for each pool
+  connection (HTTP 503 beyond), a close with code 4408 after 90 s of silence (the server pings every
+  30 s), and a subscriber that falls 1,024 events behind closes its socket with 1013 where its
+  events were dropped without a word. See [WebSockets](/docs/configuration#websockets).
+- An event of a subscription is parsed once and the row of `_entity` is read once for all its
+  subscribers, where each read it again. What subscriptions ask of the pool waits at a gate of half
+  the connections, so a burst of events cannot hold them all and requests are still served.
+- Subscribers are told when events may have been missed. When the connection that delivers events is
+  lost and opened again, a subscription that was listening ends with an error that says so, and the
+  client subscribes again. The TypeScript service keeps the subscription and says nothing. That
+  connection can no longer deadlock on a burst of notifications while it runs a statement (the
+  schema listener's fix, now shared), and a statement that does not answer within 10 s makes it
+  open again. This is an intended difference.
+- A schema reload closes the open sockets with code 1012, so that their clients connect again and
+  get the new schema. The TypeScript service keeps the first schema it built for every socket, for
+  ever. Shutdown closes them with code 1001 and a close frame, and waits for them within
+  `--shutdown-timeout`. This is an intended difference.
+- An error in a nullable field of a subscription event is in the response of the event, with its
+  path. It was dropped, and the field was missing.
 - A request has three times `--query-timeout` to finish, and is cancelled with HTTP 500 after that;
   the operations of a batch share that time. A request takes its pool connection when its first
   statement runs, so one that is refused, or asks nothing of the database, never waits for one.

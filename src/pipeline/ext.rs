@@ -82,6 +82,12 @@ pub struct RequestState {
 }
 
 impl RequestState {
+	/// The errors of the nullable fields that were nulled since the last call: they are not in the
+	/// engine's response, and whoever builds the answer from it puts them in.
+	pub fn take_field_errors(&self) -> Vec<ServerError> {
+		std::mem::take(&mut *self.field_errors.lock().expect("field errors lock"))
+	}
+
 	/// The `didResolveOperation` plugins and the start of `execute`, after validation passed.
 	fn after_validation(&self, ctx: &ExtensionContext<'_>) -> Result<(), Vec<ServerError>> {
 		let registry = &ctx.schema_env.registry;

@@ -310,6 +310,13 @@ impl Config {
 		self.max_connection.saturating_mul(REQUESTS_PER_CONNECTION)
 	}
 
+	/// Most WebSockets that may be open at once: as many as there may be requests in flight. A
+	/// socket that waits for events holds no connection of the pool, so these are counted beside
+	/// the requests and not among them. The next upgrade is answered with 503.
+	pub fn max_sockets(&self) -> usize {
+		self.max_in_flight()
+	}
+
 	/// How long a request may take altogether, whatever it is waiting for.
 	pub fn request_deadline(&self) -> std::time::Duration {
 		std::time::Duration::from_millis(self.query_timeout.saturating_mul(REQUEST_DEADLINE_FACTOR))
