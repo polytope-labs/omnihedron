@@ -33,7 +33,8 @@ use std::collections::{HashMap, HashSet};
 use crate::{
 	introspection::model::{ColumnInfo, ForeignKey, TableInfo},
 	schema::inflector::{
-		backward_relation_name, column_enum_name, constant_case, table_to_connection_field,
+		backward_relation_connection_name, column_enum_name, constant_case, table_to_connection_field,
+		to_screaming_snake,
 		table_to_single_field,
 	},
 	sql::ordering::{OrderItem, OrderSpec, column_expr},
@@ -170,7 +171,7 @@ pub fn distinct_values(table: &TableInfo) -> Vec<String> {
 		.columns
 		.iter()
 		.filter(|c| !c.name.starts_with('_'))
-		.map(|c| c.name.to_uppercase())
+		.map(|c| to_screaming_snake(&c.name))
 		.filter(|name| seen.insert(name.clone()))
 		.collect()
 }
@@ -192,7 +193,7 @@ fn aggregate_values(
 	ctx: &OrderContext<'_>,
 	historical: bool,
 ) -> Vec<OrderValue> {
-	let relation = backward_relation_name(table, child, fk);
+	let relation = backward_relation_connection_name(table, child, fk);
 	let from = qualified(ctx.schema, &child.name);
 	// The rows counted are those visible at the height of the request. The condition is
 	// present when the table that is ordered is historical, as in the plugin.

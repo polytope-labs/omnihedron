@@ -95,6 +95,7 @@ pub const INVALID_CURSOR: &str =
 /// `["name_desc"]`, …) and `values` holds the value of every `ORDER BY` expression of
 /// the row. A cursor is only meaningful under the ordering that made it, which is how
 /// a cursor from another `orderBy` is told apart.
+#[cfg(test)]
 pub fn encode_cursor(prefix: &[String], values: &[Value]) -> String {
 	let mut parts: Vec<Value> = prefix.iter().cloned().map(Value::String).collect();
 	parts.push(Value::Array(values.to_vec()));

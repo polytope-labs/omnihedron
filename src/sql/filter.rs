@@ -86,9 +86,6 @@ pub enum FilterField {
 pub struct TableFilterInfo {
 	/// The keys in the order the schema registers them.
 	pub fields: Vec<(String, FilterField)>,
-	/// The forward relations of the table by field name, whether or not the filter exposes
-	/// them. Ordering by a related column follows these.
-	pub forward_relations: HashMap<String, ForwardRelInfo>,
 }
 
 impl TableFilterInfo {
@@ -106,8 +103,8 @@ impl TableFilterInfo {
 pub struct FilterContext {
 	pub tables: HashMap<String, TableFilterInfo>,
 	/// The introspected definition of every table, keyed by table name. Use
-	/// [`TableInfo::column_for_field`] / [`TableInfo::column_for_enum`] to turn a
-	/// GraphQL name back into its column rather than re-deriving the column name.
+	/// [`TableInfo::column_for_field`] to turn a GraphQL name back into its column rather
+	/// than re-deriving the column name.
 	pub infos: HashMap<String, Arc<TableInfo>>,
 	/// Whether `aggregates` (`--aggregate`) is on, which gives a relation filter's
 	/// `aggregates` field its aggregate comparisons.

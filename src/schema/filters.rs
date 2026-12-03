@@ -24,10 +24,7 @@
 //! - [`build_filter_context`] decides, per table, which keys its `{Entity}Filter` has, and
 //!   [`register_entity_filter`] registers the input from that.
 
-use std::{
-	collections::HashMap,
-	sync::{Arc, LazyLock},
-};
+use std::sync::{Arc, LazyLock};
 
 use async_graphql::{Value, dynamic::*};
 use regex::Regex;
@@ -331,7 +328,6 @@ fn table_filter_info(
 	}
 
 	let mut forward: Vec<(String, FilterField)> = vec![];
-	let mut forward_relations = HashMap::new();
 	for fk in &table.foreign_keys {
 		let foreign_is_historical =
 			all_tables.iter().any(|t| t.name == fk.foreign_table && t.is_historical) &&
@@ -344,7 +340,6 @@ fn table_filter_info(
 			is_historical: foreign_is_historical,
 		};
 		let name = forward_relation_name(table, fk);
-		forward_relations.insert(name.clone(), rel.clone());
 		let exists = format!("{name}Exists");
 		let nullable = table.column(&fk.column).is_none_or(|col| col.is_nullable);
 		if names.claim(&name) {
@@ -357,7 +352,6 @@ fn table_filter_info(
 
 	TableFilterInfo {
 		fields: backward.into_iter().chain(forward).chain(columns).collect(),
-		forward_relations,
 	}
 }
 

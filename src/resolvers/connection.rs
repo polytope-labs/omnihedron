@@ -234,13 +234,13 @@ pub async fn resolve_connection(
 		},
 		async {
 			match &count_statement {
-				Some((sql, params)) => run(client, sql, params).await.map(Some),
+				Some((sql, params)) => run_one(client, sql, params).await.map(Some),
 				None => Ok(None),
 			}
 		},
 	);
 	let rows = rows?.unwrap_or_default();
-	let total: i64 = total?.map_or(0, |rows| rows[0].get(0));
+	let total: i64 = total?.map_or(0, |row| row.get(0));
 
 	// ── Page info ────────────────────────────────────────────────────────────
 	let flag = |flag: Result<Flag, anyhow::Error>| -> async_graphql::Result<Flag> {
@@ -325,7 +325,7 @@ async fn answer(
 	match flag {
 		None | Some(Flag::Known(false)) => Ok(false),
 		Some(Flag::Known(true)) => Ok(true),
-		Some(Flag::Query(sql, params)) => Ok(run(client, &sql, &params).await?[0].get(0)),
+		Some(Flag::Query(sql, params)) => Ok(run_one(client, &sql, &params).await?.get(0)),
 	}
 }
 
@@ -338,10 +338,25 @@ async fn run(
 	let params = json_to_pg_params(params);
 	let refs: Vec<&(dyn ToSql + Sync)> =
 		params.iter().map(|p| p.as_ref() as &(dyn ToSql + Sync)).collect();
-	client.query(sql, &refs).await.map_err(|e| {
-		tracing::error!(sql = %sql, error = %super::pg_error_detail(&e), "Connection statement failed");
-		pg_to_gql_error(e)
-	})
+	client.query(sql, &refs).await.map_err(|e| failed(sql, e))
+}
+
+/// [`run`] for a statement that returns exactly one row (a count, a flag).
+async fn run_one(
+	client: &crate::db::RequestClient,
+	sql: &str,
+	params: &[Value],
+) -> async_graphql::Result<tokio_postgres::Row> {
+	tracing::trace!(sql = %sql, "Executing connection statement");
+	let params = json_to_pg_params(params);
+	let refs: Vec<&(dyn ToSql + Sync)> =
+		params.iter().map(|p| p.as_ref() as &(dyn ToSql + Sync)).collect();
+	client.query_one(sql, &refs).await.map_err(|e| failed(sql, e))
+}
+
+fn failed(sql: &str, error: tokio_postgres::Error) -> async_graphql::Error {
+	tracing::error!(sql = %sql, error = %super::pg_error_detail(&error), "Connection statement failed");
+	pg_to_gql_error(error)
 }
 
 // ── Arguments ─────────────────────────────────────────────────────────────────

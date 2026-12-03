@@ -491,7 +491,11 @@ fn register_enum_type(enum_info: &EnumInfo, mut builder: SchemaBuilder) -> Schem
 }
 
 /// The field that reads the column `col` of the entity it is on, as PostGraphile types it.
-fn column_field(col: &ColumnInfo, enums: &[EnumInfo]) -> (String, Field) {
+///
+/// A column named like a table also takes that table's `distinct` argument, which does nothing:
+/// the plugin that adds the argument finds the enum by the name of the field's source, which for
+/// a column is the column's name.
+fn column_field(col: &ColumnInfo, enums: &[EnumInfo], tables: &[TableInfo]) -> (String, Field) {
 	let (base_gql_type, _) = pg_type_to_graphql(&col.pg_type, &col.udt_name);
 	let (element_udt, is_list) = column_shape(&col.pg_type, &col.udt_name);
 	// For enum columns use the resolved display name (for an array, its element's); fall
@@ -528,6 +532,9 @@ fn column_field(col: &ColumnInfo, enums: &[EnumInfo]) -> (String, Field) {
 	});
 	if let Some(reason) = &col.deprecation {
 		field = field.deprecation(Some(reason.as_str()));
+	}
+	if tables.iter().any(|t| t.name == col.name) {
+		field = field.argument(distinct_argument(&format!("{}_distinct_enum", col.name)));
 	}
 	(field_name, field)
 }
@@ -591,7 +598,7 @@ fn register_table_types(
 	}
 
 	for col in table.public_columns() {
-		let (field_name, field) = column_field(col, enums);
+		let (field_name, field) = column_field(col, enums, all_tables);
 		if !entity_fields.claim(&field_name) {
 			continue;
 		}
@@ -747,6 +754,7 @@ fn register_table_types(
 			&filter_ctx,
 			metas,
 			enums,
+			all_tables,
 			historical_arg_name,
 		);
 		entity_obj = entity_obj.field(field);
@@ -1028,6 +1036,7 @@ fn register_many_to_many(
 	filter_ctx: &Arc<FilterContext>,
 	metas: &HashMap<String, Arc<TableMeta>>,
 	enums: &[EnumInfo],
+	all_tables: &[TableInfo],
 	historical_arg_name: &str,
 ) -> (SchemaBuilder, Field) {
 	let right_type = table_to_type_name(&relation.right.name);
@@ -1087,7 +1096,7 @@ fn register_many_to_many(
 		let keys = [relation.left.column.as_str(), relation.right_key.column.as_str()];
 		let mut names = HashSet::new();
 		for column in relation.junction.public_columns().filter(|c| !keys.contains(&c.name.as_str())) {
-			let (name, field) = column_field(column, enums);
+			let (name, field) = column_field(column, enums, all_tables);
 			if names.insert(name) {
 				edge = edge.field(field);
 			}

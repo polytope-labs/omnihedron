@@ -23,9 +23,7 @@ use std::{collections::HashSet, sync::LazyLock};
 
 use regex::Regex;
 
-use crate::schema::inflector::{
-	column_enum_name, column_field_name, table_to_single_field, table_to_unique_field,
-};
+use crate::schema::inflector::{column_field_name, table_to_single_field, table_to_unique_field};
 
 /// A fully introspected table (or view) in the target schema.
 #[derive(Debug, Clone, Default)]
@@ -79,14 +77,6 @@ impl TableInfo {
 		self.columns.iter().find(|c| column_field_name(&c.name) == field)
 	}
 
-	/// The column whose enum name is `name`, e.g. `BLOCK_NUMBER` → `block_number`.
-	///
-	/// This is the reverse of [`crate::schema::inflector::column_enum_name`], for the
-	/// column part of `orderBy` and `groupBy` enum values.
-	pub fn column_for_enum(&self, name: &str) -> Option<&ColumnInfo> {
-		self.columns.iter().find(|c| column_enum_name(&c.name) == name)
-	}
-
 	/// Returns `true` if a single-column unique index covers the column — what the reference
 	/// service calls a unique key, and so the one-to-one case of a relation.
 	pub fn is_column_unique(&self, col: &str) -> bool {
@@ -130,19 +120,6 @@ impl TableInfo {
 			Some(RowLookup { field, columns })
 		})
 		.collect()
-	}
-
-	/// Returns `true` if this table is a junction table (many-to-many link):
-	/// exactly 2 foreign keys, and no public columns other than `id` and the FK columns.
-	pub fn is_junction_table(&self) -> bool {
-		if self.foreign_keys.len() != 2 {
-			return false;
-		}
-		let fk_cols: HashSet<&str> =
-			self.foreign_keys.iter().map(|fk| fk.column.as_str()).collect();
-		self.public_columns()
-			.filter(|c| c.name != "id" && !fk_cols.contains(c.name.as_str()))
-			.count() == 0
 	}
 }
 
