@@ -20,8 +20,8 @@
 //! - [`resolve_backward_single`] — the single record of a unique foreign key that points at this
 //!   table.
 //! - [`resolve_backward_relation`] and [`resolve_many_to_many`] — the records that reference this
-//!   one, and the records of a table reached through a junction table, as connections. Both are
-//!   the connection engine of [`super::connection`] over the rows that belong to the parent; the
+//!   one, and the records of a table reached through a junction table, as connections. Both are the
+//!   connection engine of [`super::connection`] over the rows that belong to the parent; the
 //!   standard connection arguments therefore behave exactly as they do on a root field.
 
 use std::{collections::HashMap, sync::Arc};
@@ -342,7 +342,8 @@ async fn add_junction_columns(
 	for (edge, key) in edges.iter_mut().zip(&right_keys) {
 		let Some(junction_row) = key.as_str().and_then(|k| by_right.get(k)) else { continue };
 		for (field, column) in &selected {
-			edge[field.as_str()] = junction_row.get(column.as_str()).cloned().unwrap_or(Value::Null);
+			edge[field.as_str()] =
+				junction_row.get(column.as_str()).cloned().unwrap_or(Value::Null);
 		}
 	}
 	Ok(())
@@ -381,7 +382,9 @@ pub async fn resolve_edge_junction(
 ) -> async_graphql::Result<Value> {
 	let edge = ctx.parent_value.try_downcast_ref::<Value>()?;
 	let node = edge.get("node");
-	let right = node.and_then(|n| n.get(&relation.right_column)).map_or(Value::Null, value_param);
+	let right = node
+		.and_then(|n| n.get(&relation.right_column))
+		.map_or(Value::Null, value_param);
 	let left = edge.get(EDGE_LEFT_KEY).map_or(Value::Null, value_param);
 	let source = ConnectionSource {
 		table: &relation.junction,

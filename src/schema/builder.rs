@@ -32,9 +32,9 @@ use crate::{
 		},
 		inflector::{
 			backward_relation_connection_name, backward_relation_name, column_field_name,
-			forward_relation_name, node_id_alias,
-			table_to_connection_field, table_to_node_id_field, table_to_plural_type_name,
-			table_to_single_field, table_to_type_name, to_camel_case, to_pascal_case,
+			forward_relation_name, node_id_alias, table_to_connection_field,
+			table_to_node_id_field, table_to_plural_type_name, table_to_single_field,
+			table_to_type_name, to_camel_case, to_pascal_case,
 		},
 		metadata::register_metadata_types,
 		ordering::{OrderContext, distinct_values, order_map, order_values},
@@ -198,7 +198,8 @@ pub fn build_schema(
 				})
 			}
 		});
-		let conn_field = connection_arguments(conn_field, &ConnectionArgs::of(table, &cfg, historical_arg_name));
+		let conn_field =
+			connection_arguments(conn_field, &ConnectionArgs::of(table, &cfg, historical_arg_name));
 
 		if query_fields.claim(&connection_field) {
 			query = query.field(conn_field);
@@ -378,7 +379,8 @@ pub fn build_schema(
 		let field = Field::new(&field_name, TypeRef::named(&args.connection), move |ctx| {
 			let (cfg, search, filter_ctx) = (cfg_s.clone(), search.clone(), filter_ctx.clone());
 			FieldFuture::new(async move {
-				let value = resolvers::search::resolve_search(&ctx, &search, &cfg, &filter_ctx).await;
+				let value =
+					resolvers::search::resolve_search(&ctx, &search, &cfg, &filter_ctx).await;
 				Ok(null_on_error(&ctx, true, value.map(Some))?.map(FieldValue::owned_any))
 			})
 		});
@@ -709,10 +711,8 @@ fn register_table_types(
 
 			// … and every foreign key gives a connection, deprecated next to a single field.
 			if entity_fields.claim(&connection_name) {
-				let mut field = Field::new(
-					&connection_name,
-					TypeRef::named_nn(&child_args.connection),
-					{
+				let mut field =
+					Field::new(&connection_name, TypeRef::named_nn(&child_args.connection), {
 						let (cfg, filter_ctx) = (cfg.clone(), filter_ctx.clone());
 						move |ctx| {
 							let (cfg, relation, filter_ctx) =
@@ -729,8 +729,7 @@ fn register_table_types(
 								Ok(Some(FieldValue::owned_any(value)))
 							})
 						}
-					},
-				);
+					});
 				if connection_name != field_name {
 					let reason = format!("Please use {field_name} instead");
 					field = field.deprecation(Some(&reason));
@@ -873,8 +872,11 @@ fn table_metas(tables: &[TableInfo], cfg: &Config) -> HashMap<String, Arc<TableM
 		.map(|table| {
 			let values = order_values(table, &ctx);
 			let mut seen = HashSet::new();
-			let enum_values =
-				values.iter().map(|v| v.name.clone()).filter(|n| seen.insert(n.clone())).collect();
+			let enum_values = values
+				.iter()
+				.map(|v| v.name.clone())
+				.filter(|n| seen.insert(n.clone()))
+				.collect();
 
 			let mut keys = HashMap::new();
 			for fk in &table.foreign_keys {
@@ -882,7 +884,10 @@ fn table_metas(tables: &[TableInfo], cfg: &Config) -> HashMap<String, Arc<TableM
 			}
 			for other in tables {
 				for fk in other.foreign_keys.iter().filter(|fk| fk.foreign_table == table.name) {
-					keys.insert(backward_relation_name(table, other, fk), fk.foreign_column.clone());
+					keys.insert(
+						backward_relation_name(table, other, fk),
+						fk.foreign_column.clone(),
+					);
 				}
 			}
 
@@ -1009,8 +1014,8 @@ fn many_to_many_relations<'a>(
 					column_field_name(l),
 					column_field_name(r),
 				));
-				let allows_multiple_edges =
-					!(junction.is_unique_constraint(&[l, r]) || junction.is_unique_constraint(&[r, l]));
+				let allows_multiple_edges = !(junction.is_unique_constraint(&[l, r]) ||
+					junction.is_unique_constraint(&[r, l]));
 				relations.push(ManyToManyRelation {
 					field,
 					junction,
@@ -1052,7 +1057,10 @@ fn register_many_to_many(
 		.field(Field::new("cursor", TypeRef::named("Cursor"), |ctx| {
 			FieldFuture::new(async move {
 				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
-				Ok(parent.get("cursor").and_then(|v| v.as_str()).map(|s| GqlValue::String(s.into())))
+				Ok(parent
+					.get("cursor")
+					.and_then(|v| v.as_str())
+					.map(|s| GqlValue::String(s.into())))
 			})
 		}))
 		.field(Field::new("node", TypeRef::named(&right_type), |ctx| {
@@ -1064,11 +1072,7 @@ fn register_many_to_many(
 
 	if relation.allows_multiple_edges {
 		// The junction rows between the two nodes.
-		let junction_args = ConnectionArgs::of(
-			relation.junction,
-			cfg,
-			historical_arg_name,
-		);
+		let junction_args = ConnectionArgs::of(relation.junction, cfg, historical_arg_name);
 		let edge_relation = Arc::new(resolvers::relations::EdgeJunction {
 			junction: junction_meta.table.clone(),
 			to_right: relation.right_key.column.clone(),
@@ -1078,10 +1082,15 @@ fn register_many_to_many(
 			orders: junction_meta.orders.clone(),
 			relation_keys: junction_meta.relation_keys.clone(),
 		});
-		let name = backward_relation_connection_name(relation.right, relation.junction, relation.right_key);
+		let name = backward_relation_connection_name(
+			relation.right,
+			relation.junction,
+			relation.right_key,
+		);
 		let (cfg, filter_ctx) = (cfg.clone(), filter_ctx.clone());
 		let field = Field::new(name, TypeRef::named_nn(&junction_args.connection), move |ctx| {
-			let (cfg, relation, filter_ctx) = (cfg.clone(), edge_relation.clone(), filter_ctx.clone());
+			let (cfg, relation, filter_ctx) =
+				(cfg.clone(), edge_relation.clone(), filter_ctx.clone());
 			FieldFuture::new(async move {
 				let value =
 					resolvers::relations::resolve_edge_junction(&ctx, &relation, &cfg, &filter_ctx)
@@ -1095,7 +1104,9 @@ fn register_many_to_many(
 		// The columns of the one junction row, but its two keys.
 		let keys = [relation.left.column.as_str(), relation.right_key.column.as_str()];
 		let mut names = HashSet::new();
-		for column in relation.junction.public_columns().filter(|c| !keys.contains(&c.name.as_str())) {
+		for column in
+			relation.junction.public_columns().filter(|c| !keys.contains(&c.name.as_str()))
+		{
 			let (name, field) = column_field(column, enums, all_tables);
 			if names.insert(name) {
 				edge = edge.field(field);
@@ -1131,7 +1142,10 @@ fn register_many_to_many(
 		.field(Field::new("totalCount", TypeRef::named_nn(TypeRef::INT), |ctx| {
 			FieldFuture::new(async move {
 				let parent = ctx.parent_value.try_downcast_ref::<serde_json::Value>()?;
-				Ok(parent.get("totalCount").and_then(|v| v.as_i64()).map(|n| GqlValue::Number(n.into())))
+				Ok(parent
+					.get("totalCount")
+					.and_then(|v| v.as_i64())
+					.map(|n| GqlValue::Number(n.into())))
 			})
 		}));
 	let aggregates = Arc::new(AggregateTable::new(relation.right, Specs::new(cfg.aggregate)));

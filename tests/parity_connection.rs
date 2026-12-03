@@ -167,7 +167,8 @@ impl Pair {
 	}
 }
 
-/// Wrap `inner` in the fields of `path`: `["owner(id: \"o-2\")"]` gives `{ owner(id: "o-2") { … } }`.
+/// Wrap `inner` in the fields of `path`: `["owner(id: \"o-2\")"]` gives `{ owner(id: "o-2") { … }
+/// }`.
 fn nest(inner: &str, path: &[&str]) -> String {
 	let mut query = inner.to_string();
 	for step in path.iter().rev() {
@@ -184,12 +185,10 @@ fn nest(inner: &str, path: &[&str]) -> String {
 async fn f01_default_order_is_the_primary_key() {
 	let Some(app) = Pair::app() else { return };
 	for order in ["", "orderBy: NATURAL, ", "orderBy: null, ", "orderBy: [], "] {
-		app.ok(
-			"first",
-			&format!("{{ transfers({order}first: 3) {{ nodes {{ id }} }} }}"),
-		)
-		.await;
-		app.ok("last", &format!("{{ transfers({order}last: 2) {{ nodes {{ id }} }} }}")).await;
+		app.ok("first", &format!("{{ transfers({order}first: 3) {{ nodes {{ id }} }} }}"))
+			.await;
+		app.ok("last", &format!("{{ transfers({order}last: 2) {{ nodes {{ id }} }} }}"))
+			.await;
 	}
 	let Some(edge) = Pair::edge() else { return };
 	edge.ok(
@@ -226,10 +225,10 @@ async fn f02_page_walks_over_every_kind_of_ordering() {
 	for order in orders {
 		for size in [7, 40] {
 			for backwards in [false, true] {
-				let rows =
-					edge.same_walk("events", "events", &[], order, size, backwards).await;
+				let rows = edge.same_walk("events", "events", &[], order, size, backwards).await;
 				// A NULL sort value cannot be compared with a cursor, so a walk over a column that
-				// has NULLs (`grp`, `label`, the owner's `rank`) leaves those rows out, on both services.
+				// has NULLs (`grp`, `label`, the owner's `rank`) leaves those rows out, on both
+				// services.
 				if ["GRP", "LABEL", "RANK"].iter().any(|c| order.contains(c)) {
 					assert!(rows > 0 && rows <= 250, "'{order}'");
 				} else {
@@ -265,16 +264,46 @@ async fn f02_page_walks_over_every_kind_of_ordering() {
 #[tokio::test]
 async fn f03_related_and_aggregate_orderings_page() {
 	let Some(app) = Pair::app() else { return };
-	app.same_walk("books by author name", "testBooks", &[], "[TEST_AUTHOR_BY_CREATOR_ID__NAME_DESC]", 1, false).await;
-	app.same_walk("books by author name back", "testBooks", &[], "[TEST_AUTHOR_BY_CREATOR_ID__NAME_DESC]", 1, true).await;
-	app.same_walk("authors by book count", "testAuthors", &[], "[BOOKS_COUNT_ASC]", 3, false).await;
-	app.same_walk("authors by book count back", "testAuthors", &[], "[BOOKS_COUNT_ASC]", 3, true).await;
+	app.same_walk(
+		"books by author name",
+		"testBooks",
+		&[],
+		"[TEST_AUTHOR_BY_CREATOR_ID__NAME_DESC]",
+		1,
+		false,
+	)
+	.await;
+	app.same_walk(
+		"books by author name back",
+		"testBooks",
+		&[],
+		"[TEST_AUTHOR_BY_CREATOR_ID__NAME_DESC]",
+		1,
+		true,
+	)
+	.await;
+	app.same_walk("authors by book count", "testAuthors", &[], "[BOOKS_COUNT_ASC]", 3, false)
+		.await;
+	app.same_walk("authors by book count back", "testAuthors", &[], "[BOOKS_COUNT_ASC]", 3, true)
+		.await;
 	app.ok_all(&[
-		("F22 BOOKS_COUNT", "{ testAuthors(orderBy: BOOKS_COUNT_DESC, first: 3) { nodes { id } } }"),
-		("F22 related count", "{ testAuthors(orderBy: TEST_BOOKS_BY_CREATOR_ID__COUNT_DESC, first: 3) { nodes { id } } }"),
-		("F22 distinct count", "{ testAuthors(orderBy: BOOKS_DISTINCT_COUNT_TITLE_DESC, first: 3) { nodes { id } } }"),
+		(
+			"F22 BOOKS_COUNT",
+			"{ testAuthors(orderBy: BOOKS_COUNT_DESC, first: 3) { nodes { id } } }",
+		),
+		(
+			"F22 related count",
+			"{ testAuthors(orderBy: TEST_BOOKS_BY_CREATOR_ID__COUNT_DESC, first: 3) { nodes { id } } }",
+		),
+		(
+			"F22 distinct count",
+			"{ testAuthors(orderBy: BOOKS_DISTINCT_COUNT_TITLE_DESC, first: 3) { nodes { id } } }",
+		),
 		("F22 min", "{ testAuthors(orderBy: BOOKS_MIN_TITLE_ASC) { nodes { id } } }"),
-		("F22 one-to-one column", "{ testAuthors(orderBy: TEST_AUTHOR_PROFILE_BY_AUTHOR_ID__BIO_ASC) { nodes { id } } }"),
+		(
+			"F22 one-to-one column",
+			"{ testAuthors(orderBy: TEST_AUTHOR_PROFILE_BY_AUTHOR_ID__BIO_ASC) { nodes { id } } }",
+		),
 	])
 	.await;
 }
@@ -298,7 +327,10 @@ async fn f04_after_and_before_together() {
 	app.same_all(&[
 		(
 			"F21 other ordering",
-			&format!("{{ testAuthors(orderBy: ID_DESC, first: 2, after: \"{}\") {{ nodes {{ id }} }} }}", cursor(2)),
+			&format!(
+				"{{ testAuthors(orderBy: ID_DESC, first: 2, after: \"{}\") {{ nodes {{ id }} }} }}",
+				cursor(2)
+			),
 		),
 		(
 			"F21 default ordering",
@@ -310,19 +342,34 @@ async fn f04_after_and_before_together() {
 
 const PAGE_INFO: &str = "pageInfo { hasNextPage hasPreviousPage startCursor endCursor }";
 
-/// F5: a cursor from either service is accepted by the other, and they are the same bytes.
+/// F5: a cursor from either service is accepted by the other, and they are the same bytes: the
+/// first page, cursors included, is identical, and so is the page after either side's cursor.
 #[tokio::test]
 async fn f05_cursors_are_interchangeable() {
 	let Some(edge) = Pair::edge() else { return };
-	for order in ["", "[SEQ_DESC]", "[GRP_ASC, LABEL_DESC]", "[OWNER_BY_OWNER_ID__NAME_DESC]"] {
+	let cases = [
+		("events", ""),
+		("events", "[SEQ_DESC]"),
+		("events", "[GRP_ASC, LABEL_DESC]"),
+		("events", "[OWNER_BY_OWNER_ID__NAME_DESC]"),
+		("owners", "[EVENTS_COUNT_DESC, ID_ASC]"),
+		("owners", "[EVENTS_MAX_SEQ_ASC]"),
+	];
+	for (root, order) in cases {
 		let args = if order.is_empty() { String::new() } else { format!("orderBy: {order}, ") };
-		let query = format!("{{ events({args}first: 3) {{ nodes {{ id }} pageInfo {{ endCursor }} }} }}");
+		let query =
+			format!("{{ {root}({args}first: 2) {{ nodes {{ id }} pageInfo {{ endCursor }} }} }}");
 		let (ts, rs) = (edge.ts.query(&query).await, edge.rs.query(&query).await);
 		assert_eq!(ts, rs, "page 1 of '{order}'");
-		let ts_cursor = ts["data"]["events"]["pageInfo"]["endCursor"].as_str().unwrap();
-		// The next page, asked of each service with the cursor of the other.
-		let next = |c: &str| format!("{{ events({args}first: 3, after: \"{c}\") {{ nodes {{ id }} {PAGE_INFO} }} }}");
-		let (a, b) = (edge.rs.query(&next(ts_cursor)).await, edge.ts.query(&next(ts_cursor)).await);
+		let cursor = |resp: &Value| {
+			resp["data"][root]["pageInfo"]["endCursor"].as_str().unwrap().to_string()
+		};
+		let next = |c: &str| {
+			format!("{{ {root}({args}first: 2, after: \"{c}\") {{ nodes {{ id }} {PAGE_INFO} }} }}")
+		};
+		// Each service reads the cursor the other one wrote (the same text).
+		let (a, b) =
+			(edge.rs.query(&next(&cursor(&ts))).await, edge.ts.query(&next(&cursor(&rs))).await);
 		assert_eq!(a, b, "page 2 of '{order}'");
 	}
 }
@@ -366,7 +413,9 @@ async fn f15_flags_with_before_and_last() {
 	let Some(app) = Pair::app() else { return };
 	let edges = app.ts.query("{ testAuthors(orderBy: ID_ASC) { edges { cursor } } }").await;
 	let cursor = |i: usize| edges["data"]["testAuthors"]["edges"][i]["cursor"].as_str().unwrap();
-	let at = |args: String| format!("{{ testAuthors(orderBy: ID_ASC, {args}) {{ nodes {{ id }} {PAGE_INFO} }} }}");
+	let at = |args: String| {
+		format!("{{ testAuthors(orderBy: ID_ASC, {args}) {{ nodes {{ id }} {PAGE_INFO} }} }}")
+	};
 	app.ok_all(&[
 		("before without last", &at(format!("before: \"{}\"", cursor(4)))),
 		("last before the first", &at(format!("last: 5, before: \"{}\"", cursor(0)))),
@@ -415,7 +464,8 @@ async fn f16_f17_f18_f19_f20_odd_arguments() {
 #[tokio::test]
 async fn f20_a_variable_that_is_not_a_cursor() {
 	let Some(app) = Pair::app() else { return };
-	let query = "query($c: Cursor) { testAuthors(orderBy: ID_ASC, first: 2, after: $c) { nodes { id } } }";
+	let query =
+		"query($c: Cursor) { testAuthors(orderBy: ID_ASC, first: 2, after: $c) { nodes { id } } }";
 	let (ts, rs) = (
 		app.ts.query_vars(query, json!({"c": "garbage"})).await,
 		app.rs.query_vars(query, json!({"c": "garbage"})).await,
@@ -429,12 +479,25 @@ async fn f20_a_variable_that_is_not_a_cursor() {
 async fn f23_cursors_with_unusual_values() {
 	let Some(app) = Pair::app() else { return };
 	for column in [
-		"COL_INT4", "COL_BOOL", "COL_FLOAT8", "COL_NUMERIC", "COL_TIMESTAMP", "COL_DATE", "COL_UUID",
-		"COL_JSONB", "COL_INET", "COL_BYTEA", "COL_INTERVAL", "COL_TEXT_ARRAY", "COL_INT4_ARRAY",
+		"COL_INT4",
+		"COL_BOOL",
+		"COL_FLOAT8",
+		"COL_NUMERIC",
+		"COL_TIMESTAMP",
+		"COL_DATE",
+		"COL_UUID",
+		"COL_JSONB",
+		"COL_INET",
+		"COL_BYTEA",
+		"COL_INTERVAL",
+		"COL_TEXT_ARRAY",
+		"COL_INT4_ARRAY",
 	] {
 		for direction in ["ASC", "DESC"] {
 			let order = format!("{column}_{direction}");
-			let first = format!("{{ typeCoverages(orderBy: {order}, first: 1) {{ nodes {{ id }} pageInfo {{ endCursor }} }} }}");
+			let first = format!(
+				"{{ typeCoverages(orderBy: {order}, first: 1) {{ nodes {{ id }} pageInfo {{ endCursor }} }} }}"
+			);
 			let (ts, rs) = (app.ts.query(&first).await, app.rs.query(&first).await);
 			if has_graphql_errors(&ts) {
 				// A type PostgreSQL cannot sort is an error on both.
@@ -461,14 +524,15 @@ async fn f27_large_numbers_page_exactly() {
 	let query = "{ items(orderBy: [BIG_DESC, ID_ASC], first: 2) { nodes { id big } pageInfo { endCursor } } }";
 	let page_one = edge.rs.query(query).await;
 	let cursor = page_one["data"]["items"]["pageInfo"]["endCursor"].as_str().unwrap();
-	let decoded = String::from_utf8(
-		{
-			use base64::Engine as _;
-			base64::engine::general_purpose::STANDARD.decode(cursor).unwrap()
-		},
-	)
+	let decoded = String::from_utf8({
+		use base64::Engine as _;
+		base64::engine::general_purpose::STANDARD.decode(cursor).unwrap()
+	})
 	.unwrap();
-	assert!(decoded.contains("\"9223372036854775807\"") || decoded.contains("big_desc"), "{decoded}");
+	assert!(
+		decoded.contains("\"9223372036854775807\"") || decoded.contains("big_desc"),
+		"{decoded}"
+	);
 	let page_two = edge
 		.rs
 		.query(&format!("{{ items(orderBy: [BIG_DESC, ID_ASC], first: 2, after: \"{cursor}\") {{ nodes {{ id big }} }} }}"))
@@ -519,7 +583,8 @@ async fn distinct_walk(client: &TestClient) -> Vec<Value> {
 			.await;
 		let c = &r["data"]["transfers"];
 		ids.extend(c["nodes"].as_array().unwrap().iter().map(|n| n["id"].clone()));
-		match (c["pageInfo"]["hasNextPage"].as_bool().unwrap(), c["pageInfo"]["endCursor"].as_str()) {
+		match (c["pageInfo"]["hasNextPage"].as_bool().unwrap(), c["pageInfo"]["endCursor"].as_str())
+		{
 			(true, Some(e)) => cursor = Some(e.to_string()),
 			_ => break,
 		}
@@ -547,17 +612,27 @@ async fn f07_nested_totals_and_windows() {
 	let Some(edge) = Pair::edge() else { return };
 	let edges = edge
 		.ts
-		.query(r#"{ owner(id: "o-2") { events(orderBy: SEQ_ASC, first: 8) { edges { cursor } } } }"#)
+		.query(
+			r#"{ owner(id: "o-2") { events(orderBy: SEQ_ASC, first: 8) { edges { cursor } } } }"#,
+		)
 		.await;
 	let cursor = |i: usize| {
-		edges["data"]["owner"]["events"]["edges"][i]["cursor"].as_str().unwrap().to_string()
+		edges["data"]["owner"]["events"]["edges"][i]["cursor"]
+			.as_str()
+			.unwrap()
+			.to_string()
 	};
 	let nested = |args: String| {
-		format!(r#"{{ owner(id: "o-2") {{ events(orderBy: SEQ_ASC, {args}) {{ totalCount nodes {{ id }} {PAGE_INFO} }} }} }}"#)
+		format!(
+			r#"{{ owner(id: "o-2") {{ events(orderBy: SEQ_ASC, {args}) {{ totalCount nodes {{ id }} {PAGE_INFO} }} }} }}"#
+		)
 	};
 	edge.ok_all(&[
 		("after", &nested(format!("first: 2, after: \"{}\"", cursor(1)))),
-		("after and before", &nested(format!("after: \"{}\", before: \"{}\"", cursor(1), cursor(6)))),
+		(
+			"after and before",
+			&nested(format!("after: \"{}\", before: \"{}\"", cursor(1), cursor(6))),
+		),
 		("before and last", &nested(format!("last: 2, before: \"{}\"", cursor(1)))),
 		("before the first", &nested(format!("before: \"{}\"", cursor(0)))),
 		("offset", &nested("first: 3, offset: 5".into())),
@@ -589,15 +664,24 @@ async fn f14_nested_connections_order_like_root_ones() {
 async fn f09_f28_f29_historical_values() {
 	let Some(app) = Pair::app() else { return };
 	app.same_all(&[
-		("nested value", r#"{ testAuthor(id: "author-alice") { books(timestamp: "300") { totalCount } } }"#),
-		("inherited", r#"{ testAuthors(timestamp: "300") { nodes { id books { nodes { id title } } } } }"#),
+		(
+			"nested value",
+			r#"{ testAuthor(id: "author-alice") { books(timestamp: "300") { totalCount } } }"#,
+		),
+		(
+			"inherited",
+			r#"{ testAuthors(timestamp: "300") { nodes { id books { nodes { id title } } } } }"#,
+		),
 		("invalid", r#"{ testBooks(timestamp: "abc") { totalCount } }"#),
 		("empty", r#"{ testBooks(timestamp: "") { totalCount } }"#),
 		("fraction", r#"{ testBooks(timestamp: "300.5") { totalCount } }"#),
 		("padded", r#"{ testBook(id: "book-1", timestamp: " 300 ") { title } }"#),
 		("null", r#"{ testBooks(timestamp: null) { totalCount } }"#),
 		("null single", r#"{ testBook(id: "book-1", timestamp: null) { title } }"#),
-		("nested invalid", r#"{ testAuthors(first: 1) { nodes { id books(timestamp: "x") { totalCount } } } }"#),
+		(
+			"nested invalid",
+			r#"{ testAuthors(first: 1) { nodes { id books(timestamp: "x") { totalCount } } } }"#,
+		),
 	])
 	.await;
 	// The service keeps accepting `blockHeight` beside `timestamp`.
@@ -628,10 +712,7 @@ async fn f27_relation_filters_at_a_height() {
 async fn f30_ordering_by_children_counts_visible_versions() {
 	let Some(edge) = Pair::edge_with_connection_fixture().await else { return };
 	let resp = edge
-		.ok(
-			"visible versions",
-			"{ connParents(orderBy: KIDS_COUNT_DESC) { nodes { id } } }",
-		)
+		.ok("visible versions", "{ connParents(orderBy: KIDS_COUNT_DESC) { nodes { id } } }")
 		.await;
 	assert_eq!(resp["data"]["connParents"]["nodes"][0]["id"], "cp-b");
 	let resp = edge
@@ -696,7 +777,10 @@ async fn f24_tables_without_id() {
 	let Some(edge) = Pair::edge() else { return };
 	edge.ok_all(&[
 		("camelCase column", "{ boxes(orderBy: CAMEL_CASE_ASC) { nodes { id } } }"),
-		("reserved words", "{ reservedWords(orderBy: FROM_DESC, distinct: [FROM]) { nodes { id from } } }"),
+		(
+			"reserved words",
+			"{ reservedWords(orderBy: FROM_DESC, distinct: [FROM]) { nodes { id from } } }",
+		),
 	])
 	.await;
 }
@@ -820,11 +904,25 @@ async fn f02_f01_aggregates_ignore_cursors_and_exist_everywhere() {
 async fn f38_f39_f40_search() {
 	let Some(app) = Pair::app() else { return };
 	let search = |text: &str, rest: &str| {
-		format!(r#"{{ searchTestBooks(search: "{text}"{rest}) {{ totalCount nodes {{ id title }} }} }}"#)
+		format!(
+			r#"{{ searchTestBooks(search: "{text}"{rest}) {{ totalCount nodes {{ id title }} }} }}"#
+		)
 	};
 	for text in [
-		"Book", "one", "v1", "two | three", "book !three", "thr:*", "boo*", "two,three",
-		"(two | three) & book", "", "!", "o'brien", "two or three", "book -three",
+		"Book",
+		"one",
+		"v1",
+		"two | three",
+		"book !three",
+		"thr:*",
+		"boo*",
+		"two,three",
+		"(two | three) & book",
+		"",
+		"!",
+		"o'brien",
+		"two or three",
+		"book -three",
 	] {
 		app.ok(&format!("search {text:?}"), &search(text, "")).await;
 	}

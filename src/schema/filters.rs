@@ -350,9 +350,7 @@ fn table_filter_info(
 		}
 	}
 
-	TableFilterInfo {
-		fields: backward.into_iter().chain(forward).chain(columns).collect(),
-	}
+	TableFilterInfo { fields: backward.into_iter().chain(forward).chain(columns).collect() }
 }
 
 /// Register the `{Entity}Filter` input of `table`, and the to-many and aggregate filter

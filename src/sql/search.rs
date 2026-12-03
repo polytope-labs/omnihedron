@@ -42,7 +42,8 @@ fn is_negation(c: char) -> bool {
 
 /// A character of `[^\s,|&+<>:*()[\]!]`.
 fn is_word(c: char) -> bool {
-	!is_space(c) && !matches!(c, ',' | '|' | '&' | '+' | '<' | '>' | ':' | '*' | '(' | ')' | '[' | ']' | '!')
+	!is_space(c) &&
+		!matches!(c, ',' | '|' | '&' | '+' | '<' | '>' | ':' | '*' | '(' | ')' | '[' | ']' | '!')
 }
 
 /// `.` of a JavaScript regular expression does not match these.
@@ -68,7 +69,12 @@ impl Node {
 	fn operator(symbol: &'static str, precedence: u8, left: Node, right: Node) -> Node {
 		let input = right.input.clone();
 		Node {
-			kind: Kind::Operator { symbol, precedence, left: Box::new(left), right: Box::new(right) },
+			kind: Kind::Operator {
+				symbol,
+				precedence,
+				left: Box::new(left),
+				right: Box::new(right),
+			},
 			negated: false,
 			input,
 		}
@@ -152,7 +158,8 @@ fn match_and(input: &str) -> Option<(usize, bool)> {
 	let mut at = 0;
 	loop {
 		match chars.get(at) {
-			Some(c) if is_space(*c) || matches!(c, '&' | '+' | ':' | '|' | ',' | '!' | '-') => at += 1,
+			Some(c) if is_space(*c) || matches!(c, '&' | '+' | ':' | '|' | ',' | '!' | '-') =>
+				at += 1,
 			Some('a' | 'A')
 				if matches!(chars.get(at + 1), Some('n' | 'N')) &&
 					matches!(chars.get(at + 2), Some('d' | 'D')) =>
@@ -308,7 +315,8 @@ fn split_phrase(phrase: &str) -> Vec<String> {
 			let mut len = 0;
 			loop {
 				match (chars.get(at + len), chars.get(at + len + 1)) {
-					(Some(c), _) if is_space(*c) || matches!(c, '<' | '(' | ')' | '|' | '&' | '!') =>
+					(Some(c), _)
+						if is_space(*c) || matches!(c, '<' | '(' | ')' | '|' | '&' | '!') =>
 						len += 1,
 					(Some(':'), Some('*')) => len += 2,
 					_ => break,
@@ -432,8 +440,7 @@ mod tests {
 
 	#[test]
 	fn nothing_to_search_for() {
-		for input in ["", "   ", "&&", "|||", "()", "!", "!!"]
-		{
+		for input in ["", "   ", "&&", "|||", "()", "!", "!!"] {
 			assert_eq!(parse(input), None, "{input:?}");
 		}
 	}

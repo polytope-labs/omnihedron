@@ -187,8 +187,12 @@ impl ConnectionQuery {
 	/// `json_build_array('prefix', json_build_array(expr, …))`, or, when the order does not
 	/// identify a row, the row's number: `json_build_array('prefix', n)`.
 	fn cursor_expression(&self) -> String {
-		let prefix: Vec<String> =
-			self.ordering.prefix.iter().map(|p| format!("'{}'", p.replace('\'', "''"))).collect();
+		let prefix: Vec<String> = self
+			.ordering
+			.prefix
+			.iter()
+			.map(|p| format!("'{}'", p.replace('\'', "''")))
+			.collect();
 		if !self.keyset() {
 			return format!(
 				"json_build_array({}, ({} + row_number() OVER (PARTITION BY 1)))::text",
@@ -244,8 +248,7 @@ impl ConnectionQuery {
 	/// `totalCount`: every row of the connection, without cursors, pagination and
 	/// `distinct`.
 	pub fn count(&self) -> (String, Vec<Value>) {
-		let sql =
-			format!("SELECT COUNT(*) FROM {} AS t {}", self.from, where_sql(&self.base));
+		let sql = format!("SELECT COUNT(*) FROM {} AS t {}", self.from, where_sql(&self.base));
 		(sql, self.base_params.clone())
 	}
 
@@ -285,8 +288,10 @@ impl ConnectionQuery {
 		}
 		let (where_clause, params) = self.where_clause(true, false)?;
 		let skip = self.window.offset + page_len as i64;
-		let sql =
-			format!("SELECT EXISTS (SELECT 1 FROM {} AS t {where_clause} OFFSET {skip})", self.from);
+		let sql = format!(
+			"SELECT EXISTS (SELECT 1 FROM {} AS t {where_clause} OFFSET {skip})",
+			self.from
+		);
 		Ok(Flag::Query(sql, params))
 	}
 
@@ -336,11 +341,7 @@ pub fn where_sql(conditions: &[String]) -> String {
 /// `WHERE a AND b` followed by something that continues with `AND`: with no conditions
 /// the `WHERE` is `WHERE true`.
 fn where_prefix(conditions: &[String]) -> String {
-	if conditions.is_empty() {
-		"WHERE true".to_string()
-	} else {
-		where_sql(conditions)
-	}
+	if conditions.is_empty() { "WHERE true".to_string() } else { where_sql(conditions) }
 }
 
 /// The JSON value of one `ORDER BY` expression in a cursor. A number that a double cannot
@@ -449,7 +450,10 @@ mod tests {
 		a.first = Some(1);
 		a.after = Some(cursor("a"));
 		let (sql, params) = query(a).count();
-		assert_eq!(sql, "SELECT COUNT(*) FROM \"app\".\"books\" AS t WHERE t._block_range @> $1::bigint");
+		assert_eq!(
+			sql,
+			"SELECT COUNT(*) FROM \"app\".\"books\" AS t WHERE t._block_range @> $1::bigint"
+		);
 		assert_eq!(params.len(), 1);
 	}
 

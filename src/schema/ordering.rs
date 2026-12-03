@@ -22,10 +22,10 @@
 //! 1. `NATURAL`;
 //! 2. every column, ascending and descending (`PgOrderAllColumnsPlugin`);
 //! 3. `PRIMARY_KEY_ASC`/`DESC` (`PgOrderByPrimaryKeyPlugin`);
-//! 4. per backward relation, the count and every aggregate of every column of the
-//!    related table (`PgOrderByAggregatesPlugin`, `@graphile/pg-aggregates`);
-//! 5. per forward relation, the columns of the referenced table, and per backward
-//!    relation the count of related rows (or, for a one-to-one relation, its columns)
+//! 4. per backward relation, the count and every aggregate of every column of the related table
+//!    (`PgOrderByAggregatesPlugin`, `@graphile/pg-aggregates`);
+//! 5. per forward relation, the columns of the referenced table, and per backward relation the
+//!    count of related rows (or, for a one-to-one relation, its columns)
 //!    (`@graphile-contrib/pg-order-by-related`).
 
 use std::collections::{HashMap, HashSet};
@@ -33,9 +33,8 @@ use std::collections::{HashMap, HashSet};
 use crate::{
 	introspection::model::{ColumnInfo, ForeignKey, TableInfo},
 	schema::inflector::{
-		backward_relation_connection_name, column_enum_name, constant_case, table_to_connection_field,
-		to_screaming_snake,
-		table_to_single_field,
+		backward_relation_connection_name, column_enum_name, constant_case,
+		table_to_connection_field, table_to_single_field, to_screaming_snake,
 	},
 	sql::ordering::{OrderItem, OrderSpec, column_expr},
 };
@@ -117,11 +116,8 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 
 	for fk in &table.foreign_keys {
 		if let Some(parent) = ctx.all_tables.iter().find(|t| t.name == fk.foreign_table) {
-			let prefix = constant_case(&format!(
-				"{}-by-{}",
-				table_to_single_field(&parent.name),
-				fk.column
-			));
+			let prefix =
+				constant_case(&format!("{}-by-{}", table_to_single_field(&parent.name), fk.column));
 			let matches = format!(
 				"(t.\"{}\" = {}.\"{}\")",
 				fk.column,
@@ -140,11 +136,8 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 			fk.column
 		);
 		if child.is_unique_constraint(&[fk.column.as_str()]) {
-			let prefix = constant_case(&format!(
-				"{}-by-{}",
-				table_to_single_field(&child.name),
-				fk.column
-			));
+			let prefix =
+				constant_case(&format!("{}-by-{}", table_to_single_field(&child.name), fk.column));
 			values.extend(related_column_values(&prefix, child, &matches, ctx.schema));
 		} else {
 			let prefix = constant_case(&format!(
@@ -373,19 +366,27 @@ mod tests {
 	#[test]
 	fn plain_columns_then_primary_key() {
 		let all = tables();
-		let ctx = OrderContext { schema: "app", all_tables: &all, aggregates: false, no_historical: false };
+		let ctx = OrderContext {
+			schema: "app",
+			all_tables: &all,
+			aggregates: false,
+			no_historical: false,
+		};
 		let values = order_values(&all[1], &ctx);
 		let names = names(&values);
-		assert_eq!(&names[..8], [
-			"NATURAL",
-			"ID_ASC",
-			"ID_DESC",
-			"CREATOR_ID_ASC",
-			"CREATOR_ID_DESC",
-			"PAGES_ASC",
-			"PAGES_DESC",
-			"PRIMARY_KEY_ASC"
-		]);
+		assert_eq!(
+			&names[..8],
+			[
+				"NATURAL",
+				"ID_ASC",
+				"ID_DESC",
+				"CREATOR_ID_ASC",
+				"CREATOR_ID_DESC",
+				"PAGES_ASC",
+				"PAGES_DESC",
+				"PRIMARY_KEY_ASC"
+			]
+		);
 		let pk = values.iter().find(|v| v.name == "PRIMARY_KEY_DESC").unwrap();
 		assert!(pk.item.unique);
 		assert_eq!(pk.item.alias.as_deref(), Some("primary_key_desc"));
@@ -396,9 +397,17 @@ mod tests {
 	#[test]
 	fn parent_columns_are_ordering_values_of_the_child() {
 		let all = tables();
-		let ctx = OrderContext { schema: "app", all_tables: &all, aggregates: true, no_historical: false };
+		let ctx = OrderContext {
+			schema: "app",
+			all_tables: &all,
+			aggregates: true,
+			no_historical: false,
+		};
 		let values = order_values(&all[1], &ctx);
-		let name = values.iter().find(|v| v.name == "TEST_AUTHOR_BY_CREATOR_ID__NAME_DESC").unwrap();
+		let name = values
+			.iter()
+			.find(|v| v.name == "TEST_AUTHOR_BY_CREATOR_ID__NAME_DESC")
+			.unwrap();
 		assert_eq!(name.item.alias.as_deref(), Some("test_author_by_creator_id__name_desc"));
 		assert_eq!(
 			name.item.specs[0].expr,
@@ -409,7 +418,12 @@ mod tests {
 	#[test]
 	fn children_are_counted_and_aggregated_under_the_relation_name() {
 		let all = tables();
-		let ctx = OrderContext { schema: "app", all_tables: &all, aggregates: true, no_historical: false };
+		let ctx = OrderContext {
+			schema: "app",
+			all_tables: &all,
+			aggregates: true,
+			no_historical: false,
+		};
 		let values = order_values(&all[0], &ctx);
 		let names = names(&values);
 		assert!(names.contains(&"BOOKS_COUNT_ASC"), "{names:?}");
@@ -422,13 +436,22 @@ mod tests {
 		// Aggregate values name their cursors in upper case; they count the rows visible
 		// at the requested height.
 		assert_eq!(count.item.alias.as_deref(), Some("BOOKS_COUNT_ASC"));
-		assert!(count.item.specs[0].expr.ends_with("_agg._block_range @> {H}))"), "{}", count.item.specs[0].expr);
+		assert!(
+			count.item.specs[0].expr.ends_with("_agg._block_range @> {H}))"),
+			"{}",
+			count.item.specs[0].expr
+		);
 	}
 
 	#[test]
 	fn no_aggregates_without_the_flag() {
 		let all = tables();
-		let ctx = OrderContext { schema: "app", all_tables: &all, aggregates: false, no_historical: false };
+		let ctx = OrderContext {
+			schema: "app",
+			all_tables: &all,
+			aggregates: false,
+			no_historical: false,
+		};
 		let values = order_values(&all[0], &ctx);
 		assert!(!names(&values).iter().any(|n| n.starts_with("BOOKS_")));
 		assert!(names(&values).contains(&"TEST_BOOKS_BY_CREATOR_ID__COUNT_ASC"));

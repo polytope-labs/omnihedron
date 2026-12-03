@@ -166,7 +166,8 @@ pub async fn resolve_connection(
 	let mut base: Vec<String> = Vec::new();
 
 	let height = if src.is_historical {
-		let height = src.inherited.clone().or_else(|| height_arg(ctx)).unwrap_or_else(Height::latest);
+		let height =
+			src.inherited.clone().or_else(|| height_arg(ctx)).unwrap_or_else(Height::latest);
 		let placeholder = height.sql(|raw| params.push(raw));
 		base.push(format!("t._block_range @> {placeholder}"));
 		for term in &mut ordering.terms {
@@ -231,7 +232,11 @@ pub async fn resolve_connection(
 		.map_err(|_| async_graphql::Error::new("Missing RequestClient in context"))?;
 
 	let rows_statement = if wants.rows() {
-		Some(query.rows(wants.cursors).map_err(|e| async_graphql::Error::new(e.to_string()))?)
+		Some(
+			query
+				.rows(wants.cursors)
+				.map_err(|e| async_graphql::Error::new(e.to_string()))?,
+		)
 	} else {
 		None
 	};
@@ -260,10 +265,7 @@ pub async fn resolve_connection(
 	let next = if wants.has_next { Some(flag(query.has_next_page(rows.len()))?) } else { None };
 	let previous =
 		if wants.has_previous { Some(flag(query.has_previous_page(rows.len()))?) } else { None };
-	let (has_next, has_previous) = tokio::join!(
-		answer(client, next),
-		answer(client, previous),
-	);
+	let (has_next, has_previous) = tokio::join!(answer(client, next), answer(client, previous),);
 	let (has_next, has_previous) = (has_next?, has_previous?);
 
 	// ── The value ────────────────────────────────────────────────────────────
@@ -532,7 +534,10 @@ fn cursor_from_pg(raw: &str) -> String {
 fn normalise_numbers(value: &mut Value) {
 	match value {
 		Value::Number(n) =>
-			if let Some(f) = n.as_f64().filter(|f| n.is_f64() && f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0) {
+			if let Some(f) = n
+				.as_f64()
+				.filter(|f| n.is_f64() && f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0)
+			{
 				*value = Value::from(f as i64);
 			},
 		Value::Array(items) => items.iter_mut().for_each(normalise_numbers),

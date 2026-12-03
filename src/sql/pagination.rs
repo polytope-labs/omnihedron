@@ -217,10 +217,8 @@ pub fn cursor_condition(
 	for (i, term) in ordering.terms.iter().enumerate().rev() {
 		let op = if term.ascending == is_after { ">" } else { "<" };
 		let value = value_sql(i);
-		filter = format!(
-			"(({expr} {op} {value}) OR ({expr} = {value} AND {filter}))",
-			expr = term.expr
-		);
+		filter =
+			format!("(({expr} {op} {value}) OR ({expr} = {value} AND {filter}))", expr = term.expr);
 	}
 
 	let own: Vec<String> =
@@ -273,8 +271,14 @@ mod tests {
 	#[test]
 	fn explicit_limits_are_clamped_in_both_modes() {
 		for unsafe_mode in [false, true] {
-			assert_eq!(Page::new(raw(Some(500), None, None), unsafe_mode, 100).unwrap().first, Some(100));
-			assert_eq!(Page::new(raw(None, Some(500), None), unsafe_mode, 100).unwrap().last, Some(100));
+			assert_eq!(
+				Page::new(raw(Some(500), None, None), unsafe_mode, 100).unwrap().first,
+				Some(100)
+			);
+			assert_eq!(
+				Page::new(raw(None, Some(500), None), unsafe_mode, 100).unwrap().last,
+				Some(100)
+			);
 		}
 	}
 
@@ -303,7 +307,10 @@ mod tests {
 	fn last_flips_the_window() {
 		let page = Page::new(raw(None, Some(3), None), true, 100).unwrap();
 		let ordering = ord(&[("t.a", true)]);
-		assert_eq!(page.window(&ordering).unwrap(), Window { limit: Some(3), offset: 0, flip: true });
+		assert_eq!(
+			page.window(&ordering).unwrap(),
+			Window { limit: Some(3), offset: 0, flip: true }
+		);
 	}
 
 	#[test]
@@ -336,8 +343,7 @@ mod tests {
 	fn before_flips_every_comparison() {
 		let ordering = ord(&[("t.a", true)]);
 		let mut params = Params::default();
-		let sql =
-			cursor_condition(&ordering, &json!(["x_asc", [1]]), false, &mut params).unwrap();
+		let sql = cursor_condition(&ordering, &json!(["x_asc", [1]]), false, &mut params).unwrap();
 		assert!(sql.contains("t.a < $1"), "{sql}");
 		let mut params = Params::default();
 		let desc = ord(&[("t.a", false)]);
@@ -386,14 +392,18 @@ mod tests {
 	#[test]
 	fn natural_cursors_move_the_window() {
 		let unordered = unordered();
-		let window = page_with(Some(5), Some(json!(["natural", 3])), None).window(&unordered).unwrap();
+		let window = page_with(Some(5), Some(json!(["natural", 3])), None)
+			.window(&unordered)
+			.unwrap();
 		assert_eq!(window, Window { limit: Some(5), offset: 3, flip: false });
 		// `before` ends the page before the row it names.
 		let window = page_with(None, Some(json!(["natural", 2])), Some(json!(["natural", 9])))
 			.window(&unordered)
 			.unwrap();
 		assert_eq!(window, Window { limit: Some(6), offset: 2, flip: false });
-		let window = page_with(Some(3), None, Some(json!(["natural", 9]))).window(&unordered).unwrap();
+		let window = page_with(Some(3), None, Some(json!(["natural", 9])))
+			.window(&unordered)
+			.unwrap();
 		assert_eq!(window.limit, Some(3));
 	}
 
@@ -410,7 +420,13 @@ mod tests {
 	fn last_needs_an_order() {
 		let page = Page { first: None, last: Some(2), offset: 0, after: None, before: None };
 		assert!(page.window(&unordered()).is_err());
-		let page = Page { first: None, last: Some(2), offset: 0, after: Some(json!(["natural", 1])), before: None };
+		let page = Page {
+			first: None,
+			last: Some(2),
+			offset: 0,
+			after: Some(json!(["natural", 1])),
+			before: None,
+		};
 		assert!(page.window(&unordered()).is_err());
 	}
 }

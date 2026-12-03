@@ -163,7 +163,8 @@ fn lead_with_distinct(terms: Vec<OrderTerm>, distinct: &[String]) -> Vec<OrderTe
 					used[i] = true;
 					ordered.push(terms[i].clone());
 				},
-			None => ordered.push(OrderTerm { expr, ascending: true, nulls_first: None, wide: false }),
+			None =>
+				ordered.push(OrderTerm { expr, ascending: true, nulls_first: None, wide: false }),
 		}
 	}
 	ordered.extend(terms.into_iter().enumerate().filter(|(i, _)| !used[*i]).map(|(_, t)| t));
@@ -186,11 +187,7 @@ mod tests {
 		names.iter().map(|s| s.to_string()).collect()
 	}
 
-	fn build<'a>(
-		items: Vec<&'a OrderItem>,
-		distinct: &'a [String],
-		pk: &'a [String],
-	) -> Ordering {
+	fn build<'a>(items: Vec<&'a OrderItem>, distinct: &'a [String], pk: &'a [String]) -> Ordering {
 		build_ordering(&OrderingInput {
 			items,
 			nulls_first: None,
@@ -232,7 +229,8 @@ mod tests {
 	#[test]
 	fn every_item_names_the_cursor() {
 		let pk = keys(&["_id"]);
-		let (a, b) = (item("chain_asc", "chain", true, false), item("amount_desc", "amount", false, false));
+		let (a, b) =
+			(item("chain_asc", "chain", true, false), item("amount_desc", "amount", false, false));
 		let ordering = build(vec![&a, &b], &[], &pk);
 		assert_eq!(ordering.prefix, ["chain_asc", "amount_desc"]);
 	}

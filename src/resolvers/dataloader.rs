@@ -103,8 +103,10 @@ impl Loader<RelationKey> for RelationLoader {
 			let client = crate::db::checkout(&pool).await?;
 			let mut results = HashMap::new();
 
-			for ((schema, table, key_column, select_cols, is_historical, block_height), group_keys) in
-				&groups
+			for (
+				(schema, table, key_column, select_cols, is_historical, block_height),
+				group_keys,
+			) in &groups
 			{
 				let ids: Vec<&str> = group_keys.iter().map(|k| k.id.as_str()).collect();
 
