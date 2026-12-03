@@ -30,7 +30,10 @@ use tracing::debug;
 use super::pg_to_gql_error;
 use crate::{
 	config::Config,
-	db::{RequestClient, hash::blake2_as_hex_64},
+	db::{
+		RequestClient,
+		hash::{blake2_as_hex_64, keccak_as_hex_64},
+	},
 };
 
 /// What `typeof` a stored value must be for the schema to expose it (`METADATA_TYPES`).
@@ -117,50 +120,29 @@ fn quote(identifier: &str) -> String {
 	format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
-/// The metadata table of the chain `chain_id`: the one SubQuery names after it or, when the schema
-/// has no such table, the one whose `chain` key is `chain_id`. Omniplex names its tables after its
-/// own hash of the chain's name, so only what they hold tells them apart. When neither exists the
-/// answer is SubQuery's name, and reading it fails as it does in the TypeScript service.
+/// The metadata table of the chain `chain_id`: the one SubQuery names after it, or the one Omniplex
+/// names after it when the schema holds only that. Omniplex was built against omnihedron 1.x, which
+/// found a chain's table by the `chain` key inside it, and names its tables after its own hash of
+/// that key. No SubQuery table has such a name, so a SubQuery database is read exactly as before.
+/// When neither table exists the answer is SubQuery's name, and reading it fails as it does in
+/// the TypeScript service.
 async fn chain_metadata_table(
 	client: &RequestClient,
 	schema: &str,
 	chain_id: &str,
 ) -> async_graphql::Result<String> {
-	let named = metadata_table_name(chain_id);
-	let tables = metadata_tables(client, schema).await?;
-	if tables.contains(&named) {
-		return Ok(named);
-	}
-	for table in tables {
-		let sql = format!(r#"SELECT value FROM "{schema}".{} WHERE key = 'chain'"#, quote(&table));
-		let row = client.query_opt(&sql, &[]).await.map_err(pg_to_gql_error)?;
-		let chain = row.and_then(|row| row.try_get::<_, Option<Value>>(0).ok().flatten());
-		if chain.as_ref().and_then(Value::as_str) == Some(chain_id) {
-			return Ok(table);
-		}
-	}
-	Ok(named)
-}
-
-/// Every metadata table of the schema, in the order PostGraphile lists them: by class OID.
-async fn metadata_tables(
-	client: &RequestClient,
-	schema: &str,
-) -> async_graphql::Result<Vec<String>> {
-	let rows = client
-		.query(
-			"SELECT c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-			 WHERE n.nspname = $1 AND c.relpersistence = 'p' AND c.relkind IN ('r', 'v', 'm', 'c', \
-			 'f') AND c.relname LIKE '\\_metadata%' ORDER BY c.oid",
-			&[&schema],
+	let subquery = metadata_table_name(chain_id);
+	let omniplex = format!("_metadata_{}", keccak_as_hex_64(chain_id));
+	let qualified = |table: &str| format!("{}.{}", quote(schema), quote(table));
+	let only_omniplex: bool = client
+		.query_one(
+			"SELECT to_regclass($1) IS NULL AND to_regclass($2) IS NOT NULL",
+			&[&qualified(&subquery), &qualified(&omniplex)],
 		)
 		.await
-		.map_err(pg_to_gql_error)?;
-	Ok(rows
-		.iter()
-		.map(|row| row.get::<_, String>(0))
-		.filter(|name| is_metadata_table(name))
-		.collect())
+		.map_err(pg_to_gql_error)?
+		.get(0);
+	Ok(if only_omniplex { omniplex } else { subquery })
 }
 
 /// The table `_metadata` reads without a `chainId`, kept after the first lookup as the
@@ -306,7 +288,21 @@ pub async fn resolve_metadatas(
 		.data::<Arc<RequestClient>>()
 		.map_err(|_| async_graphql::Error::new("Missing RequestClient in context"))?;
 
-	let tables = metadata_tables(client, schema).await?;
+	// PostGraphile lists the tables in the order of its introspection: by class OID.
+	let rows = client
+		.query(
+			"SELECT c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+			 WHERE n.nspname = $1 AND c.relpersistence = 'p' AND c.relkind IN ('r', 'v', 'm', 'c', \
+			 'f') AND c.relname LIKE '\\_metadata%' ORDER BY c.oid",
+			&[&schema.as_str()],
+		)
+		.await
+		.map_err(pg_to_gql_error)?;
+	let tables: Vec<String> = rows
+		.iter()
+		.map(|row| row.get::<_, String>(0))
+		.filter(|name| is_metadata_table(name))
+		.collect();
 
 	let with_estimates = ctx.look_ahead().field("nodes").field("rowCountEstimate").exists();
 	let mut nodes = Vec::with_capacity(tables.len());

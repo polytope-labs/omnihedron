@@ -425,28 +425,31 @@ async fn f31_unknown_chain_id_is_an_error() {
 	}
 }
 
-/// Omniplex names its metadata tables after its own hash of the chain's name, so SubQuery's name
-/// for a chain finds none of them. A chain is then found by the `chain` key its table holds. The
-/// TypeScript service fails there: this is an addition, kept for Omniplex databases.
+/// A chain is looked up by its id, never by the `chain` name its table holds. This service also
+/// reads the tables Omniplex names after its own hash of that name; no SubQuery table has such a
+/// name, so on these SubQuery layouts every name must get TypeScript's answer, which for a
+/// Substrate chain's name is an error.
 #[tokio::test]
-async fn a_chain_without_a_subquery_table_is_found_by_its_chain_key() {
-	let Some(edge) = edge() else { return };
-	let chain = edge.rust.query("{ _metadata { chain } }").await["data"]["_metadata"]["chain"]
-		.as_str()
-		.expect("the edge schema names its chain")
-		.to_string();
-	let gql = format!(
-		"{{ _metadata(chainId: {}) {{ chain lastProcessedHeight }} }}",
-		serde_json::to_string(&chain).unwrap()
-	);
-
-	let rust = edge.rust.query(&gql).await;
-	assert!(!has_graphql_errors(&rust), "{rust}");
-	assert_eq!(rust["data"]["_metadata"]["chain"], chain.as_str());
-	assert!(rust["data"]["_metadata"]["lastProcessedHeight"].is_number(), "{rust}");
-
-	let ts = edge.ts.query(&gql).await;
-	assert!(has_graphql_errors(&ts), "the TypeScript service finds chains by name now: {ts}");
+async fn a_chain_name_is_not_a_chain_id_on_a_subquery_database() {
+	for pair in [app(), edge()].into_iter().flatten() {
+		let nodes = pair.ts.query("{ _metadatas { nodes { chain } } }").await["data"]["_metadatas"]
+			["nodes"]
+			.clone();
+		let names: Vec<&str> = nodes
+			.as_array()
+			.unwrap()
+			.iter()
+			.filter_map(|node| node["chain"].as_str())
+			.collect();
+		assert!(!names.is_empty(), "the fixture names its chains");
+		for name in names {
+			let gql = format!(
+				"{{ _metadata(chainId: {}) {{ chain lastProcessedHeight }} }}",
+				serde_json::to_string(name).unwrap()
+			);
+			same_metadata(&pair, &format!("_metadata(chainId: {name:?})"), &gql).await;
+		}
+	}
 }
 
 #[tokio::test]

@@ -23,6 +23,7 @@ use blake2::{
 	Blake2b512, Blake2bVar, Digest,
 	digest::{Update, VariableOutput},
 };
+use sha3::Keccak256;
 
 /// The bytes `blake2AsHex` hashes for a string: a `0x`-prefixed string of whole hex bytes is
 /// those bytes (a Substrate genesis hash), anything else is its UTF-8 text (an EVM chain id).
@@ -51,6 +52,13 @@ pub fn hash_name(schema: &str, channel_type: &str, table: &str) -> String {
 	name
 }
 
+/// What Omniplex names a chain's metadata table after: `0x` and the first 8 bytes of the
+/// Keccak-256 hash of the chain's name (`table` in `omniplex/src/metadata.rs`). SubQuery uses
+/// [`blake2_as_hex_64`] of the chain's id instead, so no SubQuery table has such a name.
+pub fn keccak_as_hex_64(text: &str) -> String {
+	format!("0x{}", hex::encode(&Keccak256::digest(text)[..8]))
+}
+
 /// The channel omnihedron 1.x listened on for schema changes: the 512-bit BLAKE2b hash of the
 /// same text, in hex without `0x`, cut to 63 characters. SubQuery never notifies it, but Omniplex
 /// was written against 1.x and announces its new tables there.
@@ -63,6 +71,13 @@ pub fn schema_channel_1x(schema: &str) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn keccak_names_match_the_ones_omniplex_creates() {
+		// `cast keccak <chain>`, first 8 bytes, for an EVM chain id and a Substrate chain name.
+		assert_eq!(keccak_as_hex_64("8453"), "0xdc6d870a204e4389");
+		assert_eq!(keccak_as_hex_64("Hyperbridge (Nexus)"), "0x1867da0954c96ede");
+	}
 
 	#[test]
 	fn the_1x_schema_channel_is_the_one_omniplex_notifies() {

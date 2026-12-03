@@ -236,13 +236,13 @@ These are additions. A client or deployment written for the TypeScript service n
 | `aggregates { count }` | A filtered row count next to the other aggregates |
 | `--no-historical`, `--shutdown-timeout` | See the flag table above |
 
-Three more additions exist for databases written by [Omniplex](https://github.com/polytope-labs/hyperbridge/tree/main/omniplex), which was built against omnihedron 1.x. A SubQuery database never meets them.
+Three more additions exist for databases written by [Omniplex](https://github.com/polytope-labs/hyperbridge/tree/main/omniplex), which was built against omnihedron 1.x. SubQuery writes none of the things they read, so a SubQuery database is served exactly as the TypeScript service serves it.
 
 | Addition | Detail |
 |---|---|
-| `_metadata(chainId:)` by `chain` key | When no table has the name SubQuery gives the chain, the metadata table whose `chain` key equals `chainId` is read. The TypeScript service fails there. |
-| `lastProcessedTimestamp` stored as text | SubQuery stores a number. The same digits stored as a string are served too. The TypeScript service answers `null` for a string. |
-| Second schema-reload channel | The schema is also rebuilt on a `schema_updated` notification sent to the channel name omnihedron 1.x used. |
+| `_metadata(chainId:)` on Omniplex's tables | Omniplex names a chain's metadata table `_metadata_0x` plus the first 8 bytes of the Keccak-256 hash of the chain's name. When the table SubQuery would name does not exist and that one does, it is read. The TypeScript service fails there. |
+| `lastProcessedTimestamp` stored as text | SubQuery stores a number. Omniplex stores the same digits as a string, and they are served too. The TypeScript service answers `null` for a string. |
+| Second schema-reload channel | The schema is also rebuilt on a `schema_updated` notification sent to the channel name omnihedron 1.x used, which SubQuery never notifies. |
 
 ### 5.2 Deliberately different
 
