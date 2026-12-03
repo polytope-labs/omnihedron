@@ -943,6 +943,20 @@ pub fn table_to_single_field(table: &str) -> String {
 	to_camel_case(&singularized_table_name(table))
 }
 
+/// What `orderBy` values that sort by a column of a related row start with
+/// (`orderByRelatedColumnEnum` of pg-order-by-related): `TEST_AUTHOR_BY_CREATOR_ID`.
+pub fn related_order_prefix(table: &str, column: &str) -> String {
+	constant_case(&format!("{}-by-{column}", singularized_table_name(table)))
+}
+
+/// What the `orderBy` values that sort by the number of related rows start with
+/// (`orderByRelatedCountEnum`): `TEST_BOOKS_BY_CREATOR_ID`. The name is made from the table's
+/// name, not from the relation's field, so the capital `S` that ends the plural of a name ending
+/// in a digit is set apart: `response_v2s` gives `RESPONSE_V2_S_BY_REQUEST_ID`.
+pub fn related_count_order_prefix(table: &str, column: &str) -> String {
+	constant_case(&format!("{}-by-{column}", pluralize(&singularized_table_name(table))))
+}
+
 /// Root field that reads a record by its `nodeId`: `blockExtrinsicByNodeId`.
 pub fn table_to_node_id_field(table: &str) -> String {
 	to_camel_case(&format!("{}-by-nodeId", singularized_table_name(table)))

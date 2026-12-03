@@ -34,7 +34,7 @@ use crate::{
 	introspection::model::{ColumnInfo, ForeignKey, TableInfo},
 	schema::inflector::{
 		backward_relation_connection_name, column_enum_name, constant_case,
-		table_to_connection_field, table_to_single_field, to_screaming_snake,
+		related_count_order_prefix, related_order_prefix, to_screaming_snake,
 	},
 	sql::{
 		aggregates::Specs,
@@ -117,8 +117,7 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 
 	for fk in &table.foreign_keys {
 		if let Some(parent) = ctx.all_tables.iter().find(|t| t.name == fk.foreign_table) {
-			let prefix =
-				constant_case(&format!("{}-by-{}", table_to_single_field(&parent.name), fk.column));
+			let prefix = related_order_prefix(&parent.name, &fk.column);
 			let matches = format!(
 				"(t.\"{}\" = {}.\"{}\")",
 				fk.column,
@@ -137,15 +136,10 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 			fk.column
 		);
 		if child.is_unique_constraint(&[fk.column.as_str()]) {
-			let prefix =
-				constant_case(&format!("{}-by-{}", table_to_single_field(&child.name), fk.column));
+			let prefix = related_order_prefix(&child.name, &fk.column);
 			values.extend(related_column_values(&prefix, child, &matches, ctx.schema));
 		} else {
-			let prefix = constant_case(&format!(
-				"{}-by-{}",
-				table_to_connection_field(&child.name),
-				fk.column
-			));
+			let prefix = related_count_order_prefix(&child.name, &fk.column);
 			let count = format!(
 				"(SELECT count(*) FROM {} WHERE {matches})",
 				qualified(ctx.schema, &child.name)

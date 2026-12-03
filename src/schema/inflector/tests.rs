@@ -229,6 +229,23 @@ fn names_the_reference_service_is_known_for() {
 	assert_eq!(search_field_name("search_test_books"), "searchTestBooks");
 }
 
+/// The values recorded from the TypeScript service over a schema whose tables end in `_v2s`.
+#[test]
+fn related_order_prefixes_are_made_from_the_table_name() {
+	assert_eq!(related_order_prefix("test_authors", "creator_id"), "TEST_AUTHOR_BY_CREATOR_ID");
+	assert_eq!(related_count_order_prefix("test_books", "creator_id"), "TEST_BOOKS_BY_CREATOR_ID");
+	// The plural of a name ending in a digit ends in a capital `S`, which becomes its own word.
+	assert_eq!(
+		related_count_order_prefix("response_v2s", "request_id"),
+		"RESPONSE_V2_S_BY_REQUEST_ID"
+	);
+	assert_eq!(
+		related_count_order_prefix("relayer_stats_per_chain_v2s", "relayer_id"),
+		"RELAYER_STATS_PER_CHAIN_V2_S_BY_RELAYER_ID"
+	);
+	assert_eq!(related_order_prefix("request_v2s", "request_id"), "REQUEST_V2_BY_REQUEST_ID");
+}
+
 #[test]
 fn enum_type_names_are_made_from_the_hash() {
 	// Hashes that start with a digit are prefixed with an underscore, and a digit followed by a
