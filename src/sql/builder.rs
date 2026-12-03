@@ -188,7 +188,7 @@ impl ConnectionQuery {
 	/// The expression PostGraphile selects as `__cursor`:
 	/// `json_build_array('prefix', json_build_array(expr, …))`, or, when the order does not
 	/// identify a row, the row's number: `json_build_array('prefix', n)`.
-	fn cursor_expression(&self, params: &mut Params) -> String {
+	fn cursor_expression(&self) -> String {
 		let prefix: Vec<String> = self
 			.ordering
 			.prefix
@@ -196,9 +196,10 @@ impl ConnectionQuery {
 			.map(|p| format!("'{}'", p.replace('\'', "''")))
 			.collect();
 		if !self.keyset() {
-			let base = params.push(Value::from(self.window.offset));
+			// A window function is computed before `OFFSET` skips rows, so the number of a row is
+			// its place in the whole set: what the cursors of the reference service say too.
 			return format!(
-				"json_build_array({}, ({base}::bigint + row_number() OVER (PARTITION BY 1)))::text",
+				"json_build_array({}, row_number() OVER (PARTITION BY 1))::text",
 				prefix.join(", ")
 			);
 		}
@@ -224,7 +225,7 @@ impl ConnectionQuery {
 			format!("DISTINCT ON ({}) ", columns.join(", "))
 		};
 		let cursor = if cursors {
-			format!(", {} AS \"{CURSOR_COLUMN}\"", self.cursor_expression(&mut params))
+			format!(", {} AS \"{CURSOR_COLUMN}\"", self.cursor_expression())
 		} else {
 			String::new()
 		};
@@ -527,16 +528,16 @@ mod tests {
 		a.first = Some(2);
 		a.offset = Some(1);
 		let (sql, params) = query_over(a, unordered()).rows(true).unwrap();
+		// The number of a row is its place in the whole set, not in the page: the window is
+		// computed before the offset skips rows.
 		assert!(
-			sql.contains(
-				"json_build_array('natural', ($2::bigint + row_number() OVER (PARTITION BY 1)))::text"
-			),
+			sql.contains("json_build_array('natural', row_number() OVER (PARTITION BY 1))::text"),
 			"{sql}"
 		);
-		assert!(sql.ends_with("LIMIT $3 OFFSET $4"), "{sql}");
+		assert!(sql.ends_with("LIMIT $2 OFFSET $3"), "{sql}");
 		assert!(!sql.contains("ORDER BY"), "{sql}");
-		// The base of the row numbers, the limit and the offset.
-		assert_eq!(params[1..], [json!(1), json!(2), json!(1)]);
+		// The limit and the offset.
+		assert_eq!(params[1..], [json!(2), json!(1)]);
 	}
 
 	#[test]
