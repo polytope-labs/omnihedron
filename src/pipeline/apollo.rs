@@ -925,6 +925,24 @@ mod tests {
 		}
 	}
 
+	/// As graphql-js: fifty errors, then one that says there were more.
+	#[tokio::test]
+	async fn a_request_with_many_variable_errors_gets_fifty_and_a_last_one() {
+		let q = "query($f: [Int]) { eq(first: $f) }";
+		let body = json!({ "query": q, "variables": { "f": vec!["x"; 5000] } });
+		let r = run_with(&[], Method::POST, body).await;
+		assert_eq!(r.status, 400);
+		let errors = r.body["errors"].as_array().unwrap();
+		assert_eq!(errors.len(), 51);
+		assert_eq!(errors[0]["extensions"]["code"], "BAD_USER_INPUT");
+		assert_eq!(
+			errors[50]["message"],
+			"Too many errors processing variables, error limit reached. Execution aborted."
+		);
+		assert_eq!(errors[50]["extensions"]["code"], INTERNAL_SERVER_ERROR);
+		assert!(r.text.len() < 20_000, "{} bytes", r.text.len());
+	}
+
 	#[tokio::test]
 	async fn skip_and_include_see_variable_defaults() {
 		let q = "query($w: Boolean = true) { ok @include(if: $w) slow @skip(if: $w) }";

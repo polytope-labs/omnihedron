@@ -57,6 +57,8 @@ These bound the cost of one request. They apply in `--unsafe` mode too. Each is 
 | Depth of selections, spreads included | 64 | ``The recursion depth of the query cannot be greater than `64` `` |
 | Selections in a document once fragments are inlined (a spread and an inline fragment count too) | 20,000 | `Query expands to more than 20000 selections once fragments are inlined.` |
 | Values in the arguments of a document once fragments are inlined and variables substituted. A variable counts as every value in it, at each place that refers to it. | 100,000 | `The arguments of the query expand to more than 100000 values once fragments are inlined and variables are substituted.` |
+| Errors reported for the variables of one operation | 50 | `Too many errors processing variables, error limit reached. Execution aborted.` is the 51st. |
+| Characters of a value that a variable error quotes | 200 | The value ends in `…`. |
 
 ### How the command line is read
 

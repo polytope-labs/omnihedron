@@ -24,16 +24,23 @@ use async_graphql::{
 
 use super::coded;
 
-/// Reject the first argument literal that is an integer too large for a GraphQL `Int`.
+/// Reject the first argument literal, or default value of a variable, that is an integer too
+/// large for a GraphQL `Int`.
 ///
 /// Walks every operation and every fragment definition once, looking at each field's arguments
 /// against the argument's declared type, through lists and input objects. Variables are not
-/// literals; their values are checked when the variables are coerced.
+/// literals; their values are checked when the variables are coerced. The default of a variable
+/// is a literal, and is the variable's value when none is sent.
 pub fn check_int_literals(
 	registry: &Registry,
 	doc: &ExecutableDocument,
 ) -> Result<(), ServerError> {
 	for (_, op) in doc.operations.iter() {
+		for def in &op.node.variable_definitions {
+			if let Some(default) = &def.node.default_value {
+				check_value(registry, &default.node, &def.node.var_type.node.to_string())?;
+			}
+		}
 		walk(registry, &op.node.selection_set.node, &registry.query_type)?;
 	}
 	for fragment in doc.fragments.values() {
@@ -168,5 +175,26 @@ mod tests {
 	fn variables_and_fragments_are_walked_too() {
 		assert!(check("query($v: Int) { f(first: $v) }").is_ok());
 		assert!(check("{ ...F } fragment F on Query { f(first: 4294967296) }").is_err());
+	}
+
+	/// A default is a literal of the document, and the value the variable has when none is sent.
+	#[test]
+	fn the_default_of_a_variable_is_checked_like_a_sent_value() {
+		assert!(check("query($v: Int = 2147483647) { f(first: $v) }").is_ok());
+		assert!(check("query($v: Int = -2147483648) { f(first: $v) }").is_ok());
+		for default in [
+			"query($v: Int = 9223372036854775807) { f(first: $v) }",
+			"query($v: Int = 2147483648) { f(first: $v) }",
+			"query($v: [Int] = [1, 99999999999]) { f(first: $v) }",
+			"query($v: [Int!]! = [99999999999]) { f(first: $v) }",
+			"query($v: F = { n: [1, 99999999999] }) { f(filter: $v) }",
+			"query A { f } query B($v: Int = 4294967296) { f(first: $v) }",
+		] {
+			assert_eq!(
+				check(default).unwrap_err().split(':').next(),
+				Some("Int cannot represent non 32-bit signed integer value"),
+				"{default}"
+			);
+		}
 	}
 }

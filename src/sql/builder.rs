@@ -265,7 +265,7 @@ impl ConnectionQuery {
 		}
 		if !self.keyset() {
 			let Some(limit) = self.window.limit else { return Ok(Flag::Known(false)) };
-			let skip = limit + self.window.offset;
+			let skip = self.window.skip(limit)?;
 			let sql = format!(
 				"SELECT EXISTS (SELECT 1 FROM {} AS t {} OFFSET {skip})",
 				self.from,
@@ -287,7 +287,7 @@ impl ConnectionQuery {
 			return Ok(Flag::Query(sql, params));
 		}
 		let (where_clause, params) = self.where_clause(true, false)?;
-		let skip = self.window.offset + page_len as i64;
+		let skip = self.window.skip(page_len as i64)?;
 		let sql = format!(
 			"SELECT EXISTS (SELECT 1 FROM {} AS t {where_clause} OFFSET {skip})",
 			self.from
@@ -548,6 +548,39 @@ mod tests {
 		a.offset = Some(1);
 		let query = query_over(a, unordered());
 		assert!(matches!(query.has_previous_page(2).unwrap(), Flag::Known(true)));
+	}
+
+	/// A default of `Int` used to take any size, and the sum of the arguments overflowed.
+	#[test]
+	fn page_arguments_too_large_to_add_are_an_error() {
+		let huge = || RawArgs { first: Some(2), offset: Some(i64::MAX), ..args() };
+		// Past the page, from the offset.
+		assert!(query(huge()).has_next_page(2).is_err());
+		// Past the window of a set without a key.
+		assert!(query_over(huge(), unordered()).has_next_page(2).is_err());
+		// A row number cursor adds to the offset.
+		let natural = RawArgs {
+			offset: Some(i64::MAX),
+			after: Some(encode_value(&json!(["natural", 3]))),
+			..args()
+		};
+		let page = Page::new(natural, true, 100).unwrap();
+		assert!(
+			ConnectionQuery::new(
+				"\"app\".\"books\"".to_string(),
+				vec![],
+				vec![],
+				"t.\"id\"".to_string(),
+				unordered(),
+				vec![],
+				page,
+			)
+			.is_err()
+		);
+		// What fits is still added.
+		let fits = RawArgs { first: Some(2), offset: Some(i64::MAX - 2), ..args() };
+		let Flag::Query(sql, _) = query(fits).has_next_page(2).unwrap() else { panic!() };
+		assert!(sql.ends_with(&format!("OFFSET {})", i64::MAX)), "{sql}");
 	}
 
 	#[test]

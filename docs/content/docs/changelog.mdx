@@ -107,6 +107,9 @@ Limits on one request
   inlined (spreads and inline fragments count, whatever a spread leads to), and at most 100,000
   values in its arguments once fragments are inlined and variables are substituted. See
   [Fixed limits](/docs/configuration#fixed-limits).
+- The variables of one operation report at most 50 errors, then
+  `Too many errors processing variables, error limit reached. Execution aborted.`, as graphql-js
+  does. An error quotes at most 200 characters of a value; the TypeScript service quotes all of it.
 - `--query-depth-limit` skips an operation named `IntrospectionQuery` only when it selects
   nothing but `__schema`, `__type` and `__typename`. The TypeScript service skips any operation
   with that name.
@@ -161,6 +164,9 @@ Limits on one request
 - `--log-path` and `--log-rotate` take effect. The log goes to the file instead of stdout.
 - `--query-explain` logs every GraphQL query and every SQL statement.
 - A numeric command-line value is read as JavaScript reads it (`1e3`, `0x10`).
+- The default of an `Int` variable is checked like a literal: a value outside 32 bits is a
+  validation error, as in the TypeScript service. Page arguments that cannot be added are an
+  error instead of an overflow.
 
 ### Removed
 

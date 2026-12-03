@@ -33,14 +33,48 @@ use async_graphql::{
 };
 use serde_json::{Map, Value};
 
-use super::coded;
+use super::{INTERNAL_SERVER_ERROR, coded};
 
 const BAD_USER_INPUT: &str = "BAD_USER_INPUT";
+
+/// Most errors reported for one operation's variables: graphql-js's `maxErrors` in `execute.js`.
+/// The next one is answered with [`TOO_MANY_ERRORS`], which has no `BAD_USER_INPUT` code there
+/// either, and nothing more is looked at.
+const MAX_ERRORS: usize = 50;
+
+const TOO_MANY_ERRORS: &str =
+	"Too many errors processing variables, error limit reached. Execution aborted.";
+
+/// Most characters of a value an error message quotes. A variable can be as large as the request
+/// and an error is made for each wrong part of it.
+const MAX_QUOTED: usize = 200;
+
+/// The error limit was reached.
+struct Aborted;
+
+/// Add `error`, or, past the limit, the error that ends the list.
+fn report(errors: &mut Vec<ServerError>, error: ServerError) -> Result<(), Aborted> {
+	if errors.len() >= MAX_ERRORS {
+		errors.push(coded(TOO_MANY_ERRORS, None, INTERNAL_SERVER_ERROR));
+		return Err(Aborted);
+	}
+	errors.push(error);
+	Ok(())
+}
+
+/// `text`, cut to [`MAX_QUOTED`] characters.
+fn clip(text: &str) -> String {
+	match text.char_indices().nth(MAX_QUOTED) {
+		Some((end, _)) => format!("{}…", &text[..end]),
+		None => text.to_owned(),
+	}
+}
 
 /// Coerce the request's variables against the operation's variable definitions.
 ///
 /// On success the result holds every variable that was sent or has a default, with sent values
-/// normalised the way graphql-js does. On failure it holds one error per problem.
+/// normalised the way graphql-js does. On failure it holds one error per problem, the first
+/// [`MAX_ERRORS`] of them.
 pub fn coerce_variable_values(
 	registry: &Registry,
 	defs: &[Positioned<VariableDefinition>],
@@ -49,64 +83,80 @@ pub fn coerce_variable_values(
 	let mut coerced = Variables::default();
 	let mut errors = Vec::new();
 	for def in defs {
-		let name = def.node.name.node.as_str();
-		let ty = def.node.var_type.node.to_string();
-		let Some(base) = registry.types.get(MetaTypeName::concrete_typename(&ty)) else {
-			errors.push(coded(
-				format!(
-					"Variable \"${name}\" expected value of type \"{ty}\" which cannot be used as an input type."
-				),
-				Some(def.pos),
-				BAD_USER_INPUT,
-			));
-			continue;
-		};
-		if !base.is_input() {
-			errors.push(coded(
-				format!(
-					"Variable \"${name}\" expected value of type \"{ty}\" which cannot be used as an input type."
-				),
-				Some(def.pos),
-				BAD_USER_INPUT,
-			));
-			continue;
-		}
-		let Some(value) = input.get(name) else {
-			if let Some(default) = &def.node.default_value {
-				coerced.insert(Name::new(name), default.node.clone());
-			} else if !def.node.var_type.node.nullable {
-				errors.push(coded(
-					format!("Variable \"${name}\" of required type \"{ty}\" was not provided."),
-					Some(def.pos),
-					BAD_USER_INPUT,
-				));
-			}
-			continue;
-		};
-		if value.is_null() && !def.node.var_type.node.nullable {
-			errors.push(coded(
-				format!("Variable \"${name}\" of non-null type \"{ty}\" must not be null."),
-				Some(def.pos),
-				BAD_USER_INPUT,
-			));
-			continue;
-		}
-		let mut path = Vec::new();
-		let before = errors.len();
-		let result = coerce(registry, value, &ty, &mut path, &mut |path, invalid, message| {
-			let mut text = format!("Variable \"${name}\" got invalid value {}", inspect(invalid));
-			if !path.is_empty() {
-				let _ = write!(text, " at \"{name}{}\"", print_path(path));
-			}
-			errors.push(coded(format!("{text}; {message}"), Some(def.pos), BAD_USER_INPUT));
-		});
-		if errors.len() == before {
-			if let Some(result) = result {
-				coerced.insert(Name::new(name), result);
-			}
+		if coerce_definition(registry, def, input, &mut coerced, &mut errors).is_err() {
+			break;
 		}
 	}
 	if errors.is_empty() { Ok(coerced) } else { Err(errors) }
+}
+
+/// One variable definition: its value, or its default, into `coerced`; what is wrong into
+/// `errors`.
+fn coerce_definition(
+	registry: &Registry,
+	def: &Positioned<VariableDefinition>,
+	input: &Map<String, Value>,
+	coerced: &mut Variables,
+	errors: &mut Vec<ServerError>,
+) -> Result<(), Aborted> {
+	let name = def.node.name.node.as_str();
+	let ty = def.node.var_type.node.to_string();
+	let input_type = registry
+		.types
+		.get(MetaTypeName::concrete_typename(&ty))
+		.is_some_and(|base| base.is_input());
+	if !input_type {
+		return report(
+			errors,
+			coded(
+				format!(
+					"Variable \"${name}\" expected value of type \"{ty}\" which cannot be used as an input type."
+				),
+				Some(def.pos),
+				BAD_USER_INPUT,
+			),
+		);
+	}
+	let Some(value) = input.get(name) else {
+		if let Some(default) = &def.node.default_value {
+			coerced.insert(Name::new(name), default.node.clone());
+		} else if !def.node.var_type.node.nullable {
+			return report(
+				errors,
+				coded(
+					format!("Variable \"${name}\" of required type \"{ty}\" was not provided."),
+					Some(def.pos),
+					BAD_USER_INPUT,
+				),
+			);
+		}
+		return Ok(());
+	};
+	if value.is_null() && !def.node.var_type.node.nullable {
+		return report(
+			errors,
+			coded(
+				format!("Variable \"${name}\" of non-null type \"{ty}\" must not be null."),
+				Some(def.pos),
+				BAD_USER_INPUT,
+			),
+		);
+	}
+	let mut path = Vec::new();
+	let before = errors.len();
+	let result = coerce(registry, value, &ty, &mut path, &mut |path, invalid, message| {
+		let mut text = format!("Variable \"${name}\" got invalid value {}", inspect(invalid));
+		if !path.is_empty() {
+			let _ = write!(text, " at \"{name}{}\"", print_path(path));
+		}
+		report(errors, coded(format!("{text}; {message}"), Some(def.pos), BAD_USER_INPUT))
+	})?;
+	if errors.len() == before &&
+		let Some(result) = result
+	{
+		coerced.insert(Name::new(name), result);
+	}
+	Ok(())
 }
 
 /// A step from a value into one of its parts, for error paths.
@@ -125,26 +175,27 @@ fn print_path(path: &[Step]) -> String {
 		.collect()
 }
 
-type OnError<'a> = dyn FnMut(&[Step], &Value, String) + 'a;
+type OnError<'a> = dyn FnMut(&[Step], &Value, String) -> Result<(), Aborted> + 'a;
 
-/// `coerceInputValue`. Returns `None` after reporting through `on_error`.
+/// `coerceInputValue`. Returns `None` after reporting through `on_error`, and stops with
+/// [`Aborted`] when `on_error` does.
 fn coerce(
 	registry: &Registry,
 	value: &Value,
 	ty: &str,
 	path: &mut Vec<Step>,
 	on_error: &mut OnError<'_>,
-) -> Option<GqlValue> {
+) -> Result<Option<GqlValue>, Aborted> {
 	let parsed = MetaTypeName::create(ty);
 	if let MetaTypeName::NonNull(inner) = parsed {
 		if value.is_null() {
-			on_error(path, value, format!("Expected non-nullable type \"{ty}\" not to be null."));
-			return None;
+			on_error(path, value, format!("Expected non-nullable type \"{ty}\" not to be null."))?;
+			return Ok(None);
 		}
 		return coerce(registry, value, inner, path, on_error);
 	}
 	if value.is_null() {
-		return Some(GqlValue::Null);
+		return Ok(Some(GqlValue::Null));
 	}
 	match parsed {
 		MetaTypeName::List(item) => {
@@ -160,7 +211,7 @@ fn coerce(
 				if indexed {
 					path.push(Step::Index(i));
 				}
-				match coerce(registry, element, item, path, on_error) {
+				match coerce(registry, element, item, path, on_error)? {
 					Some(v) => list.push(v),
 					None => ok = false,
 				}
@@ -168,13 +219,13 @@ fn coerce(
 					path.pop();
 				}
 			}
-			ok.then_some(GqlValue::List(list))
+			Ok(ok.then_some(GqlValue::List(list)))
 		},
-		MetaTypeName::Named(name) => match registry.types.get(name)? {
-			MetaType::InputObject { input_fields, .. } => {
+		MetaTypeName::Named(name) => match registry.types.get(name) {
+			Some(MetaType::InputObject { input_fields, .. }) => {
 				let Value::Object(object) = value else {
-					on_error(path, value, format!("Expected type \"{name}\" to be an object."));
-					return None;
+					on_error(path, value, format!("Expected type \"{name}\" to be an object."))?;
+					return Ok(None);
 				};
 				let mut out = async_graphql::indexmap::IndexMap::new();
 				let mut ok = true;
@@ -189,12 +240,12 @@ fn coerce(
 										"Field \"{field}\" of required type \"{}\" was not provided.",
 										def.ty
 									),
-								);
+								)?;
 								ok = false;
 							},
 						Some(v) => {
 							path.push(Step::Field(field.clone()));
-							match coerce(registry, v, &def.ty, path, on_error) {
+							match coerce(registry, v, &def.ty, path, on_error)? {
 								Some(v) => {
 									out.insert(Name::new(field), v);
 								},
@@ -211,16 +262,17 @@ fn coerce(
 							path,
 							value,
 							format!(
-								"Field \"{key}\" is not defined by type \"{name}\".{}",
+								"Field \"{}\" is not defined by type \"{name}\".{}",
+								clip(key),
 								did_you_mean(key, &known)
 							),
-						);
+						)?;
 						ok = false;
 					}
 				}
-				ok.then_some(GqlValue::Object(out))
+				Ok(ok.then_some(GqlValue::Object(out)))
 			},
-			MetaType::Enum { enum_values, .. } => {
+			Some(MetaType::Enum { enum_values, .. }) => {
 				let Value::String(s) = value else {
 					on_error(
 						path,
@@ -229,32 +281,33 @@ fn coerce(
 							"Enum \"{name}\" cannot represent non-string value: {}.",
 							inspect(value)
 						),
-					);
-					return None;
+					)?;
+					return Ok(None);
 				};
 				if enum_values.contains_key(s.as_str()) {
-					Some(GqlValue::String(s.clone()))
+					Ok(Some(GqlValue::String(s.clone())))
 				} else {
 					let known: Vec<&str> = enum_values.keys().map(String::as_str).collect();
 					on_error(
 						path,
 						value,
 						format!(
-							"Value \"{s}\" does not exist in \"{name}\" enum.{}",
+							"Value \"{}\" does not exist in \"{name}\" enum.{}",
+							clip(s),
 							did_you_mean(s, &known)
 						),
-					);
-					None
+					)?;
+					Ok(None)
 				}
 			},
-			MetaType::Scalar { .. } => match parse_scalar(name, value) {
-				Ok(v) => Some(v),
+			Some(MetaType::Scalar { .. }) => match parse_scalar(name, value) {
+				Ok(v) => Ok(Some(v)),
 				Err(message) => {
-					on_error(path, value, message);
-					None
+					on_error(path, value, message)?;
+					Ok(None)
 				},
 			},
-			_ => None,
+			_ => Ok(None),
 		},
 		MetaTypeName::NonNull(_) => unreachable!("handled above"),
 	}
@@ -340,9 +393,10 @@ pub fn js_number(f: f64) -> String {
 	if f.fract() == 0.0 && f.abs() < 1e21 { format!("{}", f as i128) } else { format!("{f}") }
 }
 
-/// graphql-js `inspect`: how a value is quoted in an error message.
+/// graphql-js `inspect`: how a value is quoted in an error message, cut to [`MAX_QUOTED`]
+/// characters.
 pub fn inspect(value: &Value) -> String {
-	inspect_at(value, 0)
+	clip(&inspect_at(value, 0))
 }
 
 fn inspect_at(value: &Value, depth: usize) -> String {
@@ -520,6 +574,49 @@ mod tests {
 		let errors = run("Q($e: E)", json!({"e": "C"})).unwrap_err();
 		assert!(errors[0].contains("Value \"C\" does not exist in \"E\" enum."), "{errors:?}");
 		assert!(run("Q($e: E)", json!({"e": 1})).is_err());
+	}
+
+	/// graphql-js stops at 50 errors and says so in a last one.
+	#[test]
+	fn a_variable_with_many_errors_is_reported_with_the_first_fifty() {
+		let keys: Map<String, Value> = (0..12_000).map(|i| (format!("k{i}"), json!(1))).collect();
+		let errors = run("Q($f: F)", json!({ "f": keys })).unwrap_err();
+		assert_eq!(errors.len(), MAX_ERRORS + 1);
+		// The missing required field first, then the keys in the order they were sent.
+		assert!(errors[0].contains("Field \"n\" of required type"), "{}", errors[0]);
+		assert!(errors[1].contains("Field \"k0\" is not defined by type \"F\"."), "{}", errors[1]);
+		assert_eq!(errors[MAX_ERRORS], TOO_MANY_ERRORS);
+		// The same for a list of values that are all wrong, and across variables.
+		let errors = run("Q($f: [Int])", json!({ "f": vec!["x"; 5000] })).unwrap_err();
+		assert_eq!(errors.len(), MAX_ERRORS + 1);
+		let defs = (0..60).map(|i| format!("$v{i}: Int!")).collect::<Vec<_>>().join(", ");
+		assert_eq!(run(&format!("Q({defs})"), json!({})).unwrap_err().len(), MAX_ERRORS + 1);
+		// Fifty errors are all of them.
+		let defs = (0..MAX_ERRORS).map(|i| format!("$v{i}: Int!")).collect::<Vec<_>>().join(", ");
+		assert_eq!(run(&format!("Q({defs})"), json!({})).unwrap_err().len(), MAX_ERRORS);
+	}
+
+	/// An error quotes what the client sent, which can be as large as the request.
+	#[test]
+	fn an_error_quotes_a_bounded_part_of_the_value() {
+		let keys: Map<String, Value> = (0..12_000).map(|i| (format!("k{i}"), json!(1))).collect();
+		for error in run("Q($f: F)", json!({ "f": keys })).unwrap_err() {
+			assert!(error.chars().count() < 600, "{} characters", error.chars().count());
+		}
+		for (def, value) in [
+			("$f: Int", json!("x".repeat(100_000))),
+			("$f: Int", json!(vec!["x"; 50_000])),
+			("$e: E", json!("x".repeat(100_000))),
+			("$e: E", json!({ "x".repeat(100_000): 1 })),
+			("$f: F", json!({ "n": 1, "tags": [], "x".repeat(100_000): 1 })),
+		] {
+			let name = def.split(':').next().unwrap().trim_start_matches('$');
+			let errors = run(&format!("Q({def})"), json!({ name: value })).unwrap_err();
+			assert!(errors.iter().all(|e| e.chars().count() < 800), "{def}");
+		}
+		// What is short is quoted whole.
+		let error = run("Q($f: Int)", json!({ "f": "abc" })).unwrap_err().remove(0);
+		assert!(error.contains("got invalid value \"abc\";"), "{error}");
 	}
 
 	#[test]

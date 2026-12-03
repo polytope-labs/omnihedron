@@ -259,6 +259,7 @@ Here the TypeScript service has a defect that omnihedron does not copy.
 | Introspection meta-types (`__Type`, `__Field`, …) | GraphQL spec of graphql-js 15 | The newer spec of async-graphql |
 | `extensions.exception.stacktrace` on errors | Sent by default (Apollo Server's debug mode) | Never sent |
 | `_metadata { queryNodeVersion }` | Version of `@subql/query` | Version of omnihedron |
+| A value quoted in a variable error, such as `Variable "$f" got invalid value { … }` | The whole value, however large | The first 200 characters, then `…` |
 | `--query-depth-limit` and an operation named `IntrospectionQuery` | Skips every operation with that name, whatever it selects | Skips it only when it selects nothing but `__schema`, `__type` and `__typename` |
 
 ### 5.3 Known remaining differences

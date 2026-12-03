@@ -19,7 +19,7 @@
 //! comparator in `queryFromResolveDataFactory.js` (cursor conditions). One implementation
 //! serves every kind of connection: root, nested, many-to-many and search.
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
 
 use crate::{
@@ -61,6 +61,18 @@ pub struct Window {
 	pub offset: i64,
 	/// `last` was given: fetch in reverse order and reverse the rows back.
 	pub flip: bool,
+}
+
+impl Window {
+	/// The `OFFSET` that skips the offset and then `rows` more.
+	pub fn skip(&self, rows: i64) -> Result<i64> {
+		self.offset.checked_add(rows).ok_or_else(too_large)
+	}
+}
+
+/// Page arguments are a client's numbers, and a sum of them can be larger than a `bigint`.
+fn too_large() -> anyhow::Error {
+	anyhow!("The page arguments are too large to be added.")
 }
 
 impl Page {
@@ -124,10 +136,11 @@ impl Page {
 		let mut limit: Option<i64> = None;
 		if natural {
 			if let Some(after) = &self.after {
-				offset += natural_position(after)?;
+				offset = offset.checked_add(natural_position(after)?).ok_or_else(too_large)?;
 			}
 			if let Some(before) = &self.before {
-				limit = Some((natural_position(before)? - offset - 1).max(0));
+				limit =
+					Some(natural_position(before)?.saturating_sub(offset).saturating_sub(1).max(0));
 			}
 		}
 		if let Some(first) = self.first {
@@ -141,7 +154,7 @@ impl Page {
 					bail!("Issue within pagination, please report your query to graphile-build"),
 				Some(l) =>
 					if last < l {
-						offset = l - last;
+						offset = l.checked_sub(last).ok_or_else(too_large)?;
 						limit = Some(last);
 					},
 				None if offset > 0 => bail!("Cannot combine 'last' and 'offset'"),
