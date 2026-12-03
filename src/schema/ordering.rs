@@ -36,7 +36,10 @@ use crate::{
 		backward_relation_connection_name, column_enum_name, constant_case,
 		table_to_connection_field, table_to_single_field, to_screaming_snake,
 	},
-	sql::ordering::{OrderItem, OrderSpec, column_expr},
+	sql::{
+		aggregates::Specs,
+		ordering::{OrderItem, OrderSpec, column_expr},
+	},
 };
 
 /// One value of an `orderBy` enum.
@@ -104,14 +107,12 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 	}
 
 	let historical = table.is_historical && !ctx.no_historical;
-	if ctx.aggregates {
-		for (child, fk) in backward_relations(table, ctx.all_tables) {
-			// Ordering by an aggregate of a one-to-one relation makes no sense.
-			if child.is_unique_constraint(&[fk.column.as_str()]) {
-				continue;
-			}
-			values.extend(aggregate_values(table, child, fk, ctx, historical));
+	for (child, fk) in backward_relations(table, ctx.all_tables) {
+		// Ordering by an aggregate of a one-to-one relation makes no sense.
+		if child.is_unique_constraint(&[fk.column.as_str()]) {
+			continue;
 		}
+		values.extend(aggregate_values(table, child, fk, ctx, historical));
 	}
 
 	for fk in &table.foreign_keys {
@@ -201,11 +202,12 @@ fn aggregate_values(
 		true,
 		false,
 	);
-	for (id, wrap) in AGGREGATES {
+	// `--aggregate=false` empties the specs but keeps the count.
+	for spec in Specs::new(ctx.aggregates).aggregates {
 		for column in child.columns.iter().filter(|c| c.name != "_id") {
-			let aggregate = wrap.replace("{x}", &format!("_agg.\"{}\"", column.name));
+			let aggregate = spec.expression(&format!("_agg.\"{}\"", column.name));
 			values.extend(directed(
-				&constant_case(&format!("{relation}-{id}-{}", column.name)),
+				&constant_case(&format!("{relation}-{}-{}", spec.id, column.name)),
 				&format!("(SELECT {aggregate} FROM {from} _agg WHERE ({conditions}))"),
 				true,
 				false,
@@ -214,20 +216,6 @@ fn aggregate_values(
 	}
 	values
 }
-
-/// The aggregates of `@graphile/pg-aggregates`: the id used in the name and the SQL
-/// that wraps a column.
-const AGGREGATES: [(&str, &str); 9] = [
-	("sum", "coalesce(sum({x}), 0)::text"),
-	("distinctCount", "count(distinct {x})"),
-	("min", "min({x})::text"),
-	("max", "max({x})::text"),
-	("average", "avg({x})::text"),
-	("stddevSample", "stddev_samp({x})"),
-	("stddevPopulation", "stddev_pop({x})"),
-	("varianceSample", "var_samp({x})"),
-	("variancePopulation", "var_pop({x})"),
-];
 
 /// `{PREFIX}__{COLUMN}_ASC/DESC` for every public column of `related`
 /// (`pg-order-by-related`): the value of the column in the one related row.
@@ -444,7 +432,7 @@ mod tests {
 	}
 
 	#[test]
-	fn no_aggregates_without_the_flag() {
+	fn only_the_count_remains_without_the_flag() {
 		let all = tables();
 		let ctx = OrderContext {
 			schema: "app",
@@ -453,7 +441,9 @@ mod tests {
 			no_historical: false,
 		};
 		let values = order_values(&all[0], &ctx);
-		assert!(!names(&values).iter().any(|n| n.starts_with("BOOKS_")));
+		let books: Vec<&str> =
+			names(&values).into_iter().filter(|n| n.starts_with("BOOKS_")).collect();
+		assert_eq!(books, ["BOOKS_COUNT_ASC", "BOOKS_COUNT_DESC"]);
 		assert!(names(&values).contains(&"TEST_BOOKS_BY_CREATOR_ID__COUNT_ASC"));
 	}
 
