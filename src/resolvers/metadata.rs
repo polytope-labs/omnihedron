@@ -496,6 +496,41 @@ mod tests {
 		assert!(!Kind::Object.matches(&json!("[]")));
 	}
 
+	/// Whatever type the key column of a metadata table has, reading it is an answer or an error,
+	/// never a panic. The statement types its parameter by the column (`key = ANY ($1)`), so a key
+	/// that is not text is refused before a row is read; one that is text-like is read; a row with
+	/// a NULL key is not selected.
+	#[tokio::test]
+	async fn a_metadata_key_of_any_type_is_an_answer_or_an_error() {
+		use crate::schema::testing::Scratch;
+		let cases = [
+			("integer", "(1, '\"x\"')", false),
+			("uuid", "('00000000-0000-0000-0000-000000000001', '\"x\"')", false),
+			("text[]", "('{chain}', '\"1\"')", false),
+			("json", "('\"chain\"', '\"1\"')", false),
+			("text", "(NULL, '\"x\"'), ('chain', '\"1\"')", true),
+			("char(5)", "('chain', '\"1\"')", true),
+			("name", "('chain', '\"1\"')", true),
+		];
+		for (ty, rows, readable) in cases {
+			let ddl = format!(
+				"CREATE TABLE {{s}}._metadata (key {ty}, value jsonb); \
+				 INSERT INTO {{s}}._metadata VALUES {rows}; \
+				 CREATE TABLE {{s}}.shown (id text PRIMARY KEY);"
+			);
+			let Some(scratch) = Scratch::create("metakey", &ddl, 2).await else { return };
+			let schema = scratch.schema(&[]).await;
+			let answer = scratch.query(&schema, "{ _metadata { chain } }").await;
+			scratch.remove().await;
+			if readable {
+				assert_eq!(answer["data"]["_metadata"], json!({ "chain": "1" }), "{ty}: {answer}");
+			} else {
+				assert!(answer["data"]["_metadata"].is_null(), "{ty}: {answer}");
+				assert!(answer["errors"][0]["message"].is_string(), "{ty}: {answer}");
+			}
+		}
+	}
+
 	/// `rowCountEstimate` lists the tables the schema exposes. The reference lists every table of
 	/// the schema: the metadata tables, those tagged `@omit`, and the ones that are not entities.
 	#[tokio::test]
