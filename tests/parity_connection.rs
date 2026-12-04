@@ -999,7 +999,8 @@ async fn u01_nested_lists_in_unsafe_mode() {
 		nested["data"]["owners"]["nodes"][0]["ownersByTransferFromIdAndToId"]["nodes"]
 			.as_array()
 			.unwrap()
-			.len() <= 100,
+			.len() <=
+			100,
 		"{nested}"
 	);
 }

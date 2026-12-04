@@ -328,7 +328,8 @@ mod tests {
 					.last()
 					.unwrap()
 					.parse::<f64>()
-					.unwrap() > 1.7e9
+					.unwrap() >
+					1.7e9
 			);
 		});
 	}
