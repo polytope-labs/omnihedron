@@ -33,7 +33,7 @@
 //!   was lost, is not given what it missed without a word: see [`events`].
 //! - Tables whose name contains `_metadata` have no subscription.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use async_graphql::{Value as GqlValue, dynamic::*};
 use futures_util::{Stream, StreamExt, future};
@@ -159,13 +159,13 @@ pub fn register_subscriptions(tables: &[TableInfo], cfg: Arc<Config>, mut builde
 /// subscribe again.
 fn events<'a>(
 	notices: tokio::sync::broadcast::Receiver<Notice>,
-	ids: Option<Vec<String>>,
-	mutations: Option<Vec<String>>,
+	ids: Option<HashSet<String>>,
+	mutations: Option<HashSet<String>>,
 	socket: Arc<Socket>,
 ) -> impl Stream<Item = async_graphql::Result<FieldValue<'a>>> + Send + 'a {
 	BroadcastStream::new(notices)
 		.map(move |notice| match notice {
-			Ok(Notice::Event(event)) => accept(&event, ids.as_deref(), mutations.as_deref())
+			Ok(Notice::Event(event)) => accept(&event, ids.as_ref(), mutations.as_ref())
 				.then(|| Ok(FieldValue::owned_any(event))),
 			Ok(Notice::Gap) => Some(Err(async_graphql::Error::new(GAP))),
 			Err(BroadcastStreamRecvError::Lagged(missed)) => {
@@ -176,14 +176,29 @@ fn events<'a>(
 		.filter_map(future::ready)
 }
 
+/// Most values a list argument of a subscription (`id`, `mutation`) may hold. The list is read
+/// against every event of the table for as long as the socket lasts, and a message may be 100 kB:
+/// a client sends it once and costs the service every time. A page that watches rows names a few.
+const MAX_LIST: usize = 1_000;
+
 /// The values of a list argument, or `None` when the client gave no list. An empty list is
-/// `Some(vec![])`, which matches no event.
+/// `Some` of nothing, which matches no event. A list is read into a set, once: asking whether an
+/// event is in it is one look-up, whatever its length.
 fn list_argument(
 	ctx: &ResolverContext<'_>,
 	name: &str,
 	value: impl Fn(&GqlValue) -> Option<String>,
-) -> async_graphql::Result<Option<Vec<String>>> {
+) -> async_graphql::Result<Option<HashSet<String>>> {
 	let Some(arg) = ctx.args.get(name).filter(|a| !a.is_null()) else { return Ok(None) };
+	if let GqlValue::List(items) = arg.as_value() &&
+		items.len() > MAX_LIST
+	{
+		return Err(async_graphql::Error::new(format!(
+			"`{name}` takes at most {MAX_LIST} values, and this one has {}. Name fewer, or leave \
+			 it out and choose among the events you read.",
+			items.len()
+		)));
+	}
 	Ok(Some(match arg.as_value() {
 		GqlValue::List(items) => items.iter().filter_map(&value).collect(),
 		single => value(single).into_iter().collect(),
@@ -191,9 +206,12 @@ fn list_argument(
 }
 
 /// Whether the subscriber asked for the event: `PgSubscriptionPlugin`'s `filter`.
-fn accept(event: &Event, ids: Option<&[String]>, mutations: Option<&[String]>) -> bool {
-	let kind = mutation_type(&event.value);
-	if mutations.is_some_and(|wanted| !wanted.iter().any(|m| m == kind)) {
+fn accept(
+	event: &Event,
+	ids: Option<&HashSet<String>>,
+	mutations: Option<&HashSet<String>>,
+) -> bool {
+	if mutations.is_some_and(|wanted| !wanted.contains(mutation_type(&event.value))) {
 		return false;
 	}
 	!ids.is_some_and(|wanted| !wanted.contains(&event_id(&event.value)))
@@ -259,7 +277,7 @@ async fn fetch_entity(
 mod tests {
 	use super::*;
 
-	fn texts(items: &[&str]) -> Vec<String> {
+	fn texts(items: &[&str]) -> HashSet<String> {
 		items.iter().map(|s| s.to_string()).collect()
 	}
 
@@ -280,8 +298,8 @@ mod tests {
 		let insert = event(INSERT);
 		assert!(accept(&insert, Some(&wanted), None));
 		assert!(!accept(&insert, Some(&texts(&["b"])), None));
-		assert!(!accept(&insert, Some(&[]), None));
-		assert!(!accept(&insert, None, Some(&[])));
+		assert!(!accept(&insert, Some(&HashSet::new()), None));
+		assert!(!accept(&insert, None, Some(&HashSet::new())));
 		assert!(accept(&insert, None, Some(&texts(&["INSERT", "DELETE"]))));
 		assert!(!accept(&insert, None, Some(&texts(&["UPDATE"]))));
 	}

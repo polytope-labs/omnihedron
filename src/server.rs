@@ -38,10 +38,7 @@ use std::sync::{
 	atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use async_graphql::{
-	dynamic::Schema,
-	http::{ALL_WEBSOCKET_PROTOCOLS, WebSocketProtocols},
-};
+use async_graphql::{dynamic::Schema, http::ALL_WEBSOCKET_PROTOCOLS};
 use axum::{
 	Router,
 	extract::{FromRequestParts, MatchedPath, State, WebSocketUpgrade},
@@ -339,11 +336,9 @@ async fn graphql_entry(State(state): State<AppState>, req: axum::extract::Reques
 		is_websocket_upgrade(&parts.headers) &&
 		matches!(parts.uri.path(), "/" | "/ws")
 	{
-		let protocol = websocket::protocol(&parts.headers);
-		return match (WebSocketUpgrade::from_request_parts(&mut parts, &state).await, protocol) {
-			(Ok(ws), Some(protocol)) => graphql_ws(state, ws, protocol).await,
-			(Err(rejection), _) => rejection.into_response(),
-			(_, None) => StatusCode::BAD_REQUEST.into_response(),
+		return match WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
+			Ok(ws) => graphql_ws(state, ws).await,
+			Err(rejection) => rejection.into_response(),
 		};
 	}
 
@@ -540,11 +535,13 @@ impl IntoResponse for Reply {
 
 /// Upgrade to a WebSocket, unless the server is shutting down or has as many as it takes. The
 /// socket is served the schema of now, and ends when the schema is reloaded.
-async fn graphql_ws(
-	state: AppState,
-	ws: WebSocketUpgrade,
-	protocol: WebSocketProtocols,
-) -> Response {
+async fn graphql_ws(state: AppState, ws: WebSocketUpgrade) -> Response {
+	// The protocol the answer names is the one the socket speaks: the upgrade takes the first of
+	// ours that the client lists, whatever order the client lists them in.
+	let ws = ws.protocols(ALL_WEBSOCKET_PROTOCOLS);
+	let Some(protocol) = websocket::selected(ws.selected_protocol()) else {
+		return StatusCode::BAD_REQUEST.into_response();
+	};
 	let admission =
 		if state.shutting_down.load(Ordering::Relaxed) { None } else { state.sockets.admit() };
 	let Some(admission) = admission else {
@@ -576,10 +573,10 @@ async fn graphql_ws(
 		state.cfg.clone(),
 		state.pool.clone(),
 		state.sockets.clone(),
+		state.in_flight.clone(),
 	);
 	// A message is no larger than a request body may be.
-	ws.protocols(ALL_WEBSOCKET_PROTOCOLS)
-		.max_message_size(BODY_LIMIT)
+	ws.max_message_size(BODY_LIMIT)
 		.max_frame_size(BODY_LIMIT)
 		.on_upgrade(move |socket| websocket::serve(socket, protocol, executor, admission, reloads))
 }
@@ -703,11 +700,11 @@ async fn metrics_handler(State(state): State<AppState>) -> impl IntoResponse {
 /// A request that is in flight, counted until this is dropped. A decrement after the handler
 /// returns is never reached when the client hangs up: hyper drops the handler's future, and the
 /// count of requests in flight, which shutdown waits for, would only ever grow.
-struct InFlight(Arc<AtomicUsize>);
+pub(crate) struct InFlight(Arc<AtomicUsize>);
 
 impl InFlight {
 	/// Count a request, and say how many there are now.
-	fn enter(counter: &Arc<AtomicUsize>) -> (Self, usize) {
+	pub(crate) fn enter(counter: &Arc<AtomicUsize>) -> (Self, usize) {
 		let count = counter.fetch_add(1, Ordering::Relaxed) + 1;
 		crate::metrics::set_in_flight_requests(count);
 		(Self(counter.clone()), count)
@@ -731,12 +728,18 @@ fn too_many_in_flight(limit: usize) -> Response {
 	let mut reply = Reply::raw_json(
 		503,
 		format!(
-			r#"{{"errors":[{{"message":"The server has {limit} requests in flight, the most it takes. Try again shortly.","extensions":{{"code":"SERVICE_UNAVAILABLE"}}}}]}}"#
+			r#"{{"errors":[{{"message":"{}","extensions":{{"code":"SERVICE_UNAVAILABLE"}}}}]}}"#,
+			in_flight_message(limit)
 		),
 	);
 	reply.headers.push(("retry-after", "1".into()));
 	reply.headers.push(("access-control-allow-origin", "*".into()));
 	early(reply)
+}
+
+/// What a request over the bound on requests in flight is told, over HTTP and on a socket.
+pub(crate) fn in_flight_message(limit: usize) -> String {
+	format!("The server has {limit} requests in flight, the most it takes. Try again shortly.")
 }
 
 /// `path` label for requests that hit no route (scanner probes, typos, …).

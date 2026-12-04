@@ -31,12 +31,15 @@
 //! | 1009 | a message is larger than a request body can be |
 //! | 1012 | the schema was reloaded: a client that connects again gets the new one |
 //! | 1013 | a subscriber fell behind by more than [`BACKLOG`](crate::db::notifier::BACKLOG) events |
-//! | 4408 | nothing came from the client, not even an answer to a ping, for [`Policy::idle`] |
+//! | 4408 | no `connection_init` within [`Policy::init`], or nothing came from the client, not even an answer to a ping, for [`Policy::idle`] |
+//! | 4429 | the client went on sending operations past [`Policy::operations`], [`Policy::operations`] times in a row |
 //!
-//! Past [`Policy::operations`] operations on one socket the operation is refused, not the socket,
-//! and past [`Config::max_sockets`] sockets the upgrade is refused with 503. Sockets are counted
-//! beside the requests in flight: a socket that waits for events holds no connection of the pool,
-//! and a subscription's statements wait at a gate so that at most half of the pool is theirs.
+//! Past [`Policy::operations`] operations on one socket the operation is refused, not the socket
+//! (until the client keeps at it), and past [`Config::max_sockets`] sockets the upgrade is refused
+//! with 503. A query is counted among the requests in flight, as one over HTTP is, and over their
+//! bound it is refused with an error on the operation. Sockets are counted beside them: a socket
+//! that waits for events holds no connection of the pool, and a subscription's statements wait at
+//! a gate so that at most half of the pool is theirs.
 
 use std::{
 	pin::pin,
@@ -56,7 +59,7 @@ use async_graphql::{
 };
 use axum::{
 	extract::ws::{CloseFrame, Message, WebSocket},
-	http::{HeaderMap, header},
+	http::header,
 };
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt, future, stream::BoxStream};
@@ -76,14 +79,20 @@ use crate::{
 		ext::RequestState,
 	},
 	resolvers::dataloader::RelationLoader,
+	server::{InFlight, in_flight_message},
 };
 
 /// What one socket may hold, and how long it may be silent.
 #[derive(Clone, Copy, Debug)]
 pub struct Policy {
 	/// Operations that run or subscribe on one socket at once. A page of a client application
-	/// opens a handful; a client that opens more than this is not one of them.
+	/// opens a handful; a client that opens more than this is not one of them. A client that goes
+	/// on sending operations when this many have been refused in a row is closed.
 	pub operations: usize,
+	/// How long a socket may take to say `connection_init`. A client that opens a socket and does
+	/// not speak holds a place among the sockets, and pings are answered by the connection and not
+	/// by the client.
+	pub init: Duration,
 	/// How often the server pings a socket.
 	pub ping: Duration,
 	/// How long nothing may arrive from a client, a pong included, before it is closed. A client
@@ -94,8 +103,12 @@ pub struct Policy {
 }
 
 impl Policy {
-	pub const DEFAULT: Policy =
-		Policy { operations: 100, ping: Duration::from_secs(30), idle: Duration::from_secs(90) };
+	pub const DEFAULT: Policy = Policy {
+		operations: 20,
+		init: Duration::from_secs(10),
+		ping: Duration::from_secs(30),
+		idle: Duration::from_secs(90),
+	};
 }
 
 /// How long the server waits for the client's answer to a close, so that the close frame is read
@@ -173,15 +186,22 @@ impl Drop for Admission {
 pub struct Socket {
 	/// Operations that are running or subscribed.
 	live: AtomicUsize,
+	/// Operations refused for the bound since the last one that was not.
+	refused: AtomicUsize,
 	/// Cancelled when a subscriber on this socket fell behind: the socket is closed.
 	behind: CancellationToken,
+	/// Cancelled when the client goes on sending operations past the bound: the socket is closed.
+	flooded: CancellationToken,
 }
 
 impl Socket {
 	/// A subscriber fell behind by `missed` events: it is not keeping up, and the socket is closed
 	/// so that its client connects again and reads what it needs, rather than go on without them.
+	/// The first says so: the others on the socket fell behind with it.
 	pub fn fell_behind(&self, missed: u64) {
-		warn!(missed, "A subscriber fell behind and its socket is closed");
+		if !self.behind.is_cancelled() {
+			warn!(missed, "A subscriber fell behind and its socket is closed");
+		}
 		self.behind.cancel();
 	}
 
@@ -191,12 +211,26 @@ impl Socket {
 	}
 
 	fn claim(self: &Arc<Self>, most: usize) -> Option<Slot> {
-		self.live
+		let claimed = self
+			.live
 			.fetch_update(Ordering::AcqRel, Ordering::Acquire, |live| {
 				(live < most).then_some(live + 1)
 			})
-			.ok()?;
-		Some(Slot(self.clone()))
+			.ok();
+		match claimed {
+			Some(_) => {
+				self.refused.store(0, Ordering::Relaxed);
+				Some(Slot(self.clone()))
+			},
+			None => {
+				// Each refusal is an answer the protocol queues, and a client that does not stop
+				// asking is not one that waits for the answer: the socket is closed.
+				if self.refused.fetch_add(1, Ordering::Relaxed) + 1 >= most {
+					self.flooded.cancel();
+				}
+				None
+			},
+		}
 	}
 }
 
@@ -209,15 +243,11 @@ impl Drop for Slot {
 	}
 }
 
-/// The protocol a client asks for: the first of the `Sec-WebSocket-Protocol` header that is one of
-/// the two the service speaks.
-pub fn protocol(headers: &HeaderMap) -> Option<Protocols> {
-	headers
-		.get(header::SEC_WEBSOCKET_PROTOCOL)?
-		.to_str()
-		.ok()?
-		.split(',')
-		.find_map(|protocol| protocol.trim().parse().ok())
+/// The protocol that was answered in the header, which is the one the socket speaks: the upgrade
+/// picks the first of the server's list that the client names, and the client's own order is not
+/// what decides.
+pub fn selected(selected: Option<&header::HeaderValue>) -> Option<Protocols> {
+	selected?.to_str().ok()?.parse().ok()
 }
 
 /// Runs the operations of one socket: it is what the protocol hands each one to.
@@ -227,6 +257,8 @@ pub struct SocketExecutor {
 	cfg: Arc<Config>,
 	pool: Arc<deadpool_postgres::Pool>,
 	sockets: Arc<Sockets>,
+	/// The requests in flight, which HTTP counts on too: a query is one.
+	in_flight: Arc<AtomicUsize>,
 	socket: Arc<Socket>,
 }
 
@@ -237,8 +269,9 @@ impl SocketExecutor {
 		cfg: Arc<Config>,
 		pool: Arc<deadpool_postgres::Pool>,
 		sockets: Arc<Sockets>,
+		in_flight: Arc<AtomicUsize>,
 	) -> Self {
-		Self { schema, cfg, pool, sockets, socket: Arc::default() }
+		Self { schema, cfg, pool, sockets, in_flight, socket: Arc::default() }
 	}
 
 	fn run(&self, request: Request) -> BoxStream<'static, Response> {
@@ -269,15 +302,24 @@ impl SocketExecutor {
 		}
 	}
 
-	/// A query is what it is over HTTP: one connection for all of it, a bound on its statements,
-	/// and a deadline.
+	/// A query is what it is over HTTP: a request in flight, with one connection for all of it, a
+	/// bound on its statements, and a deadline. Over the bound on requests in flight it is
+	/// refused, with an error on the operation: sockets are no way round it, and each query on one
+	/// holds its document and its place in the queue for a pool connection until its deadline.
 	fn once(&self, prepared: Prepared, slot: Slot) -> BoxStream<'static, Response> {
+		let (counted, count) = InFlight::enter(&self.in_flight);
+		let limit = self.cfg.max_in_flight();
+		if count > limit {
+			let error = ServerError::new(in_flight_message(limit), None);
+			return futures_util::stream::once(future::ready(Response::from_errors(vec![error])))
+				.boxed();
+		}
 		let Prepared { request, state, .. } = prepared;
 		let request = with_database(request, &self.pool, self.cfg.query_explain, Arc::default());
 		let (schema, cfg) = (self.schema.clone(), self.cfg.clone());
 		let deadline = Instant::now() + cfg.request_deadline();
 		futures_util::stream::once(async move {
-			let _slot = slot;
+			let _held = (slot, counted);
 			match tokio::time::timeout_at(deadline, schema.execute(request)).await {
 				Ok(response) => with_field_errors(response, &state),
 				Err(_) => Response::from_errors(vec![deadline_error(&cfg)]),
@@ -296,6 +338,7 @@ impl SocketExecutor {
 			(*self.pool).clone(),
 			self.sockets.gate.clone(),
 			self.cfg.query_explain,
+			self.cfg.request_deadline(),
 		));
 		let loader = DataLoader::new(RelationLoader::new(client.clone()), tokio::spawn);
 		// What one event reads is not what the next should.
@@ -333,6 +376,24 @@ impl Executor for SocketExecutor {
 	}
 }
 
+/// Most bytes a close frame's reason may have: a control frame holds 125, and the code is two.
+/// tungstenite does not check, and a longer reason makes a frame that no client can read.
+const MAX_CLOSE_REASON: usize = 123;
+
+/// `reason`, cut to what a close frame holds, at a character.
+fn close_reason(reason: &str) -> String {
+	let mut end = reason.len().min(MAX_CLOSE_REASON);
+	while !reason.is_char_boundary(end) {
+		end -= 1;
+	}
+	reason[..end].to_string()
+}
+
+/// Whether the message the protocol sends is the answer to `connection_init`.
+fn is_connection_ack(text: &str) -> bool {
+	serde_json::from_str::<Json>(text).is_ok_and(|message| message["type"] == "connection_ack")
+}
+
 /// Whether the error of reading a frame is a message or a frame over the limit.
 fn is_too_large(error: &axum::Error) -> bool {
 	error.to_string().starts_with("Space limit exceeded")
@@ -350,7 +411,7 @@ pub async fn serve(
 	mut reloads: watch::Receiver<u64>,
 ) {
 	let sockets = executor.sockets.clone();
-	let behind = executor.socket.behind.clone();
+	let (behind, flooded) = (executor.socket.behind.clone(), executor.socket.flooded.clone());
 	let policy = sockets.policy;
 	let (mut sink, mut stream) = socket.split();
 	let (started, heard, too_large) = (Instant::now(), AtomicU64::new(0), AtomicBool::new(false));
@@ -382,6 +443,10 @@ pub async fn serve(
 		let mut protocol = pin!(Protocol::new(executor, input, protocol));
 		let mut ping = tokio::time::interval_at(Instant::now() + policy.ping, policy.ping);
 		ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+		// The client has until then to say `connection_init`, which the answer to is
+		// `connection_ack`; a client that does not speak is not told apart from one that is slow
+		// by the pings, which the connection answers.
+		let (mut initialised, init_by) = (false, Instant::now() + policy.init);
 		loop {
 			tokio::select! {
 				biased;
@@ -398,6 +463,18 @@ pub async fn serve(
 						 read what you need from a query."
 					),
 				)),
+				() = flooded.cancelled() => break Some((
+					4429,
+					format!(
+						"Too many operations: {} are running, the most a socket takes, and more kept \
+						 coming.",
+						policy.operations
+					),
+				)),
+				() = tokio::time::sleep_until(init_by), if !initialised => break Some((
+					4408,
+					format!("No connection_init came within {:?}.", policy.init),
+				)),
 				_ = ping.tick() => {
 					let heard = Duration::from_millis(heard.load(Ordering::Relaxed));
 					if started.elapsed().saturating_sub(heard) >= policy.idle {
@@ -411,10 +488,12 @@ pub async fn serve(
 					}
 				},
 				message = protocol.next() => match message {
-					Some(WsMessage::Text(text)) =>
+					Some(WsMessage::Text(text)) => {
+						initialised = initialised || is_connection_ack(&text);
 						if sink.send(Message::Text(text.into())).await.is_err() {
 							break None;
-						},
+						}
+					},
 					Some(WsMessage::Close(code, reason)) => break Some((code, reason)),
 					None => break too_large.load(Ordering::Relaxed).then(|| (
 						1009,
@@ -426,8 +505,9 @@ pub async fn serve(
 	};
 
 	if let Some((code, reason)) = close {
-		debug!(code, %reason, "Closing a socket");
-		let frame = CloseFrame { code, reason: reason.into() };
+		// Escaped: a reason that is not the service's own holds what the client sent.
+		debug!(code, reason = ?reason, "Closing a socket");
+		let frame = CloseFrame { code, reason: close_reason(&reason).into() };
 		if sink.send(Message::Close(Some(frame))).await.is_ok() {
 			let _ = tokio::time::timeout(CLOSE_WAIT, async {
 				while let Some(Ok(_)) = stream.next().await {}
@@ -810,6 +890,148 @@ mod tests {
 		server.stop().await;
 	}
 
+	/// A query on a socket is a request in flight, on the counter HTTP uses: over the bound it is
+	/// refused with an error on the operation, and so is a request over HTTP, which a socket must
+	/// not be a way round. A socket that is gone gives its places back.
+	#[tokio::test]
+	async fn a_query_on_a_socket_is_a_request_in_flight() {
+		let policy = Policy { operations: 100, ..Policy::DEFAULT };
+		let server = Server::stub(&["--max-connection", "1"], policy).await;
+		let limit = server.state.cfg.max_in_flight();
+		assert_eq!(limit, 50);
+		let mut client = server.connect().await.unwrap();
+		for id in 0..limit {
+			subscribe(&mut client, &id.to_string(), "{ hang }").await;
+		}
+		while server.state.in_flight.load(Ordering::Relaxed) < limit {
+			tokio::time::sleep(Duration::from_millis(5)).await;
+		}
+		subscribe(&mut client, "over", "{ ok }").await;
+		let refusal = loop {
+			let message = next(&mut client).await;
+			if message["id"] == "over" {
+				break message;
+			}
+		};
+		assert_eq!(refusal["type"], "next", "{refusal}");
+		let text = refusal["payload"]["errors"][0]["message"].as_str().unwrap();
+		assert!(text.contains("The server has 50 requests in flight"), "{refusal}");
+		// The same count: HTTP is refused while the socket holds the places.
+		let over_http = http(&server, "{ ok }").await;
+		let text = over_http["errors"][0]["message"].as_str().unwrap();
+		assert!(text.contains("The server has 50 requests in flight"), "{over_http}");
+		// A subscription holds no place of its own among them.
+		assert_eq!(server.state.in_flight.load(Ordering::Relaxed), limit);
+
+		drop(client);
+		for _ in 0..200 {
+			if server.state.in_flight.load(Ordering::Relaxed) == 0 {
+				break;
+			}
+			tokio::time::sleep(Duration::from_millis(10)).await;
+		}
+		assert_eq!(server.state.in_flight.load(Ordering::Relaxed), 0);
+		assert_eq!(http(&server, "{ ok }").await["data"]["ok"], 1);
+		server.stop().await;
+	}
+
+	/// A client that goes on sending operations past the bound is closed, with 4429: each refusal
+	/// is an answer the protocol queues, and the bound is on work and not on what is queued. One
+	/// that is refused now and then and carries on is not.
+	#[tokio::test]
+	async fn a_client_that_keeps_sending_operations_past_the_bound_is_closed_with_4429() {
+		let policy = Policy { operations: 3, ..Policy::DEFAULT };
+		let server = Server::stub(&[], policy).await;
+		let mut client = server.connect().await.unwrap();
+		for id in ["1", "2", "3"] {
+			subscribe(&mut client, id, "subscription { ticks }").await;
+		}
+		// Refused twice, and then room is made: the run of refusals ends.
+		for id in ["a", "b"] {
+			subscribe(&mut client, id, "subscription { ticks }").await;
+		}
+		send(&mut client, json!({ "type": "complete", "id": "1" })).await;
+		subscribe(&mut client, "c", "subscription { ticks }").await;
+		// Past the bound three times in a row, with no room made.
+		for id in ["x", "y", "z"] {
+			subscribe(&mut client, id, "subscription { ticks }").await;
+		}
+		let (code, reason) = closed(&mut client).await;
+		assert_eq!(code, 4429, "{reason}");
+		assert!(reason.contains("Too many operations"), "{reason}");
+		server.stop().await;
+	}
+
+	/// A socket that does not say `connection_init` in time is closed, with 4408: it holds a place
+	/// among the sockets, and the pings are answered by the connection and not by the client. One
+	/// that does is not closed when the time is over.
+	#[tokio::test]
+	async fn a_socket_that_does_not_say_connection_init_is_closed_with_4408() {
+		let policy = Policy { init: Duration::from_millis(300), ..Policy::DEFAULT };
+		let server = Server::stub(&[], policy).await;
+		let mut request = format!("ws://{}/", server.addr).into_client_request().unwrap();
+		request
+			.headers_mut()
+			.insert("Sec-WebSocket-Protocol", "graphql-transport-ws".parse().unwrap());
+		let (mut silent, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+		let mut speaking = server.connect().await.unwrap();
+		tokio::time::sleep(Duration::from_millis(700)).await;
+		let (code, reason) = closed(&mut silent).await;
+		assert_eq!(code, 4408, "{reason}");
+		assert!(reason.contains("connection_init"), "{reason}");
+		assert_eq!(query(&mut speaking, "{ ok }").await["data"]["ok"], 1);
+		drop(speaking);
+		server.stop().await;
+	}
+
+	/// The protocol that is answered in the header is the one the socket speaks: a client that
+	/// offers `graphql-ws` before `graphql-transport-ws` is told the second, which is the first of
+	/// the server's list that it names, and is spoken to in it.
+	#[tokio::test]
+	async fn the_protocol_in_the_answer_is_the_one_spoken() {
+		let server = Server::stub(&[], Policy::DEFAULT).await;
+		let mut request = format!("ws://{}/", server.addr).into_client_request().unwrap();
+		request
+			.headers_mut()
+			.insert("Sec-WebSocket-Protocol", "graphql-ws, graphql-transport-ws".parse().unwrap());
+		let (mut client, response) = tokio_tungstenite::connect_async(request).await.unwrap();
+		assert_eq!(response.headers()["sec-websocket-protocol"], "graphql-transport-ws");
+		send(&mut client, json!({ "type": "connection_init" })).await;
+		assert_eq!(next(&mut client).await["type"], "connection_ack");
+		// `subscribe` is a message of this protocol only: the other says `start`.
+		assert_eq!(query(&mut client, "{ ok }").await["data"]["ok"], 1);
+		drop(client);
+		server.stop().await;
+	}
+
+	/// A close frame holds a reason of 123 bytes at the most, and what the protocol says of a
+	/// message it does not know is longer than that: the client is told the code, in a frame it can
+	/// read.
+	#[tokio::test]
+	async fn a_close_reason_fits_a_close_frame() {
+		let server = Server::stub(&[], Policy::DEFAULT).await;
+		let mut client = server.connect().await.unwrap();
+		send(&mut client, json!({ "type": "nonsense", "id": "1" })).await;
+		let (code, reason) = closed(&mut client).await;
+		assert_eq!(code, 1002, "{reason}");
+		assert!(!reason.is_empty() && reason.len() <= 123, "{} bytes: {reason}", reason.len());
+		assert_eq!(close_reason("é".repeat(100).as_str()).len(), 122, "a character is not cut");
+		assert_eq!(close_reason("short"), "short");
+		server.stop().await;
+	}
+
+	/// The warning is the socket's, once: the subscribers of a socket fall behind together.
+	#[test]
+	fn a_socket_that_falls_behind_is_warned_of_once() {
+		let logs = crate::schema::testing::Logs::capture();
+		let socket = Socket::default();
+		for missed in [7, 9, 12] {
+			socket.fell_behind(missed);
+		}
+		assert!(socket.is_behind());
+		assert_eq!(logs.text().lines().count(), 1, "{}", logs.text());
+	}
+
 	/// The sockets are counted, a socket over the bound is a 503 that the client may retry, and a
 	/// closed socket gives its place back.
 	#[tokio::test]
@@ -1115,6 +1337,37 @@ mod tests {
 			added_sorted, expected,
 			"the service listens where the schema says, and only there"
 		);
+		drop(client);
+		server.stop().await;
+		scratch.remove().await;
+	}
+
+	/// The list of `id`s of a subscription is read against every event for as long as the socket
+	/// lasts, and a message may be 100 kB: past 1,000 the subscription is refused, with the bound
+	/// named; 1,000 are taken.
+	#[tokio::test]
+	async fn an_id_list_over_the_bound_is_refused() {
+		let Some(scratch) = Scratch::create("wsids", DDL, 4).await else { return };
+		let _turn = NOTIFIER.lock().await;
+		let server = serving(&scratch).await;
+		let mut client = server.connect().await.unwrap();
+		let watching = |n: usize| {
+			let ids: Vec<String> = (0..n).map(|i| format!("\"id{i}\"")).collect();
+			format!("subscription {{ things(id: [{}]) {{ id }} }}", ids.join(", "))
+		};
+		subscribe(&mut client, "1", &watching(1001)).await;
+		let refused = next(&mut client).await;
+		let message = refused["payload"]["errors"][0]["message"].as_str().unwrap();
+		assert!(
+			message.contains("`id` takes at most 1000 values, and this one has 1001"),
+			"{refused}"
+		);
+
+		assert_eq!(next(&mut client).await["type"], "complete");
+
+		subscribe(&mut client, "2", &watching(1000)).await;
+		let answered = tokio::time::timeout(Duration::from_millis(500), next(&mut client)).await;
+		assert!(answered.is_err(), "1000 ids were refused: {answered:?}");
 		drop(client);
 		server.stop().await;
 		scratch.remove().await;
