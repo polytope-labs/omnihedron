@@ -124,6 +124,7 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 			db: db_cfg,
 			state: schema_state.clone(),
 			timing: Timing::default(),
+			built_from: loaded.built_from.into(),
 		}
 		.start(listening);
 	}

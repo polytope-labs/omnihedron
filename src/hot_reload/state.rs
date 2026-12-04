@@ -88,8 +88,9 @@ impl SchemaState {
 		state
 	}
 
-	/// A reload built a schema from `table_count` tables, which is now the one in use.
-	pub fn loaded(&self, table_count: usize) {
+	/// A reload read `table_count` tables, and the schema in use is the one built from what it
+	/// read: a new one when `changed`, the one there was when the database is as it was.
+	pub fn loaded(&self, table_count: usize, changed: bool) {
 		let now = Utc::now();
 		{
 			let mut inner = self.lock();
@@ -99,11 +100,13 @@ impl SchemaState {
 			inner.failure = None;
 		}
 		self.publish(now, false);
-		self.reloaded.send_modify(|reloads| *reloads += 1);
+		if changed {
+			self.reloaded.send_modify(|reloads| *reloads += 1);
+		}
 	}
 
-	/// Changes each time a reload succeeds. A WebSocket is served the schema that was current when
-	/// it connected, and ends when this changes.
+	/// Changes each time a reload swaps the schema. A WebSocket is served the schema that was
+	/// current when it connected, and ends when this changes.
 	pub fn reloads(&self) -> watch::Receiver<u64> {
 		self.reloaded.subscribe()
 	}
@@ -171,7 +174,7 @@ mod tests {
 		assert_eq!((second.error.as_str(), second.attempts), ("a statement timed out", 2));
 		assert_eq!(second.since, stale.since, "stale since the first failure");
 
-		state.loaded(5);
+		state.loaded(5, true);
 		let snapshot = state.snapshot();
 		assert!(snapshot.stale.is_none());
 		assert_eq!((snapshot.table_count, snapshot.reloads), (5, 1));
@@ -186,10 +189,10 @@ mod tests {
 		assert!(!reloads.has_changed().unwrap());
 		state.failed("boom");
 		assert!(!reloads.has_changed().unwrap());
-		state.loaded(3);
+		state.loaded(3, true);
 		assert!(reloads.has_changed().unwrap());
 		reloads.mark_unchanged();
-		state.loaded(3);
+		state.loaded(3, true);
 		assert!(reloads.has_changed().unwrap());
 	}
 
@@ -217,7 +220,7 @@ mod tests {
 				line(SCHEMA_RELOAD_FAILURES_TOTAL),
 				format!("{SCHEMA_RELOAD_FAILURES_TOTAL} 2")
 			);
-			state.loaded(3);
+			state.loaded(3, true);
 			assert_eq!(line(SCHEMA_STALE), format!("{SCHEMA_STALE} 0"));
 			assert!(
 				line(SCHEMA_LAST_RELOAD_TIMESTAMP_SECONDS)

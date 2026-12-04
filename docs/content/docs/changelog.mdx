@@ -146,9 +146,9 @@ Limits on one request
   connection can no longer deadlock on a burst of notifications while it runs a statement (the
   schema listener's fix, now shared), and a statement that does not answer within 10 s makes it
   open again. This is an intended difference.
-- A schema reload closes the open sockets with code 1012, so that their clients connect again and
-  get the new schema. The TypeScript service keeps the first schema it built for every socket, for
-  ever. Shutdown closes them with code 1001 and a close frame, and waits for them within
+- A schema reload that changes the schema closes the open sockets with code 1012, so that their
+  clients connect again and get the new schema. The TypeScript service keeps the first schema it
+  built for every socket, for ever. Shutdown closes them with code 1001 and a close frame, and waits for them within
   `--shutdown-timeout`. This is an intended difference.
 - An error in a nullable field of a subscription event is in the response of the event, with its
   path. It was dropped, and the field was missing.
@@ -254,7 +254,9 @@ Limits on one request
   for its request only.
 - A schema reload drops the prepared statements of every connection. After a column changed type,
   each connection failed every statement it had prepared over that table with
-  `cached plan must not change result type` until the process was restarted.
+  `cached plan must not change result type` until the process was restarted. A reload that reads
+  what the schema in use was built from (the listener connected again, or the announcement was not
+  about the schema) swaps nothing and drops nothing.
 - A failing forward relation reports PostgreSQL's message, and logs it, instead of `db error`.
 - A forward relation reads a column whose name starts with a digit.
 - Start-up and a schema reload read the schema on one connection. With `--max-connection 1`

@@ -36,7 +36,10 @@
 //!    notifications sent while nothing was listening are not redelivered.
 
 use std::{
-	sync::Arc,
+	sync::{
+		Arc,
+		atomic::{AtomicU64, Ordering},
+	},
 	time::{Duration, Instant},
 };
 
@@ -154,6 +157,8 @@ pub struct Reloader {
 	pub db: DbConfig,
 	pub state: Arc<SchemaState>,
 	pub timing: Timing,
+	/// [`Loaded::built_from`] of the schema in use.
+	pub built_from: AtomicU64,
 }
 
 /// A schema, and what it was built from.
@@ -165,25 +170,65 @@ pub struct Loaded {
 	pub listed: usize,
 	pub enums: usize,
 	pub search_functions: usize,
+	/// [`Source::fingerprint`] of what it was read from.
+	pub built_from: u64,
 }
 
-/// Read the database and build a schema from it. This is what the service starts with and what
-/// every reload does. The build is CPU work, so it runs on the threads made for that; a panic in
-/// it, which nothing in the database should be able to cause, is an error here and not the end of
-/// the task that reloads.
+/// Everything a schema is built from, as the database has it.
+struct Source {
+	introspection: Introspection,
+	/// The history mode: the name of the argument that asks for a height.
+	historical: String,
+}
+
+impl Source {
+	async fn read(schema_pool: &Arc<Pool>, cfg: &Config) -> anyhow::Result<Source> {
+		let introspection = introspect(schema_pool, &cfg.name).await?;
+		// The history mode may have changed too. Not being able to read it fails the load: a
+		// schema without the `timestamp` argument of a project that has it would be wrong until
+		// the next one.
+		let historical =
+			crate::resolvers::metadata::historical_arg_name(schema_pool, &cfg.name).await?;
+		Ok(Source { introspection, historical })
+	}
+
+	/// The same number for the same source. A reload that reads what the schema in use was built
+	/// from has nothing to build: the listening connection was opened again, or what was
+	/// announced is not something a schema is made of.
+	fn fingerprint(&self) -> u64 {
+		use std::hash::{Hash, Hasher};
+		let Introspection { tables, enums, search_functions, listed: _ } = &self.introspection;
+		let mut hasher = std::collections::hash_map::DefaultHasher::new();
+		format!("{:?}", (tables, enums, search_functions, &self.historical)).hash(&mut hasher);
+		hasher.finish()
+	}
+
+	/// Build the schema. This is CPU work, so it runs on the threads made for that; a panic in
+	/// it, which nothing in the database should be able to cause, is an error here and not the
+	/// end of the task that reloads.
+	async fn build(self, cfg: &Arc<Config>) -> anyhow::Result<Loaded> {
+		let built_from = self.fingerprint();
+		let Source { introspection, historical } = self;
+		let Introspection { tables, listed, enums, search_functions } = introspection;
+		let cfg = cfg.clone();
+		let counts = (tables.len(), enums.len(), search_functions.len());
+		let schema =
+			blocking(move || build_schema(&tables, &enums, cfg, &historical, &search_functions))
+				.await??;
+		Ok(Loaded {
+			schema,
+			tables: counts.0,
+			listed,
+			enums: counts.1,
+			search_functions: counts.2,
+			built_from,
+		})
+	}
+}
+
+/// Read the database and build a schema from it: what the service starts with.
 pub async fn load_schema(schema_pool: &Arc<Pool>, cfg: &Arc<Config>) -> anyhow::Result<Loaded> {
-	let Introspection { tables, listed, enums, search_functions } =
-		introspect(schema_pool, &cfg.name).await?;
-	// The history mode may have changed too. Not being able to read it fails the load: a schema
-	// without the `timestamp` argument of a project that has it would be wrong until the next one.
-	let historical =
-		crate::resolvers::metadata::historical_arg_name(schema_pool, &cfg.name).await?;
-	let cfg = cfg.clone();
-	let counts = (tables.len(), enums.len(), search_functions.len());
-	let schema =
-		blocking(move || build_schema(&tables, &enums, cfg, &historical, &search_functions))
-			.await??;
-	Ok(Loaded { schema, tables: counts.0, listed, enums: counts.1, search_functions: counts.2 })
+	Source::read(schema_pool, cfg).await?.build(cfg).await
 }
 
 /// Run `work` on a blocking thread. A panic is an error that says so.
@@ -201,22 +246,36 @@ impl Reloader {
 		tokio::spawn(self.run(listening));
 	}
 
-	/// Build the schema again and swap it in. Fails, leaving the schema in use as it was, when the
+	/// Read the database again and, when it is not what the schema in use was built from, build
+	/// the schema again and swap it in. Fails, leaving the schema in use as it was, when the
 	/// database cannot be read, the schema cannot be built, or either takes longer than
 	/// [`Timing::rebuild_timeout`].
 	pub async fn reload(&self) -> anyhow::Result<()> {
 		let start = Instant::now();
-		let loaded = tokio::time::timeout(
-			self.timing.rebuild_timeout,
-			load_schema(&self.schema_pool, &self.cfg),
-		)
-		.await
-		.map_err(|_| {
-			anyhow::anyhow!(
-				"The schema was not rebuilt within {} s",
-				self.timing.rebuild_timeout.as_secs()
-			)
-		})??;
+		let read = async {
+			let source = Source::read(&self.schema_pool, &self.cfg).await?;
+			if source.fingerprint() == self.built_from.load(Ordering::Relaxed) {
+				return Ok(Err(source.introspection.listed));
+			}
+			source.build(&self.cfg).await.map(Ok)
+		};
+		let read =
+			tokio::time::timeout(self.timing.rebuild_timeout, read).await.map_err(|_| {
+				anyhow::anyhow!(
+					"The schema was not rebuilt within {} s",
+					self.timing.rebuild_timeout.as_secs()
+				)
+			})??;
+		let loaded = match read {
+			Ok(loaded) => loaded,
+			Err(listed) => {
+				// Nothing to swap: the sockets keep the schema they have, and the connections
+				// the statements they prepared.
+				self.state.loaded(listed, false);
+				info!(duration_ms = start.elapsed().as_millis() as u64, "Schema is unchanged");
+				return Ok(());
+			},
+		};
 
 		// The lock is held for the swap alone: not while the old schema, which can be large, is
 		// dropped, and never while anything is awaited. A request clones the schema it runs on, so
@@ -229,7 +288,8 @@ impl Reloader {
 		// that are gone.
 		self.pool.manager().statement_caches.clear();
 		self.schema_pool.manager().statement_caches.clear();
-		self.state.loaded(loaded.listed);
+		self.built_from.store(loaded.built_from, Ordering::Relaxed);
+		self.state.loaded(loaded.listed, true);
 		info!(duration_ms = start.elapsed().as_millis() as u64, "Schema successfully rebuilt");
 		Ok(())
 	}
@@ -369,6 +429,8 @@ mod tests {
 			db: test_database(),
 			state: Arc::new(SchemaState::new(scratch.name.clone(), tables)),
 			timing,
+			// Of no source: the first reload builds.
+			built_from: AtomicU64::new(0),
 		}
 	}
 
@@ -415,6 +477,47 @@ mod tests {
 		reloader.reload().await.expect("the reload");
 		read().await.expect("the statement is prepared again, for the new type");
 		assert_eq!(reloader.state.snapshot().reloads, 1);
+		scratch.remove().await;
+	}
+
+	/// A reload that reads what the schema in use was built from swaps nothing: the sockets, which
+	/// end when the schema changes, stay, and the connections keep what they prepared. This is the
+	/// reload after the listening connection was opened again, which a database that restarts
+	/// causes for every instance at once.
+	#[tokio::test]
+	async fn a_reload_of_a_database_that_did_not_change_swaps_nothing() {
+		let ddl = "CREATE TABLE {s}.items (id text PRIMARY KEY, n int);";
+		let Some(scratch) = Scratch::create("same", ddl, 1).await else { return };
+		let reloader = reloader(&scratch, &[], quick()).await;
+		let mut swapped = reloader.state.reloads();
+		// The statements prepared on the one connection of the pool.
+		let prepared = || async { scratch.pool.get().await.unwrap().statement_cache.size() };
+
+		// The first reload of this reloader builds: it was given a schema of no known source.
+		reloader.reload().await.expect("the first reload");
+		assert!(swapped.has_changed().unwrap());
+		swapped.mark_unchanged();
+		let client = RequestClient::new(&scratch.pool);
+		client
+			.query(&format!("SELECT id FROM {}.items", scratch.name), &[])
+			.await
+			.unwrap();
+		drop(client);
+		let kept = prepared().await;
+		assert!(kept > 0);
+
+		reloader.reload().await.expect("the reload of the same database");
+		assert!(!swapped.has_changed().unwrap(), "the sockets were told of a new schema");
+		// Reading the schema prepares statements of its own on the connection.
+		assert!(prepared().await >= kept, "the prepared statements were dropped");
+		// It is a reload all the same: the schema is known to be current.
+		assert_eq!(reloader.state.snapshot().reloads, 2);
+
+		// A comment is part of what a schema is built from.
+		scratch.execute("COMMENT ON COLUMN {s}.items.n IS '@omit'").await;
+		reloader.reload().await.expect("the reload after a change");
+		assert!(swapped.has_changed().unwrap());
+		assert_eq!(prepared().await, 0);
 		scratch.remove().await;
 	}
 
@@ -554,6 +657,7 @@ mod tests {
 			db: test_database(),
 			state: state.clone(),
 			timing: quick(),
+			built_from: AtomicU64::new(0),
 		};
 		let listening = listen_for_changes(&cfg, &test_database()).await.expect("listening");
 		reloader.start(listening);

@@ -1255,7 +1255,7 @@ mod tests {
 		assert_eq!(schema["failedReloads"], 1);
 		assert!(schema["staleSince"].is_string());
 
-		state.schema_state.loaded(0);
+		state.schema_state.loaded(0, true);
 		let current = health(router).await;
 		assert!(current["checks"]["schema"]["staleReason"].is_null(), "{current}");
 		assert_eq!(current["checks"]["schema"]["reloads"], 1);

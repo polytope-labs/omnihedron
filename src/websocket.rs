@@ -916,7 +916,7 @@ mod tests {
 		let mut other = server.connect().await.unwrap();
 		server.state.schema_state.failed("a failed reload changes nothing");
 		assert_eq!(query(&mut client, "{ ok }").await["data"]["ok"], 1);
-		server.state.schema_state.loaded(0);
+		server.state.schema_state.loaded(0, true);
 		for socket in [&mut client, &mut other] {
 			let (code, reason) = closed(socket).await;
 			assert_eq!(code, 1012, "{reason}");
