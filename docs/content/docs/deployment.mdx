@@ -185,7 +185,7 @@ Set `OMNIHEDRON_MAX_CONNECTION=40` on each replica.
 
 Besides the pool, the service opens one connection for the schema listener, and one more for notifications when `--subscription` is set. Both go to `DB_HOST`.
 
-If `DB_HOST_READ` is set and subscriptions are off, the pool connects to the replica. With `--subscription`, the pool connects to `DB_HOST` and `DB_HOST_READ` is not used. The schema is read on `DB_HOST` in both cases, through a pool of its own that opens a connection only when the schema is read.
+If `DB_HOST_READ` is set and subscriptions are off, the pool connects to the replica. With `--subscription`, the pool connects to `DB_HOST` and `DB_HOST_READ` is not used. The schema is read on `DB_HOST` in both cases. With a replica that is a pool of its own, which opens a connection when the schema is read and when `/health` counts the schema's tables there. If `DB_HOST` does not answer while the replica does, `/health` waits up to 2 s for it and answers 200 with `checks.schema.status` `unknown`: requests are still served, and the schema cannot be checked.
 
 ### Query limits
 
