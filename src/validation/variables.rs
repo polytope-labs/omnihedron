@@ -359,11 +359,20 @@ fn parse_scalar(name: &str, value: &Value) -> Result<GqlValue, String> {
 
 /// graphql-js `didYouMean(suggestionList(input, options))`, without the ranking: the options
 /// within a small edit distance, in the order they are declared.
+///
+/// As there, an option whose length is further from the input's than the threshold is not
+/// measured: its distance is at least that difference. So the work follows the length of the
+/// options, not of what the client sent.
 fn did_you_mean(input: &str, options: &[&str]) -> String {
-	let threshold = (input.chars().count() as f64 * 0.4).floor() as usize + 1;
+	let input = input.to_lowercase();
+	let length = input.chars().count();
+	let threshold = (length as f64 * 0.4).floor() as usize + 1;
 	let found: Vec<String> = options
 		.iter()
-		.filter(|o| edit_distance(&o.to_lowercase(), &input.to_lowercase()) <= threshold)
+		.filter(|o| {
+			o.chars().count().abs_diff(length) <= threshold &&
+				edit_distance(&o.to_lowercase(), &input) <= threshold
+		})
 		.take(5)
 		.map(|o| format!("\"{o}\""))
 		.collect();
@@ -617,6 +626,25 @@ mod tests {
 		// What is short is quoted whole.
 		let error = run("Q($f: Int)", json!({ "f": "abc" })).unwrap_err().remove(0);
 		assert!(error.contains("got invalid value \"abc\";"), "{error}");
+	}
+
+	/// A suggestion costs what the options are long, not what the client sent: a value much
+	/// longer than an option cannot be near it, and is not measured against it.
+	#[test]
+	fn a_suggestion_does_not_measure_what_cannot_be_near() {
+		let options: Vec<String> = (0..300)
+			.map(|i| format!("RELATED_ROWS_BY_PARENT_ID_AGGREGATE_VALUE_{i:04}_ASC"))
+			.collect();
+		let options: Vec<&str> = options.iter().map(String::as_str).collect();
+		let started = std::time::Instant::now();
+		assert_eq!(did_you_mean(&"x".repeat(20_000), &options), "");
+		assert!(started.elapsed().as_millis() < 500, "{:?}", started.elapsed());
+		// What is near is suggested as before, whatever its case.
+		assert_eq!(
+			did_you_mean("ab", &["A", "B", "AB", "ABCDEFG"]),
+			" Did you mean \"A\", \"B\" or \"AB\"?"
+		);
+		assert_eq!(did_you_mean("abcdefh", &["A", "ABCDEFG"]), " Did you mean \"ABCDEFG\"?");
 	}
 
 	#[test]
