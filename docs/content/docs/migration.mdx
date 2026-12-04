@@ -308,6 +308,7 @@ Here the TypeScript service has a defect that omnihedron does not copy.
 |---|---|---|
 | Text of a validation or syntax error | graphql-js wording | async-graphql wording. Both answer HTTP 400 with the same `extensions.code`. |
 | A filter value of the wrong shape, such as `filter: {name: "Bob"}` | Rejected while validating: HTTP 400 | Rejected while executing: HTTP 200, the root field is `null`, same message |
+| A variable declared with another type than the argument it is used for, such as `$id: ID!` for a `String!` argument | Rejected while validating: HTTP 400 | Accepted when the value fits the argument's type. A value that does not fit is rejected, HTTP 400. |
 | A NULL element inside an array of enums, intervals, points or ranges | Returned as `null` | Cannot be returned as `null`. This is a limit of async-graphql's dynamic schema. |
 | Several non-null sibling fields fail together | Reports the first | Reports each |
 | `ETag` and `304 Not Modified` | Supported by Express | Not supported |
@@ -329,9 +330,9 @@ SubQuery never generates these. omnihedron logs a warning at startup when it mee
 | Composite types (`CREATE TYPE … AS (…)`) | A column of such a type is not exposed. The reference makes an object type of it. |
 | Enum types whose name or labels are not GraphQL names (`in-progress`, `2xx`, `true`) | The enum is left out and its columns are read as text, with a warning. The reference does not start. |
 | Tables and columns whose names GraphQL cannot hold (`名前`), and a column that starts with a digit (`24h_volume`: its `orderBy` and `groupBy` values would start with `__`, which GraphQL reserves) | Left out, with a warning. A table with no column to show is left out too. The reference does not start. |
-| Two tables, or a table and an enum, that make one type name (`balance` and `balances` are both `Balance`, a table `nodes` is the `Node` interface, `cursors` is `Cursor`) | Does not start: `A type naming conflict has occurred`. In 1.0.16 the later one replaced the first's types, and `{ balances { nodes { x } } }` read one table through the fields of the other. | The first by name keeps the name, the later one is left out, with a warning that names both. Built-in types and enums come before tables. |
-| A key column that is named like the historical argument (`blockHeight`, `timestamp`) | The argument replaces the key's | The lookup is left out, with a warning |
-| A junction table with a column named `node` or `cursor`, or a tag `@foreignFieldName node` | The many-to-many edge type fails: a panic in 1.x and in 2.0.0 before this change | The field that would repeat the name of an edge field is left out, with a warning |
+| Two tables, or a table and an enum, that make one type name (`balance` and `balances` are both `Balance`, a table `nodes` is the `Node` interface, `cursors` is `Cursor`) | The first by name keeps the name, the later one is left out, with a warning that names both. Built-in types and enums come before tables. The reference does not start: `A type naming conflict has occurred`. In 1.0.16 the later one replaced the first's types, and `{ balances { nodes { x } } }` read one table through the fields of the other. |
+| A key column that is named like the historical argument (`blockHeight`, `timestamp`) | The lookup is left out, with a warning. In the reference the argument replaces the key's. |
+| A junction table with a column named `node` or `cursor`, or a tag `@foreignFieldName node` | The field that would repeat the name of an edge field is left out, with a warning. Before, the many-to-many edge type failed: a panic in 1.x. |
 | `@primaryKey`, `@unique` and `@foreignKey` comments that name a column or table that is not there, or that do not read as `(column) references table (column)` | Ignored, with a warning that names the table and the declaration. 1.x used a `@primaryKey` that names a missing column, and every query of the table failed. |
 | `@fieldName`, `@foreignFieldName`, `@foreignSingleFieldName` with a value that is not a GraphQL name | Ignored, with a warning: the relation has the name it has without the tag. The value is read without the spaces around it. |
 | The `@name` smart tag on a table or column | Ignored. Names are made from the database name. |
@@ -419,6 +420,9 @@ Check each group below against your client and your deployment.
 | `NAME` replaces `--name`. | Unset `NAME` if it is set for another reason. |
 | `NODE_ENV=production` turns introspection off. | Unset it if clients introspect. |
 | The default database name is the user name, not `postgres`. | Set `DB_DATABASE`. |
+| Connections are HTTP/1.1. HTTP/2 without TLS (h2c), which 1.x also answered, is not served. | Check that a proxy in front speaks HTTP/1.1 to omnihedron. nginx and Caddy do unless they are told otherwise. |
+| The service refuses to start when a connection drops its session settings, which a pooler in transaction mode does. Sessions are read-only. | Point `DB_HOST` at PostgreSQL itself, or at a pooler in session mode that passes the `options` start-up parameter. |
+| `--query-timeout 0` and `--max-connection 0` are refused at start. | Give both a value of at least 1. |
 | GraphQL answers on every path, by `POST` and by `GET ?query=`. | No action. |
 | Responses have `Content-Type: application/json`. Keys in `data` follow the order of the query. | No action. |
 | The request body limit is 100 kB. A larger body answers HTTP 413. | Split very large requests. |

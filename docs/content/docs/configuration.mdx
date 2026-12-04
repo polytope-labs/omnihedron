@@ -50,7 +50,7 @@ omnihedron takes the same command line and environment as the TypeScript `@subql
 
 ### Fixed limits
 
-These bound the cost of one request. They apply in `--unsafe` mode too. Each is far above anything a client application sends, so none has a flag. A request over a limit is refused with the message shown, before any statement runs.
+These bound the cost of one request. They apply in `--unsafe` mode too. Each is far above anything a client application sends, so none has a flag. A request over a limit of its document or its arguments is refused with the message shown, before any statement runs. The limits on what a request does while it runs (groups, statements, argument values resolved, field errors, time) end it, or the field that passed them, at that point.
 
 | Limit | Value | Message |
 |---|---|---|
@@ -72,7 +72,7 @@ These bound the cost of one request. They apply in `--unsafe` mode too. Each is 
 | Errors of fields one response lists. A field that fails under every row of a list fails once for each row. | 1,000 | The rest are counted in a last error: `2000 more errors are not listed: a response lists the first 1000.` Every failed field is `null` all the same. |
 | GraphQL requests in flight at once. A request waits for a pool connection and then holds it, so this is 50 for each connection of the pool. A request is counted once its body has arrived, so a client that is slow to send one holds no place. `GET /health` and `GET /metrics` are not counted; every other method of them is GraphQL. | 50 × `--max-connection` (500 by default) | HTTP 503 with `Retry-After: 1`, ``The server has 500 requests in flight, the most it takes. Try again shortly.`` The client application sends a few requests a minute, a batch at the most. |
 | Time for the body of a request to arrive, once its header has | 30 s | HTTP 408, `The request body did not arrive within 30 s.` |
-| Time to read the database and build the schema again after a change (hot reload), the wait for a pool connection included | 60 s | The schema in use stays. `/health` says it is stale, with `The schema was not rebuilt within 60 s`, and the rebuild is tried again after 1 s, 2 s, 4 s, … up to a minute, or as soon as another change is announced. |
+| Time to read the database and build the schema again after a change (hot reload), the wait for a pool connection included | 60 s | The schema in use stays. `/health` says it is stale, since when and after how many attempts (the log has `The schema was not rebuilt within 60 s`), and the rebuild is tried again after 1 s, 2 s, 4 s, … up to a minute, or as soon as another change is announced. |
 | Bytes read of a compressed request body (`Content-Encoding: gzip` or `deflate`), before it is inflated | 101,376 (the 100 kB limit and 1 kB) | HTTP 413, `request entity too large` |
 | Errors reported for the variables of one operation | 50 | `Too many errors processing variables, error limit reached. Execution aborted.` is the 51st. |
 | Characters of a value that a variable error quotes | 200 | The value ends in `…`. |
@@ -166,7 +166,7 @@ These four variables have no prefix. The TypeScript service reads them, and so d
 | `DB_DATABASE` | `PGDATABASE` | the user name | Database name |
 | `DB_HOST_READ` | | — | Read replica host |
 
-When `DB_HOST_READ` is set and subscriptions are off, queries go to the replica. With `--subscription`, every connection goes to `DB_HOST`. The schema listener always connects to `DB_HOST`, and so does the reading of the schema, at start-up and on every reload: a replica may not have replayed the change that was announced yet.
+When `DB_HOST_READ` is set and subscriptions are off, queries go to the replica. With `--subscription`, every connection goes to `DB_HOST`. The schema listener always connects to `DB_HOST`, and so does the reading of the schema, at start-up and on every reload: a replica may not have replayed the change that was announced yet. Both must answer when the service starts.
 
 ### Database sessions
 

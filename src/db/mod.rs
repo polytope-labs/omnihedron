@@ -137,6 +137,9 @@ impl Error {
 		if !matches!(self, Self::Postgres(_)) {
 			return;
 		}
+		// The start of a statement says which it is; a filter at its bounds makes one of a
+		// hundred kilobytes.
+		let sql = sql.char_indices().nth(MAX_LOGGED_SQL).map_or(sql, |(end, _)| &sql[..end]);
 		let message = self.detail();
 		if self.caused_by_client() {
 			tracing::debug!(sql = ?sql, error = ?message, "Statement refused for a value of the request");
@@ -146,14 +149,12 @@ impl Error {
 	}
 }
 
-/// The result of the statement `sql`, said once if it failed: this is where every statement of
-/// every resolver passes, so that none has to log, and none can forget to.
-fn logged<T>(sql: &str, result: Result<T, Error>) -> Result<T, Error> {
-	if let Err(error) = &result {
-		error.log(sql);
-	}
-	result
-}
+/// How many failed statements of one request, or of one event, are logged, and how many
+/// characters of each statement. A statement that fails under one row fails under every row: when
+/// the connection of a request is lost, every statement it has left fails at once, and a request
+/// may run [`MAX_STATEMENTS`].
+const MAX_LOGGED_FAILURES: usize = 5;
+const MAX_LOGGED_SQL: usize = 2_000;
 
 impl std::fmt::Display for Error {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -187,6 +188,8 @@ pub struct RequestClient {
 	/// [`Self::counting_on`].
 	statements: Arc<AtomicUsize>,
 	limit: usize,
+	/// The statements that failed, of which the first [`MAX_LOGGED_FAILURES`] are logged.
+	failures: AtomicUsize,
 	/// `--query-explain`: log every statement before it runs.
 	explain: bool,
 }
@@ -314,7 +317,7 @@ impl Drop for Lease {
 	fn drop(&mut self) {
 		let session = self.session.get_mut();
 		let preparing = session.cache.abandoned_preparing();
-		if session.busy &&
+		if (session.busy || preparing) &&
 			let Some(client) = self.client.take()
 		{
 			settle(client, preparing);
@@ -386,7 +389,8 @@ impl RequestClient {
 	}
 
 	fn of(source: Source, explain: bool) -> Self {
-		Self { source, statements: Arc::default(), limit: MAX_STATEMENTS, explain }
+		let failures = AtomicUsize::new(0);
+		Self { source, statements: Arc::default(), limit: MAX_STATEMENTS, failures, explain }
 	}
 
 	/// Count the statements on `statements`, which the clients of one request share: a batch is
@@ -400,8 +404,32 @@ impl RequestClient {
 	/// own bound and its own time.
 	pub fn reset(&self) {
 		self.statements.store(0, Ordering::Relaxed);
+		self.say_unlogged();
 		if let Source::Pooled { within, .. } = &self.source {
 			within.restart();
+		}
+	}
+
+	/// The result of the statement `sql`, said if it failed: this is where every statement of
+	/// every resolver passes, so that none has to log, and none can forget to. The first failures
+	/// of a request are said in full, and the rest counted by [`Self::say_unlogged`].
+	fn logged<T>(&self, sql: &str, result: Result<T, Error>) -> Result<T, Error> {
+		if let Err(error @ Error::Postgres(_)) = &result &&
+			self.failures.fetch_add(1, Ordering::Relaxed) < MAX_LOGGED_FAILURES
+		{
+			error.log(sql);
+		}
+		result
+	}
+
+	/// Say how many failed statements were not logged, and start counting again.
+	fn say_unlogged(&self) {
+		let failures = self.failures.swap(0, Ordering::Relaxed);
+		if failures > MAX_LOGGED_FAILURES {
+			tracing::warn!(
+				more = failures - MAX_LOGGED_FAILURES,
+				"More statements of the same request failed, and are not logged"
+			);
 		}
 	}
 
@@ -465,7 +493,7 @@ impl RequestClient {
 						.await?,
 			})
 		};
-		logged(sql, rows.await)
+		self.logged(sql, rows.await)
 	}
 
 	/// Execute a query expecting exactly one row.
@@ -488,7 +516,7 @@ impl RequestClient {
 						.await?,
 			})
 		};
-		logged(sql, rows.await)
+		self.logged(sql, rows.await)
 	}
 
 	/// Execute a query expecting zero or one row.
@@ -512,7 +540,13 @@ impl RequestClient {
 						.await?,
 			})
 		};
-		logged(sql, rows.await)
+		self.logged(sql, rows.await)
+	}
+}
+
+impl Drop for RequestClient {
+	fn drop(&mut self) {
+		self.say_unlogged();
 	}
 }
 
@@ -591,6 +625,25 @@ mod tests {
 		// connection serves a statement again.
 		client.reset();
 		client.query_one("SELECT 1", &[]).await.unwrap();
+	}
+
+	/// A statement that fails under one row fails under every row. The first failures of a
+	/// request are logged, the start of each statement only, and the rest are counted in one line.
+	#[tokio::test]
+	async fn the_failed_statements_of_a_request_are_not_all_logged() {
+		let logs = crate::schema::testing::Logs::capture();
+		let pool = unreachable_pool(1);
+		let client = RequestClient::new(&pool);
+		let long = format!("SELECT 1 /* {} */", "x".repeat(3 * MAX_LOGGED_SQL));
+		for _ in 0..50 {
+			assert!(client.query(&long, &[]).await.is_err());
+		}
+		assert!(!logs.text().contains("not logged"), "{}", logs.text());
+		drop(client);
+		let text = logs.text();
+		assert_eq!(text.matches("Statement failed").count(), MAX_LOGGED_FAILURES, "{text}");
+		assert!(text.contains("more=45"), "{text}");
+		assert!(text.len() < 8 * MAX_LOGGED_SQL, "{} bytes logged", text.len());
 	}
 
 	/// A pooled client runs as many statements at a time as its gate has permits, and gives the
@@ -695,6 +748,18 @@ mod tests {
 		let second: i32 = RequestClient::new(&pool).query_one(backend, &[]).await.unwrap().get(0);
 		assert_ne!(first, second);
 		assert_eq!(pool.status().size, 1);
+
+		// The same when the request went on after it, and its last statement finished: the engine
+		// drops the fields beside one that failed, and resolves the rest.
+		let client = RequestClient::new(&pool);
+		tokio::select! {
+			biased;
+			_ = client.query("SELECT 2 AS abandoned", &[]) => panic!("answered in one poll"),
+			() = std::future::ready(()) => {},
+		}
+		client.query_one("SELECT 3", &[]).await.unwrap();
+		drop(client);
+		assert_eq!(pool.status().size, 0, "the connection was kept");
 	}
 
 	/// A request that finishes its statements, or fails them, gives its connection back at once.

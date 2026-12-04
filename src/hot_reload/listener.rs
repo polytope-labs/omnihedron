@@ -278,11 +278,17 @@ impl Reloader {
 					self.timing.rebuild_timeout.as_secs()
 				)
 			})??;
+		// The statements prepared on every connection were made for the tables as they were:
+		// after a column changes type, running one fails with "cached plan must not change result
+		// type" until the connection is replaced. Dropping them also deallocates those of tables
+		// that are gone. They go whether or not the schema changed: a plan depends on more than a
+		// schema is built from (the length of a `varchar`, a collation).
+		self.pool.manager().statement_caches.clear();
+		self.schema_pool.manager().statement_caches.clear();
 		let loaded = match read {
 			Ok(loaded) => loaded,
 			Err(listed) => {
-				// Nothing to swap: the sockets keep the schema they have, and the connections
-				// the statements they prepared.
+				// Nothing to swap: the sockets keep the schema they have.
 				self.state.loaded(listed, false);
 				info!(duration_ms = start.elapsed().as_millis() as u64, "Schema is unchanged");
 				return Ok(());
@@ -294,12 +300,6 @@ impl Reloader {
 		// one that began before the swap finishes on the schema it began with.
 		let old = std::mem::replace(&mut *self.schema.write().await, loaded.schema);
 		drop(old);
-		// The statements prepared on every connection were made for the tables as they were:
-		// after a column changes type, running one fails with "cached plan must not change result
-		// type" until the connection is replaced. Dropping them also deallocates those of tables
-		// that are gone.
-		self.pool.manager().statement_caches.clear();
-		self.schema_pool.manager().statement_caches.clear();
 		self.built_from.store(loaded.built_from, Ordering::Relaxed);
 		self.state.loaded(loaded.listed, true);
 		info!(duration_ms = start.elapsed().as_millis() as u64, "Schema successfully rebuilt");
@@ -519,9 +519,9 @@ mod tests {
 	}
 
 	/// A reload that reads what the schema in use was built from swaps nothing: the sockets, which
-	/// end when the schema changes, stay, and the connections keep what they prepared. This is the
-	/// reload after the listening connection was opened again, which a database that restarts
-	/// causes for every instance at once.
+	/// end when the schema changes, stay. This is the reload after the listening connection was
+	/// opened again, which a database that restarts causes for every instance at once. The
+	/// prepared statements are dropped all the same: a plan depends on more than a schema does.
 	#[tokio::test]
 	async fn a_reload_of_a_database_that_did_not_change_swaps_nothing() {
 		let ddl = "CREATE TABLE {s}.items (id text PRIMARY KEY, n int);";
@@ -541,13 +541,11 @@ mod tests {
 			.await
 			.unwrap();
 		drop(client);
-		let kept = prepared().await;
-		assert!(kept > 0);
+		assert!(prepared().await > 0);
 
 		reloader.reload().await.expect("the reload of the same database");
 		assert!(!swapped.has_changed().unwrap(), "the sockets were told of a new schema");
-		// Reading the schema prepares statements of its own on the connection.
-		assert!(prepared().await >= kept, "the prepared statements were dropped");
+		assert_eq!(prepared().await, 0);
 		// It is a reload all the same: the schema is known to be current.
 		assert_eq!(reloader.state.snapshot().reloads, 2);
 

@@ -63,6 +63,9 @@ pub struct StmtCache {
 	/// A statement is being prepared. It still is when the future that asked for it was dropped
 	/// before the server answered.
 	preparing: bool,
+	/// A statement was being prepared when its caller went away, and the request went on: the
+	/// next statement found `preparing` set.
+	orphaned: bool,
 }
 
 impl Default for StmtCache {
@@ -73,13 +76,19 @@ impl Default for StmtCache {
 
 impl StmtCache {
 	pub fn new() -> Self {
-		Self { request_stmts: HashMap::with_capacity(32), limit: MAX_PREPARED, preparing: false }
+		Self {
+			request_stmts: HashMap::with_capacity(32),
+			limit: MAX_PREPARED,
+			preparing: false,
+			orphaned: false,
+		}
 	}
 
-	/// Whether a statement was being prepared when its caller went away. The server may then
-	/// hold a statement that the driver never learnt the name of, and so never closes.
+	/// Whether a statement was being prepared when its caller went away, now or earlier in the
+	/// request. The server may then hold a statement that the driver never learnt the name of,
+	/// and so never closes.
 	pub fn abandoned_preparing(&self) -> bool {
-		self.preparing
+		self.preparing || self.orphaned
 	}
 
 	/// A cache that keeps `limit` statements per connection.
@@ -146,6 +155,9 @@ impl StmtCache {
 		// distinguish connection-level hits from true PG misses.
 		let kept = sql.len() <= MAX_CACHED_SQL;
 		let size_before = client.statement_cache.size();
+		// Still set: the caller of an earlier statement went away while it was prepared (the
+		// engine drops the fields beside one that failed), and the request goes on.
+		self.orphaned |= self.preparing;
 		self.preparing = true;
 		let prepared =
 			if kept { client.prepare_cached(sql).await } else { client.prepare(sql).await };

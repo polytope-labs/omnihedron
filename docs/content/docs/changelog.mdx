@@ -263,9 +263,8 @@ Limits on one request
   each connection failed every statement it had prepared over that table with
   `cached plan must not change result type` until the process was restarted. A reload that reads
   what the schema in use was built from (the listener connected again, or the announcement was not
-  about the schema) swaps nothing and drops nothing.
+  about the schema) drops them too, and swaps nothing.
 - A failing forward relation reports PostgreSQL's message, and logs it, instead of `db error`.
-- A forward relation reads a column whose name starts with a digit.
 - Start-up and a schema reload read the schema on one connection. With `--max-connection 1`
   start-up waited for a second one for ever.
 - `--log-path` and `--log-rotate` take effect. The log goes to the file instead of stdout.
@@ -275,8 +274,8 @@ Limits on one request
   date and never waits for the task, which a queue of 16 notifications, full while the task ran a
   keep-alive statement, deadlocked. A rebuild that fails leaves the schema in place and is tried
   again with a growing delay (it was tried five times, and then never), and `/health` and the
-  metric `omnihedron_schema_stale` say that the schema is stale and why (`/health` said "current"
-  unless the number of tables had changed). A burst of notifications is one rebuild. The schema is
+  metric `omnihedron_schema_stale` say that the schema is stale, and `/health` since when
+  (`/health` said "current" unless the number of tables had changed). A burst of notifications is one rebuild. The schema is
   built off the async workers, and a panic in the build is an error. A rebuild that takes longer
   than 60 s has failed. The history mode that cannot be read fails the rebuild instead of
   becoming `blockHeight`. A change announced while the first schema is read is not lost.
