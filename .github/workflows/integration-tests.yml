@@ -25,8 +25,12 @@ env:
   TS_OMNIPLEX_URL: http://localhost:3005
   RUST_OMNIPLEX_URL: http://localhost:3006
   SCHEMA_NAME: app
+  # The database, for the tests that read it themselves. The steps that start omnihedron give
+  # each instance its own user.
   DB_HOST: localhost
   DB_PORT: "5433"
+  DB_USER: postgres
+  DB_PASS: postgres
   DB_DATABASE: indexer
 
 jobs:

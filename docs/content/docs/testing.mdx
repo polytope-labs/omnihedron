@@ -9,7 +9,7 @@ omnihedron must answer like the TypeScript `@subql/query` service. The tests pro
 
 | Kind | Where | Needs |
 |---|---|---|
-| Unit tests | `src/**`, in `#[cfg(test)]` modules | Nothing |
+| Unit tests | `src/**`, in `#[cfg(test)]` modules | Nothing; some read a database when the environment names one |
 | Parity tests | `tests/parity_*.rs` | Both services, for every schema |
 | Older integration tests | `tests/test_*.rs` | Both services, for the schema `app` |
 
@@ -22,6 +22,8 @@ cargo test
 ```
 
 An integration test **skips** when its services are not reachable, so `cargo test` works without Docker. When `CI` or `REQUIRE_SERVICES` is set, a missing service is a failure instead.
+
+About sixty unit tests read a PostgreSQL database: the one that `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS` and `DB_DATABASE` name, read as the service reads them. They create and drop schemas of their own (`omni_*`), and skip when that database cannot be reached. When `CI` is set it must be there. `scripts/run_integration_tests.sh` exports the five variables from `.env.test`.
 
 ## The three schemas
 

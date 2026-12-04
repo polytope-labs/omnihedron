@@ -24,8 +24,12 @@ bash "$SCRIPT_DIR/start_services.sh"
 echo ""
 echo "[3/4] Running integration tests..."
 
+# Exported: the unit tests that read the database find it by DB_HOST, DB_PORT, DB_USER, DB_PASS
+# and DB_DATABASE, and skip without them.
+set -a
 # shellcheck source=/dev/null
 source "$PROJECT_ROOT/.env.test"
+set +a
 
 TEST_EXIT_CODE=0
 RUST_SERVICE_URL=http://localhost:3000 \

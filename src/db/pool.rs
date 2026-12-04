@@ -206,19 +206,13 @@ pub fn unreachable_pool(max_connection: usize) -> Pool {
 	create_pool(&db, &cfg, false).expect("a pool is built without connecting")
 }
 
-/// The database the integration tests read: `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USER` and
-/// `DB_PASS`, as the CI job and the local setup give them.
+/// The database the tests read: the one the environment names, read as the service reads it
+/// (`DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_DATABASE`). What listens for notifications
+/// reads the environment itself, so a test database with defaults of its own would be another
+/// one than the one those tests wait for events from.
 #[cfg(test)]
 pub fn test_database() -> DbConfig {
-	let var = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
-	DbConfig {
-		host: var("DB_HOST", "localhost"),
-		host_read: None,
-		port: var("DB_PORT", "5432").parse().expect("DB_PORT"),
-		user: var("DB_USER", "postgres"),
-		password: var("DB_PASS", "postgres"),
-		database: var("DB_DATABASE", "indexer"),
-	}
+	DbConfig { host_read: None, ..DbConfig::from_env().expect("DB_PORT is a number") }
 }
 
 /// The configuration of a service with a pool of `max_connection` connections.
@@ -260,8 +254,13 @@ pub async fn database_pool(max_connection: usize) -> Option<Pool> {
 	if reached.is_ok_and(|connection| connection.is_ok()) {
 		return Some(pool);
 	}
-	assert!(std::env::var("CI").is_err(), "the database is not reachable and CI is set");
-	eprintln!("SKIP: no database at {}:{}", db.host, db.port);
+	let named = format!("{}@{}:{}/{}", db.user, db.host, db.port, db.database);
+	assert!(
+		std::env::var("CI").is_err(),
+		"CI is set and the database {named} cannot be reached: DB_HOST, DB_PORT, DB_USER, DB_PASS \
+		 and DB_DATABASE name it"
+	);
+	eprintln!("SKIP: no database {named} (DB_HOST, DB_PORT, DB_USER, DB_PASS, DB_DATABASE)");
 	None
 }
 
