@@ -183,28 +183,35 @@ impl Lease {
 
 impl Drop for Lease {
 	fn drop(&mut self) {
-		if self.session.get_mut().busy &&
+		let session = self.session.get_mut();
+		let preparing = session.cache.abandoned_preparing();
+		if session.busy &&
 			let Some(client) = self.client.take()
 		{
-			settle(client);
+			settle(client, preparing);
 		}
 	}
 }
 
 /// Give a connection with an abandoned statement back to the pool once the statement is over.
 ///
-/// Statements on one connection run in order, so the one sent here answers when the abandoned
-/// one has ended. It also deallocates every prepared statement: the abandoned one may have been
-/// half way through being prepared, which leaves a statement on the server that nothing names.
-/// A connection that does not answer in time, or fails, is closed instead.
-fn settle(client: deadpool_postgres::Client) {
-	let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-		drop(deadpool_postgres::Object::take(client));
-		return;
+/// Statements on one connection run in order, so the empty one sent here answers when the
+/// abandoned one has ended. A connection that does not answer in time, or fails, is closed
+/// instead.
+///
+/// So is one that was abandoned while it prepared a statement: the server may hold a statement
+/// that nothing names. `DEALLOCATE ALL` would drop it, and with it the statements the driver keeps
+/// to look up types, which it would go on using. Preparing is short, so the backend ends at once.
+fn settle(client: deadpool_postgres::Client, preparing: bool) {
+	let runtime = match tokio::runtime::Handle::try_current() {
+		Ok(runtime) if !preparing => runtime,
+		_ => {
+			drop(deadpool_postgres::Object::take(client));
+			return;
+		},
 	};
 	runtime.spawn(async move {
-		client.statement_cache.clear();
-		let idle = tokio::time::timeout(ABANDONED_WAIT, client.batch_execute("DEALLOCATE ALL"));
+		let idle = tokio::time::timeout(ABANDONED_WAIT, client.batch_execute(""));
 		if !matches!(idle.await, Ok(Ok(()))) {
 			drop(deadpool_postgres::Object::take(client));
 		}
@@ -440,6 +447,50 @@ mod tests {
 		RequestClient::new(&pool).query_one("SELECT 1", &[]).await.unwrap();
 		assert!(again.elapsed() < Duration::from_millis(500), "{:?}", again.elapsed());
 		// One connection: the settled one is the one that came back, not a second.
+		assert_eq!(pool.status().size, 1);
+	}
+
+	/// The driver keeps statements of its own on a connection, to look up a type it has not met.
+	/// A connection that was settled still has them: a statement that names an enum for the first
+	/// time on it is prepared like any other.
+	#[tokio::test]
+	async fn a_settled_connection_still_looks_up_a_type_it_has_not_met() {
+		let ddl = "CREATE TYPE {s}.first AS ENUM ('a'); CREATE TYPE {s}.second AS ENUM ('b');";
+		let Some(scratch) = crate::schema::testing::Scratch::create("settle", ddl, 1).await else {
+			return;
+		};
+		let client = RequestClient::new(&scratch.pool);
+		client.query(&format!("SELECT 'a'::{}.first", scratch.name), &[]).await.unwrap();
+		let slow = client.query("SELECT pg_sleep(1)", &[]);
+		assert!(tokio::time::timeout(Duration::from_millis(300), slow).await.is_err());
+		drop(client);
+
+		let next = RequestClient::new(&scratch.pool);
+		let met = next.query(&format!("SELECT 'b'::{}.second", scratch.name), &[]).await;
+		drop(next);
+		scratch.remove().await;
+		met.unwrap();
+	}
+
+	/// A statement abandoned while it was being prepared may be left on the server with no one to
+	/// close it, so its connection is closed, and the next request gets a new one.
+	#[tokio::test]
+	async fn a_connection_abandoned_while_it_prepared_is_closed() {
+		let Some(pool) = pool::database_pool(1).await else { return };
+		let backend = "SELECT pg_backend_pid()";
+		let client = RequestClient::new(&pool);
+		let first: i32 = client.query_one(backend, &[]).await.unwrap().get(0);
+		// Polled once: the statement is sent to be prepared, and the answer is not waited for.
+		tokio::select! {
+			biased;
+			_ = client.query("SELECT 1 AS abandoned", &[]) => panic!("answered in one poll"),
+			() = std::future::ready(()) => {},
+		}
+		drop(client);
+		assert_eq!(pool.status().size, 0, "the connection was kept");
+
+		let second: i32 = RequestClient::new(&pool).query_one(backend, &[]).await.unwrap().get(0);
+		assert_ne!(first, second);
 		assert_eq!(pool.status().size, 1);
 	}
 

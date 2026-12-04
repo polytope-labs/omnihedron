@@ -54,6 +54,9 @@ pub struct StmtCache {
 	request_stmts: HashMap<String, Statement>,
 	/// Most statements the connection keeps prepared.
 	limit: usize,
+	/// A statement is being prepared. It still is when the future that asked for it was dropped
+	/// before the server answered.
+	preparing: bool,
 }
 
 impl Default for StmtCache {
@@ -64,7 +67,13 @@ impl Default for StmtCache {
 
 impl StmtCache {
 	pub fn new() -> Self {
-		Self { request_stmts: HashMap::with_capacity(32), limit: MAX_PREPARED }
+		Self { request_stmts: HashMap::with_capacity(32), limit: MAX_PREPARED, preparing: false }
+	}
+
+	/// Whether a statement was being prepared when its caller went away. The server may then
+	/// hold a statement that the driver never learnt the name of, and so never closes.
+	pub fn abandoned_preparing(&self) -> bool {
+		self.preparing
 	}
 
 	/// A cache that keeps `limit` statements per connection.
@@ -130,7 +139,10 @@ impl StmtCache {
 		// Check deadpool's per-connection cache size before and after to
 		// distinguish connection-level hits from true PG misses.
 		let size_before = client.statement_cache.size();
-		let stmt = client.prepare_cached(sql).await?;
+		self.preparing = true;
+		let prepared = client.prepare_cached(sql).await;
+		self.preparing = false;
+		let stmt = prepared?;
 		let size_after = client.statement_cache.size();
 
 		if size_after > size_before {
