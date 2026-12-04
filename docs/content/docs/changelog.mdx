@@ -13,10 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 omnihedron now answers like the TypeScript `@subql/query` service. Wherever the two disagreed,
 the TypeScript behaviour won, apart from a short list of
-[intended differences](/docs/migration#5-differences). A client written against the TypeScript
+[intended differences](/migration#5-differences). A client written against the TypeScript
 service needs no change, unless it meets one of those. A client written against omnihedron 1.x may: every item marked **Breaking** can
 change what such a client sees. See
-[Upgrading from omnihedron 1.x](/docs/migration#6-upgrading-from-omnihedron-1x).
+[Upgrading from omnihedron 1.x](/migration#6-upgrading-from-omnihedron-1x).
 
 ### Changed
 
@@ -112,7 +112,7 @@ Limits on one request
 - A document is bounded by what the engine visits: at most 20,000 selections once fragments are
   inlined (spreads and inline fragments count, whatever a spread leads to), and at most 100,000
   values in its arguments once fragments are inlined and variables are substituted. See
-  [Fixed limits](/docs/configuration#fixed-limits).
+  [Fixed limits](/configuration#fixed-limits).
 - A `filter` has at most 5,000 conditions, binds at most 10,000 values and refers to related rows
   in at most 100 places. `orderBy` and `groupBy` take at most 32 values. An `orderBy` value that
   repeats an earlier one is dropped.
@@ -143,7 +143,7 @@ Limits on one request
   those of HTTP, and refused with an error on the operation over the bound. An event has the time
   of a request and at most 1,000 statements for what it reads, a list of `id` or `mutation` 1,000
   values, and the protocol answered in the header is the one spoken. A close reason is cut to
-  the 123 bytes a close frame holds. See [WebSockets](/docs/configuration#websockets).
+  the 123 bytes a close frame holds. See [WebSockets](/configuration#websockets).
 - An event of a subscription is parsed once and the row of `_entity` is read once for all its
   subscribers, where each read it again. What subscriptions ask of the pool waits at a gate of half
   the connections, so a burst of events cannot hold them all and requests are still served.

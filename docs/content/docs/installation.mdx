@@ -7,7 +7,7 @@ description: How to build and run omnihedron locally
 
 - Rust toolchain: the version pinned in `rust-toolchain.toml`, plus nightly for formatting
 - Docker with Docker Compose, for the test database and the TypeScript reference service
-- To serve your own data: PostgreSQL with a database written by a SubQuery indexer
+- To serve your own data: PostgreSQL 14 or later, with a database written by an indexer (Omniplex or SubQuery)
 
 ## First-time setup
 
@@ -19,7 +19,7 @@ cd omnihedron
 bash scripts/setup_db.sh
 ```
 
-This starts a PostgreSQL 17 container on port `5433` and loads the test fixtures into the `indexer` database. The fixtures create two schemas, `app` and `edge`. The script also writes `.env.test`.
+This starts a PostgreSQL 17 container on port `5433` and loads the test fixtures into the `indexer` database. The fixtures create three schemas: `app`, `edge` and `omniplex`. The script also writes `.env.test`.
 
 The fixtures are loaded only into an empty database. After a fixture changes, start again from scratch:
 
@@ -53,7 +53,7 @@ cargo test --bin omnihedron
 cargo test
 ```
 
-The integration tests send the same request to omnihedron and to the TypeScript service and require the same answer. See [Testing](/docs/testing).
+The integration tests send the same request to omnihedron and to the TypeScript service and require the same answer. See [Testing](/testing).
 
 ## Formatting
 

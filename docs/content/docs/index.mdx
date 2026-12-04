@@ -9,7 +9,7 @@ It reads a PostgreSQL schema when it starts and serves a GraphQL API for it. The
 
 It is built for the databases that indexers write: it serves Omniplex and SubQuery databases, with history by block height, `_metadata`, and a schema that reloads when the indexer changes it.
 
-It began as a replacement for SubQuery's [`@subql/query`](https://github.com/subquery/subql), which is PostGraphile with a set of plugins. So it takes that service's command line and environment too, and drops in where that service ran. The few intended differences are listed in the [migration guide](/docs/migration#5-differences). In these pages, "the TypeScript service" is `@subql/query`: PostGraphile as the tests run it next to omnihedron.
+It began as a replacement for SubQuery's [`@subql/query`](https://github.com/subquery/subql), which is PostGraphile with a set of plugins. So it takes that service's command line and environment too, and drops in where that service ran. The few intended differences are listed in the [migration guide](/migration#5-differences). In these pages, "the TypeScript service" is `@subql/query`: PostGraphile as the tests run it next to omnihedron.
 
 It is not all of PostGraphile. It is read-only: queries and subscriptions, no mutations. It exposes no SQL functions other than full-text search functions.
 

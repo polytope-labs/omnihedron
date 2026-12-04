@@ -22,7 +22,7 @@ When you run `omnihedron --name app --port 3000`:
 
 ### 1. Parse configuration
 
-The command line is first rewritten the way yargs reads it in the TypeScript service (`src/yargs.rs`). Then `clap` parses it into a `Config` struct (`src/config.rs`). Settings can also come from `SUBQL_QUERY_*` and `OMNIHEDRON_*` environment variables. See [Configuration](/docs/configuration).
+The command line is first rewritten the way yargs reads it in the TypeScript service (`src/yargs.rs`). Then `clap` parses it into a `Config` struct (`src/config.rs`). Settings can also come from `SUBQL_QUERY_*` and `OMNIHEDRON_*` environment variables. See [Configuration](/configuration).
 
 ### 2. Connect to PostgreSQL
 
@@ -70,7 +70,7 @@ The `TableInfo` list is fed into `src/schema/builder.rs`, which builds an `async
 
 It also adds `_metadata`, `_metadatas`, `node`, `query`, and the search fields.
 
-See [Schema Generation](/docs/schema-generation) for details.
+See [Schema Generation](/schema-generation) for details.
 
 ### 7. Start the HTTP server
 
@@ -158,7 +158,7 @@ Key details:
 - **Only requested parts** — a query that selects only `totalCount` runs only the count
 - **The same request connection** — all statements of one request share one pooled connection
 
-See [SQL Patterns](/docs/sql-patterns).
+See [SQL Patterns](/sql-patterns).
 
 ### 5. Execute and respond
 
