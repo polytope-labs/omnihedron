@@ -199,7 +199,13 @@ pub fn check_expansion(
 	if !cycles.is_empty() {
 		// A document with a cycle fails the other rules too, and a fragment that only a cycle
 		// refers to is one of the things they find.
-		cycles.extend(unused_fragments(doc, &names, &spreads));
+		cycles.extend(unreached_fragments(doc, &names, &spreads).into_iter().map(|(name, def)| {
+			coded(
+				format!("Fragment \"{name}\" is never used."),
+				Some(def.pos),
+				"GRAPHQL_VALIDATION_FAILED",
+			)
+		}));
 		return Err(cycles);
 	}
 
@@ -235,12 +241,28 @@ pub fn check_expansion(
 		}
 	}
 
+	// The engine validates a fragment that no operation reaches before it says that it is never
+	// used, following its spreads like any other, so it counts as if it were spread once.
+	let unreached = unreached_fragments(doc, &names, &spreads);
+	let roots = doc
+		.operations
+		.iter()
+		.map(|(_, op)| shape_of(&op.node.selection_set.node, &shapes, &sizes))
+		.chain(unreached.iter().map(|(name, _)| shapes[*name]));
 	let (mut total, mut values, mut deepest) = (0usize, 0usize, 0usize);
-	for (_, op) in doc.operations.iter() {
-		let shape = shape_of(&op.node.selection_set.node, &shapes, &sizes);
+	for shape in roots {
 		total = total.saturating_add(shape.size);
 		values = values.saturating_add(shape.values);
 		deepest = deepest.max(shape.depth);
+	}
+	// The directives on a definition are read once, wherever the definition is used.
+	let on_definitions = doc
+		.operations
+		.iter()
+		.map(|(_, op)| &op.node.directives)
+		.chain(names.iter().map(|(_, def)| &def.node.directives));
+	for directives in on_definitions {
+		values = values.saturating_add(directive_nodes(directives, &sizes));
 	}
 	if total > MAX_EXPANDED_SELECTIONS {
 		return Err(vec![coded(
@@ -383,13 +405,13 @@ fn collect_spreads<'a>(set: &'a SelectionSet, out: &mut Vec<(&'a Name, Pos)>) {
 	}
 }
 
-/// Port of graphql-js `NoUnusedFragmentsRule`: fragments no operation reaches, in the order they
-/// are defined.
-fn unused_fragments(
-	doc: &ExecutableDocument,
-	names: &[(&Name, &Positioned<FragmentDefinition>)],
-	spreads: &HashMap<&Name, Vec<(&Name, Pos)>>,
-) -> Vec<ServerError> {
+/// The fragments no operation reaches, in the order they are defined: the ones graphql-js
+/// `NoUnusedFragmentsRule` reports.
+fn unreached_fragments<'a>(
+	doc: &'a ExecutableDocument,
+	names: &[(&'a Name, &'a Positioned<FragmentDefinition>)],
+	spreads: &HashMap<&'a Name, Vec<(&'a Name, Pos)>>,
+) -> Vec<(&'a Name, &'a Positioned<FragmentDefinition>)> {
 	let mut reached: HashSet<&Name> = HashSet::new();
 	let mut pending: Vec<&Name> = Vec::new();
 	for (_, op) in doc.operations.iter() {
@@ -404,17 +426,7 @@ fn unused_fragments(
 			pending.extend(children.iter().map(|(child, _)| *child));
 		}
 	}
-	names
-		.iter()
-		.filter(|(name, _)| !reached.contains(*name))
-		.map(|(name, def)| {
-			coded(
-				format!("Fragment \"{name}\" is never used."),
-				Some(def.pos),
-				"GRAPHQL_VALIDATION_FAILED",
-			)
-		})
-		.collect()
+	names.iter().filter(|(name, _)| !reached.contains(*name)).copied().collect()
 }
 
 /// Port of graphql-js `NoFragmentCyclesRule`, with an explicit stack.
@@ -826,6 +838,46 @@ mod tests {
 		let q = |n: usize| format!("query($f: F) {{ {} }}", "a @include(if: $f) ".repeat(n));
 		assert!(expansion(&q(99), variable(1000)).is_ok());
 		assert!(expansion(&q(101), variable(1000)).is_err());
+	}
+
+	/// The engine validates what no operation reaches before it says so, so that is bounded like
+	/// the rest: by its size, by how deep its spreads go and by its values.
+	#[test]
+	fn a_fragment_that_nothing_reaches_is_bounded_too() {
+		// A small one is left for the engine to report.
+		assert!(fragments("{ a } fragment A on T { b }").is_ok());
+		let unreached = |q: String| q.replacen("{ ...F0 }", "{ a }", 1);
+		let errors = fragments(&unreached(doubling(40, "id"))).unwrap_err();
+		assert!(errors[0].contains("selections"), "{errors:?}");
+
+		let mut chain = String::from("{ ...F0 }");
+		for i in 0..100 {
+			chain += &format!(" fragment F{i} on T {{ ...F{} }}", i + 1);
+		}
+		chain += " fragment F100 on T { id }";
+		let errors = fragments(&unreached(chain)).unwrap_err();
+		assert!(errors[0].contains("recursion depth"), "{errors:?}");
+
+		let q = |n: usize| {
+			let fields = "items(filter: $f) ".repeat(n);
+			format!("query($f: F) {{ a }} fragment A on T {{ {fields} }}")
+		};
+		assert!(expansion(&q(99), variable(1000)).is_ok());
+		assert!(expansion(&q(101), variable(1000)).is_err());
+	}
+
+	#[test]
+	fn the_directives_of_a_definition_count_too() {
+		let on_operation =
+			|n: usize| format!("query($f: F) {} {{ a }}", "@skip(if: $f) ".repeat(n));
+		assert!(expansion(&on_operation(99), variable(1000)).is_ok());
+		assert!(expansion(&on_operation(101), variable(1000)).is_err());
+		let on_fragment = |n: usize| {
+			let directives = "@skip(if: $f) ".repeat(n);
+			format!("query($f: F) {{ ...A }} fragment A on T {directives} {{ a }}")
+		};
+		assert!(expansion(&on_fragment(99), variable(1000)).is_ok());
+		assert!(expansion(&on_fragment(101), variable(1000)).is_err());
 	}
 
 	/// What the client applications send is far inside every bound.
