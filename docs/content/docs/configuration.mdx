@@ -90,7 +90,7 @@ Six more bounds have no message, because nothing is refused:
 - `LISTEN` and the keep-alive statement of the schema listener, and of the connection that delivers subscription events, have 10 s each; a connection that does not answer is opened again, 5 s later.
 - The operations of a batch run at most four at a time, and at most half the pool at a time, so one batch cannot hold every connection.
 - A request takes its pool connection when its first statement runs. A request that is refused, or that asks nothing of the database (`{ __typename }`), never waits for one.
-- A pool connection keeps at most 1,000 prepared statements, about twice what every document the client applications send prepares on one connection. When it has more, it drops them all, and PostgreSQL deallocates them; the next request prepares again what it needs.
+- A pool connection keeps at most 1,000 prepared statements, about twice what every document the client applications send prepares on one connection. When it has more, it drops them all, and PostgreSQL deallocates them; the next request prepares again what it needs. A statement longer than 8 kB is not kept: it is prepared for the request that sent it and closed with it. The longest statement of the client applications is under 1 kB.
 - The persisted-query store holds at most 16 MiB of queries. When it is full the query used longest ago is dropped, and the client that sent it registers it again.
 
 ### WebSockets

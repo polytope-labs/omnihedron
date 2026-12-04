@@ -28,7 +28,8 @@
 //! statement follows the shape of a request (the fields selected, the filters, the ordering), which
 //! a client chooses, and each statement is also kept by the PostgreSQL backend of the connection. A
 //! cache that has grown past the bound is emptied, and the statements it held are deallocated on
-//! the server.
+//! the server. A statement longer than [`MAX_CACHED_SQL`] is not kept at all: it is prepared for
+//! the request that sent it, and closed when the request ends.
 //!
 //! Metrics are split into four tiers:
 //! - **request hit**: same SQL reused within one GraphQL request
@@ -45,6 +46,11 @@ use tokio_postgres::{Row, Statement, types::ToSql};
 /// connection's backend holds a few tens of megabytes of statements at most. (The TypeScript
 /// service keeps 100, for far fewer distinct statements: one for each root field.)
 pub const MAX_PREPARED: usize = 1_000;
+
+/// The longest statement kept prepared on a connection, in bytes. The longest statement of the
+/// client documents is 904 bytes, and their median 262; a filter at its bounds makes one of a
+/// hundred kilobytes, and a thousand of those kept by a backend would be gigabytes.
+pub const MAX_CACHED_SQL: usize = 8 * 1024;
 
 /// A prepared statement cache that combines per-request fast lookup with
 /// deadpool's per-connection persistent cache.
@@ -138,14 +144,16 @@ impl StmtCache {
 
 		// Check deadpool's per-connection cache size before and after to
 		// distinguish connection-level hits from true PG misses.
+		let kept = sql.len() <= MAX_CACHED_SQL;
 		let size_before = client.statement_cache.size();
 		self.preparing = true;
-		let prepared = client.prepare_cached(sql).await;
+		let prepared =
+			if kept { client.prepare_cached(sql).await } else { client.prepare(sql).await };
 		self.preparing = false;
 		let stmt = prepared?;
 		let size_after = client.statement_cache.size();
 
-		if size_after > size_before {
+		if size_after > size_before || !kept {
 			// Cache grew — this was a true miss, PG parsed+planned the statement
 			crate::metrics::record_stmt_cache_miss();
 			if size_after > self.limit {
@@ -242,6 +250,36 @@ mod tests {
 		// The rows, the count and the flag.
 		let statements = prepared(&pool).await;
 		assert!(statements <= 4, "{statements} statements for 40 lengths");
+	}
+
+	/// A statement much longer than any a client application sends is prepared for the request
+	/// that sent it, once, and closed with it.
+	#[tokio::test]
+	async fn a_long_statement_is_not_kept_on_the_connection() {
+		let Some(pool) = database_pool(1).await else { return };
+		let connection = pool.get().await.unwrap();
+		let held = || async {
+			let count = "SELECT count(*) FROM pg_prepared_statements \
+			             WHERE statement LIKE '%long_statement%' AND statement NOT LIKE '%pg_prepared%'";
+			connection.query_one(count, &[]).await.unwrap().get::<_, i64>(0)
+		};
+		let long =
+			format!("SELECT 1 AS long_statement /* {} */", "x".repeat(super::MAX_CACHED_SQL));
+		let kept = connection.statement_cache.size();
+		let mut cache = StmtCache::new();
+		for _ in 0..3 {
+			let row = cache.query_one(&connection, &long, &[]).await.unwrap();
+			assert_eq!(row.get::<_, i32>(0), 1);
+		}
+		assert_eq!(connection.statement_cache.size(), kept);
+		assert_eq!(held().await, 1);
+		drop(cache);
+		assert_eq!(held().await, 0);
+		// One of an ordinary length stays for the next request.
+		let mut cache = StmtCache::new();
+		cache.query_one(&connection, "SELECT 2 AS long_statement", &[]).await.unwrap();
+		drop(cache);
+		assert_eq!(held().await, 1);
 	}
 
 	/// The statements a connection keeps prepared are bounded: a cache that grows past its limit

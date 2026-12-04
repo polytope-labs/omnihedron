@@ -250,7 +250,8 @@ Limits on one request
 - A connection keeps at most 1,000 prepared statements. The text of a statement follows the shape
   of a request, which a client chooses, and PostgreSQL keeps each statement for as long as the
   connection lives. A full cache is emptied and the server deallocates what it held
-  (`omnihedron_stmt_cache_evictions_total` counts them).
+  (`omnihedron_stmt_cache_evictions_total` counts them). A statement longer than 8 kB is prepared
+  for its request only.
 - A schema reload drops the prepared statements of every connection. After a column changed type,
   each connection failed every statement it had prepared over that table with
   `cached plan must not change result type` until the process was restarted.
