@@ -594,11 +594,13 @@ mod tests {
 		schema::testing::database_schema,
 	};
 
-	/// A column whose name starts with a digit has a field with an underscore in front. A forward
-	/// relation looked its columns up by inflecting their names, left that one out of the
-	/// statement, and answered `null` for it (an error when it is not nullable).
+	/// A column whose field is not its name made snake case (`"chainId"` is `chainId`, and the
+	/// name `chain_id` turns back into another column). A forward relation looked its columns up by
+	/// inflecting their names, left that one out of the statement, and answered `null` for it (an
+	/// error when it is not nullable). (A column that starts with a digit is not exposed: its
+	/// `orderBy` values would start with `__`.)
 	#[tokio::test]
-	async fn a_forward_relation_reads_a_column_whose_name_starts_with_a_digit() {
+	async fn a_forward_relation_reads_a_column_whose_field_is_not_its_name() {
 		let Some(pool) = database_pool(2).await else { return };
 		let pool = Arc::new(pool);
 		let name = format!("omni_digits_{}", std::process::id());
@@ -606,7 +608,7 @@ mod tests {
 		admin
 			.batch_execute(&format!(
 				"DROP SCHEMA IF EXISTS {name} CASCADE; CREATE SCHEMA {name}; \
-				 CREATE TABLE {name}.owners (id text PRIMARY KEY, \"2nd_name\" text NOT NULL); \
+				 CREATE TABLE {name}.owners (id text PRIMARY KEY, \"chainId\" text NOT NULL); \
 				 CREATE TABLE {name}.pets (id text PRIMARY KEY, \
 				   owner_id text NOT NULL REFERENCES {name}.owners (id)); \
 				 INSERT INTO {name}.owners VALUES ('o1', 'Second'); \
@@ -618,36 +620,16 @@ mod tests {
 			let (schema, cfg) = database_schema(&pool, &name, &[]).await?;
 			let apq = ApqCache::default();
 			let ctx = Ctx { schema, cfg: &cfg, pool: Some(&pool), apq: &apq };
-			let run = |query: &str| {
-				let body = json!({ "query": query });
-				let ctx = &ctx;
-				async move {
-					let reply = run_http_query(ctx, &Method::POST, body).await;
-					serde_json::from_str::<Value>(&reply.body).unwrap()
-				}
-			};
-			let fields =
-				run(r#"{ __type(name: "Owner") { fields(includeDeprecated: true) { name } } }"#)
-					.await;
-			let field = fields["data"]["__type"]["fields"]
-				.as_array()
-				.unwrap()
-				.iter()
-				.filter_map(|f| f["name"].as_str())
-				.find(|name| name.starts_with('_'))
-				.expect("a field for the column that starts with a digit")
-				.to_string();
-			Some((
-				field.clone(),
-				run(&format!("{{ pets {{ nodes {{ owner {{ id {field} }} }} }} }}")).await,
-			))
+			let body = json!({ "query": "{ pets { nodes { owner { id chainId } } } }" });
+			let reply = run_http_query(&ctx, &Method::POST, body).await;
+			Some(serde_json::from_str::<Value>(&reply.body).unwrap())
 		}
 		.await;
 		admin.batch_execute(&format!("DROP SCHEMA {name} CASCADE")).await.unwrap();
-		let Some((field, answer)) = result else { return };
+		let Some(answer) = result else { return };
 		assert_eq!(
 			answer["data"]["pets"]["nodes"][0]["owner"],
-			json!({ "id": "o1", field: "Second" }),
+			json!({ "id": "o1", "chainId": "Second" }),
 			"{answer}"
 		);
 	}

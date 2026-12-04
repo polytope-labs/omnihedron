@@ -53,7 +53,7 @@ The count has no cursor conditions, no `LIMIT` and no `DISTINCT`. `totalCount` i
 The `ORDER BY` is built from the `orderBy` values, in order:
 
 1. The expressions of each `orderBy` value.
-2. The primary key, ascending, unless an `orderBy` value is already unique. On a historical table the primary key is `_id`.
+2. The primary key, ascending, unless an `orderBy` value is already unique: a column with a unique index that is also `NOT NULL`, as a unique index allows any number of `NULL`s. On a historical table the primary key is `_id`.
 
 Without `orderBy` the order is the primary key alone.
 

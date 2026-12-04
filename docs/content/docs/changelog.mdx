@@ -296,7 +296,8 @@ Limits on one request
   `character`, which is `character(1)`.
 - A domain over a domain is read as the type at the end of the chain (a `numeric` went through a
   double).
-- A table, column, enum or tag whose name GraphQL cannot hold, a composite column, a table with no
+- A table, column, enum or tag whose name GraphQL cannot hold (a column that starts with a digit
+  too: its `orderBy` values start with `__`, which graphql-js refuses in a schema), a composite column, a table with no
   column to show, and a `@primaryKey`, `@unique` or `@foreignKey` comment that names what is not
   there no longer stop the service or break a table: each is left out, with a warning that names
   it. Database text that is not UTF-8 is an error, not a panic. The order of tables, enums,
@@ -384,6 +385,10 @@ Limits on one request
 - Comments that said what the code does not do are fixed, and code that nothing used is gone: the
   `is_numeric` flag of the type map, two functions of `introspection::types`, and a function of
   the filter builder that only the tests called.
+- A unique column that can hold `NULL` does not identify a row in an `orderBy`: a unique index allows any
+  number of `NULL`s, so the key is added to the order, and the page after a `NULL` is no longer empty.
+  Only a column that the database declares `NOT NULL` (a `@notNull` tag does not count) is taken to
+  identify a row. The TypeScript service takes any unique column; this is an intended difference.
 - The cursor of a `bigint` or `numeric` term keeps every digit: it was read through a double,
   so rows whose values differ beyond the 17th digit looked alike to the next page. The value is
   written as text when a double cannot hold it, and as the number the TypeScript service writes

@@ -78,9 +78,13 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 			expr: column_expr(&column.name),
 			ascending,
 			wide: is_wide(column),
-			nullable: column.is_nullable,
+			// What the database enforces, not what a client is told: a `@notNull` tag is no
+			// guarantee for a cursor.
+			nullable: !column.not_null,
 		};
-		let unique = column.is_unique;
+		// A unique index allows any number of NULLs, so a column that can hold one does not
+		// identify a row: the key is appended, as for a column that is not unique at all.
+		let unique = column.is_unique && column.not_null;
 		for (suffix, ascending) in [("ASC", true), ("DESC", false)] {
 			let name = format!("{base}_{suffix}");
 			let item = OrderItem {
@@ -105,7 +109,7 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 							expr: column_expr(key),
 							ascending,
 							wide: table.column_even_if_hidden(key).is_some_and(is_wide),
-							nullable: false,
+							nullable: table.column_even_if_hidden(key).is_none_or(|c| !c.not_null),
 						})
 						.collect(),
 					unique: true,

@@ -273,7 +273,13 @@ pub struct ColumnInfo {
 	/// The type as PostgreSQL prints it, without a length or precision (`format_type`), for
 	/// casting a parameter to the type of the column.
 	pub sql_type: String,
+	/// Whether the GraphQL field may be `null`. A `@notNull` tag and a key declared in a comment
+	/// make a column non-null for a client, which the database does not enforce: see
+	/// [`Self::not_null`].
 	pub is_nullable: bool,
+	/// The database refuses `NULL` in the column (`NOT NULL`, or a domain that says so). What a
+	/// cursor and a tie-break may rely on: a view's columns never are.
+	pub not_null: bool,
 	/// Position of this column within the table (1-based), as reported by `pg_attribute`.
 	/// Preserved for future use.
 	#[allow(dead_code)]

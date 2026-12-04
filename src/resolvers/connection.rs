@@ -772,6 +772,54 @@ mod tests {
 		scratch.remove().await;
 	}
 
+	/// A unique index allows any number of NULLs, so a unique column that can hold one does not
+	/// identify a row: the key is appended, and the NULLs are placed by the cursor. Without the key
+	/// the page after a NULL was empty, and the NULL rows were in no fixed order. `@notNull` says
+	/// nothing to the database, so it does not change that.
+	#[tokio::test]
+	async fn a_unique_column_that_can_be_null_does_not_identify_a_row() {
+		use crate::schema::{cursor::decode_cursor, testing::Scratch};
+		let ddl = "CREATE TABLE {s}.items (id text PRIMARY KEY, code text UNIQUE, \
+			serial text UNIQUE NOT NULL); \
+			INSERT INTO {s}.items VALUES ('a', 'x', '1'), ('b', NULL, '2'), ('c', 'y', '3'), \
+			('d', NULL, '4'), ('e', NULL, '5'), ('f', 'z', '6'), ('g', NULL, '7');";
+		let Some(scratch) = Scratch::create("uniquenull", ddl, 2).await else { return };
+		for tagged in [false, true] {
+			if tagged {
+				scratch.execute("COMMENT ON COLUMN {s}.items.code IS '@notNull';").await;
+			}
+			let schema = scratch.schema(&[]).await;
+			for order in ["CODE_ASC", "CODE_DESC"] {
+				let args = format!("orderBy: [{order}]");
+				let expected = all(&scratch, &schema, &args).await;
+				assert_eq!(expected.len(), 7, "{args}");
+				for size in [1, 2, 3] {
+					for backwards in [false, true] {
+						let walked =
+							walk(&scratch, &schema, &args, size, backwards, &expected).await;
+						assert_eq!(
+							walked, expected,
+							"{args}, pages of {size}, backwards: {backwards}, @notNull: {tagged}"
+						);
+					}
+				}
+			}
+			// What identifies a row is in its cursor alone: the key follows a column that can be
+			// NULL, and a unique `NOT NULL` column needs none.
+			let cursor = |order: &str| {
+				format!("{{ items(orderBy: [{order}], first: 1) {{ pageInfo {{ endCursor }} }} }}")
+			};
+			for (order, values) in [("CODE_ASC", 2), ("SERIAL_ASC", 1)] {
+				let answer = scratch.query(&schema, &cursor(order)).await;
+				let end =
+					answer["data"]["items"]["pageInfo"]["endCursor"].as_str().expect("a cursor");
+				let decoded = decode_cursor(end).unwrap();
+				assert_eq!(decoded[1].as_array().map(Vec::len), Some(values), "{order}: {decoded}");
+			}
+		}
+		scratch.remove().await;
+	}
+
 	/// The cursor of a `numeric` that a double cannot hold keeps every digit. It went through a
 	/// double, so rows whose values differ only beyond the 17th digit were one value to the next
 	/// page, which repeated or skipped them. A value a double does hold is still a number, as

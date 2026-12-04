@@ -108,7 +108,7 @@ pub struct KeyColumn {
 
 impl KeyColumn {
 	pub fn of(column: &ColumnInfo) -> Self {
-		KeyColumn { name: column.name.clone(), wide: is_wide(column), nullable: column.is_nullable }
+		KeyColumn { name: column.name.clone(), wide: is_wide(column), nullable: !column.not_null }
 	}
 
 	fn term(&self, ascending: bool) -> OrderTerm {

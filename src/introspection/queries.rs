@@ -379,7 +379,7 @@ fn admit_enums(enums: Vec<EnumInfo>) -> Vec<EnumInfo> {
 				);
 				return false;
 			}
-			let invalid = e.values.iter().find(|v| !is_graphql_name(v) || !is_enum_value_name(v));
+			let invalid = e.values.iter().find(|v| !is_enum_value_name(v));
 			if let Some(label) = invalid {
 				warn!(
 					r#type = %e.pg_type_name,
@@ -662,12 +662,14 @@ async fn fetch_columns(
 			);
 			omit.read = true;
 		}
+		let not_null: bool = field(r, "not_null")?;
 		by_table.entry(table_name).or_default().push(ColumnInfo {
 			name: column_name,
 			pg_type,
 			udt_name,
 			sql_type: field(r, "sql_type")?,
-			is_nullable: !field::<bool>(r, "not_null")? && !tags.has("notNull"),
+			is_nullable: !not_null && !tags.has("notNull"),
+			not_null,
 			ordinal_position: field(r, "position")?,
 			enum_display_name,
 			is_unique: false,
@@ -1005,15 +1007,20 @@ mod tests {
 		scratch.remove().await;
 
 		// A column with an invalid name is not exposed; the table and its other columns are. One
-		// that starts with a digit has the underscore the reference puts in front of it
-		// (`_24HVolume`), and is no problem.
+		// that starts with a digit has the underscore the reference puts in front of its field
+		// (`_24HVolume`), but its `orderBy` and `groupBy` values start with `__`
+		// (`__24H_VOLUME_ASC`), which graphql-js refuses in a schema: it is not exposed either.
 		let volumes = table_of(&read, "volumes");
 		let columns: Vec<_> = volumes.columns.iter().map(|c| c.name.as_str()).collect();
-		assert_eq!(columns, ["id", "24h_volume", "my col", "ok"]);
-		assert!(
-			volumes.column("名前").is_none() && volumes.column_even_if_hidden("名前").is_some()
-		);
+		assert_eq!(columns, ["id", "my col", "ok"]);
+		for hidden in ["名前", "24h_volume"] {
+			assert!(
+				volumes.column(hidden).is_none() && volumes.column_even_if_hidden(hidden).is_some(),
+				"{hidden}"
+			);
+		}
 		assert_eq!(crate::schema::inflector::column_field_name("24h_volume"), "_24HVolume");
+		assert_eq!(crate::schema::inflector::column_enum_name("24h_volume"), "__24H_VOLUME");
 		// The upper-cased name of `my col` is not a name: the column has no `distinct` value.
 		assert!(
 			!crate::schema::ordering::distinct_values(volumes)

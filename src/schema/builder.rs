@@ -158,9 +158,10 @@ fn leave_out(
 					continue;
 				};
 				enums.retain(|e| &e.pg_type_name != name);
-				// A column of the enum is read as text.
+				// A column of the enum is read as text. It is found by the enum's own name: the
+				// display name is what the enum that kept it is called too.
 				for column in tables.iter_mut().flat_map(|t| t.columns.iter_mut()) {
-					if column.enum_display_name.as_deref() == Some(gone.display_name.as_str()) {
+					if column.enum_display_name.is_some() && column.udt_name == gone.pg_type_name {
 						column.enum_display_name = None;
 					}
 				}
@@ -1366,6 +1367,36 @@ mod tests {
 		build_schema(tables, &[], cfg, "blockHeight", &[])
 	}
 
+	/// Of two enums that make one type name the first keeps it and its columns, and the later one
+	/// is left out with its columns read as text. The columns of both have the same display name,
+	/// so the later's were found by it, and the first's turned to text with them.
+	#[test]
+	fn an_enum_that_loses_its_name_leaves_the_columns_of_the_one_that_keeps_it() {
+		use crate::introspection::model::EnumInfo;
+		let enum_of = |pg: &str, values: &[&str]| EnumInfo {
+			pg_type_name: pg.to_string(),
+			display_name: "State".to_string(),
+			values: values.iter().map(|v| v.to_string()).collect(),
+		};
+		let typed = |name: &str, pg: &str| ColumnInfo {
+			pg_type: "USER-DEFINED".to_string(),
+			udt_name: pg.to_string(),
+			enum_display_name: Some("State".to_string()),
+			..col(name)
+		};
+		let jobs =
+			table("jobs", vec![col("id"), typed("a", "a_state"), typed("b", "b_state")], vec![]);
+		let cfg = Arc::new(Config::parse_from(["omnihedron", "-n", "app"]));
+		let enums = [enum_of("a_state", &["X", "Y"]), enum_of("b_state", &["P", "Q"])];
+		let sdl = build_schema(&[jobs], &enums, cfg, "blockHeight", &[]).expect("builds").sdl();
+
+		assert!(sdl.contains("enum State {\n\tX\n\tY\n}"), "the first keeps the name: {sdl}");
+		let job = members(&sdl, "type Job ");
+		assert!(has(&job, "a: State!") && has(&job, "b: String!"), "{job:?}");
+		let filter = members(&sdl, "input JobFilter {");
+		assert!(has(&filter, "a: StateFilter") && !has(&filter, "b: StateFilter"), "{filter:?}");
+	}
+
 	/// A SubQuery entity rename leaves the old table in place, still carrying the
 	/// `@foreignFieldName` smart tag that targets a live parent.  Both child tables then
 	/// want the same backward-relation field on the parent — this must warn and skip, not
@@ -1564,7 +1595,7 @@ mod tests {
 		let served = scratch
 			.query(
 				&schema,
-				"{ balance(id: \"b1\") { n } volumes { nodes { _24HVolume } } validators { nodes { id } } }",
+				"{ balance(id: \"b1\") { n } volumes { nodes { id } } validators { nodes { id } } }",
 			)
 			.await;
 		scratch.remove().await;
@@ -1615,7 +1646,7 @@ mod tests {
 			assert!(fields.contains(&kept.to_string()), "{kept}: {fields:?}");
 		}
 		assert_eq!(served["data"]["balance"]["n"], 1, "{served}");
-		assert_eq!(served["data"]["volumes"]["nodes"][0]["_24HVolume"], 24, "{served}");
+		assert_eq!(served["data"]["volumes"]["nodes"][0]["id"], "v1", "{served}");
 		assert!(served.get("errors").is_none(), "{served}");
 
 		// The pass that found the clashes is not the schema: what it skipped (the second of two
@@ -1631,6 +1662,7 @@ mod tests {
 			"table `page_infos`",
 			"table `queries`",
 			"table `balances`",
+			"24h_volume",
 			"only_hidden",
 			"no_columns",
 			"名前",

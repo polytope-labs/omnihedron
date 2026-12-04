@@ -259,3 +259,16 @@ fn enum_type_names_are_made_from_the_hash() {
 	assert_eq!(pg_enum_type_to_gql_name("fcabdfcd05"), "Fcabdfcd05");
 	assert_eq!(pg_enum_type_to_gql_name("order_status"), "OrderStatus");
 }
+
+/// graphql-js refuses an enum value that starts with `__`, as it does a field or a type, and the
+/// reference makes one of a column that starts with a digit (`24h_volume` is `__24H_VOLUME_ASC`).
+#[test]
+fn an_enum_value_is_a_name_that_does_not_start_with_two_underscores() {
+	assert!(is_enum_value_name("NAME_ASC") && is_enum_value_name("_1_ASC"));
+	for invalid in ["__1_ASC", "1_ASC", "A-B", "true", "false", "null", ""] {
+		assert!(!is_enum_value_name(invalid), "{invalid}");
+	}
+	assert!(column_has_valid_names("name") && column_has_valid_names("chainId"));
+	assert_eq!(column_enum_name("24h_volume"), "__24H_VOLUME");
+	assert!(!column_has_valid_names("24h_volume"));
+}

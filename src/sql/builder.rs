@@ -34,7 +34,7 @@ use crate::{
 	schema::cursor::encode_value,
 	sql::{
 		ordering::{OrderTerm, Ordering},
-		pagination::{Page, Window, cursor_condition},
+		pagination::{Page, Window, cursor_complement, cursor_condition},
 	},
 };
 
@@ -177,25 +177,20 @@ impl ConnectionQuery {
 		Ok((where_sql(&conditions), params))
 	}
 
-	/// The rows a cursor condition does not keep, which are the rows beyond it in the other
-	/// direction. A row the condition cannot tell about (it is `NULL` for a `NULL` in a column
-	/// that can hold one) is not kept either, so it is `IS NOT TRUE` and not `NOT`; the plain
-	/// `NOT` of a key lets PostgreSQL turn the condition into a range.
-	fn beyond(&self, condition: &str) -> String {
-		if self.ordering.terms.iter().any(|term| term.nullable) {
-			format!("({condition}) IS NOT TRUE")
-		} else {
-			format!("NOT ({condition})")
-		}
-	}
-
-	/// The condition of one cursor alone, for the "is there anything beyond it" checks.
-	fn bound(&self, is_after: bool) -> Result<(String, Params)> {
+	/// The rows one cursor does not keep: those at it and beyond it in the other direction, for
+	/// the "is there anything there" checks. The plain `NOT` of the condition of a key lets
+	/// PostgreSQL turn it into a range; a term that can be `NULL` needs a condition of its own.
+	fn beyond(&self, is_after: bool) -> Result<(String, Params)> {
 		let cursor = if is_after { &self.page.after } else { &self.page.before };
 		let mut params = Params::from_values(self.base_params.clone());
 		let condition = match cursor {
-			Some(cursor) => cursor_condition(&self.ordering, cursor, is_after, &mut params)?,
-			None => "true".to_string(),
+			None => "false".to_string(),
+			Some(cursor) if self.ordering.terms.iter().any(|term| term.nullable) =>
+				cursor_complement(&self.ordering, cursor, is_after, &mut params)?,
+			Some(cursor) => format!(
+				"NOT ({})",
+				cursor_condition(&self.ordering, cursor, is_after, &mut params)?
+			),
 		};
 		Ok((condition, params))
 	}
@@ -325,12 +320,11 @@ impl ConnectionQuery {
 			return Ok(Flag::Known(false));
 		}
 		if has_before && !has_first {
-			let (bound, params) = self.bound(false)?;
+			let (beyond, params) = self.beyond(false)?;
 			let sql = format!(
-				"SELECT EXISTS (SELECT 1 FROM {} AS t {} AND {})",
+				"SELECT EXISTS (SELECT 1 FROM {} AS t {} AND {beyond})",
 				self.from,
-				where_prefix(&self.base),
-				self.beyond(&bound)
+				where_prefix(&self.base)
 			);
 			return Ok(Flag::Query(sql, params.into_vec()));
 		}
@@ -360,12 +354,11 @@ impl ConnectionQuery {
 			return Ok(Flag::Known(false));
 		}
 		if has_after && !has_last {
-			let (bound, params) = self.bound(true)?;
+			let (beyond, params) = self.beyond(true)?;
 			let sql = format!(
-				"SELECT EXISTS (SELECT 1 FROM {} AS t {} AND {})",
+				"SELECT EXISTS (SELECT 1 FROM {} AS t {} AND {beyond})",
 				self.from,
-				where_prefix(&self.base),
-				self.beyond(&bound)
+				where_prefix(&self.base)
 			);
 			return Ok(Flag::Query(sql, params.into_vec()));
 		}
@@ -593,17 +586,27 @@ mod tests {
 		ordering
 	}
 
-	/// What lies beyond a cursor includes the rows it cannot tell about, when a term can be `NULL`.
+	/// What lies beyond a cursor includes the rows it cannot tell about, when a term can be `NULL`:
+	/// the condition says where the NULLs are, so that an index can serve it, and is not the
+	/// negation of the other one.
 	#[test]
-	fn the_rows_beyond_a_cursor_include_those_it_cannot_tell_about() {
+	fn the_rows_beyond_a_cursor_say_where_the_nulls_are() {
 		let mut ordering = ordering();
 		ordering.terms[0].nullable = true;
 		let mut a = args();
 		a.before = Some(cursor("b"));
-		let Flag::Query(sql, _) = query_over(a, ordering).has_next_page(2).unwrap() else {
+		let Flag::Query(sql, params) = query_over(a, ordering).has_next_page(2).unwrap() else {
 			panic!()
 		};
-		assert!(sql.contains(") IS NOT TRUE)") && !sql.contains("AND NOT ("), "{sql}");
+		assert!(!sql.contains("NOT TRUE") && !sql.contains("AND NOT ("), "{sql}");
+		// At the cursor, or after it, and the NULLs come after every value.
+		assert!(
+			sql.ends_with(
+				r#"AND ((('primary_key_asc') IS DISTINCT FROM ($3)) OR (((t."_id" > $2 OR t."_id" IS NULL) OR (t."_id" = $2 AND true)))))"#
+			),
+			"{sql}"
+		);
+		assert_eq!(params.len(), 3);
 	}
 
 	#[test]

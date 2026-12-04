@@ -537,11 +537,12 @@ pub fn is_graphql_name(name: &str) -> bool {
 	is_name(name) && !name.starts_with("__")
 }
 
-/// Whether `name` is the name of a value of an enum. The `__` prefix is not reserved here:
-/// the reference makes `__1_ASC` of the column `1`, and so does this service.
-/// `true`, `false` and `null` are not enum values.
+/// Whether `name` is the name of a value of an enum: a GraphQL name that is not `true`, `false` or
+/// `null`. The `__` prefix is reserved here too: graphql-js refuses a value that starts with it
+/// when it validates the schema, so a client that does (GraphiQL, a code generator) could not use
+/// this one. The reference makes `__1_ASC` of the column `1`, and does not start.
 pub fn is_enum_value_name(name: &str) -> bool {
-	is_name(name) && !matches!(name, "true" | "false" | "null")
+	is_graphql_name(name) && !matches!(name, "true" | "false" | "null")
 }
 
 /// The grammar of a GraphQL `Name`.

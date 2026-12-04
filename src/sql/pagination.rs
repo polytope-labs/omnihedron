@@ -216,72 +216,124 @@ pub fn cursor_condition(
 	is_after: bool,
 	params: &mut Params,
 ) -> Result<String> {
-	if !ordering.unique {
-		bail!(
-			"The order supplied is not unique, so before/after cursors cannot be used. Please \
-			 ensure the supplied order includes all the columns from the primary key or a unique \
-			 constraint."
-		);
-	}
-
-	let Value::Array(parts) = cursor else { bail!(INVALID_CURSOR) };
-	let Some((values, prefixes)) = parts.split_last() else { return Ok("false".to_string()) };
-	let Value::Array(values) = values else { return Ok("false".to_string()) };
-	if prefixes.len() != ordering.prefix.len() {
+	let Some(cursor) = ParsedCursor::new(ordering, cursor, params)? else {
 		return Ok("false".to_string());
+	};
+	let filter = cursor.beyond(ordering, is_after, false);
+	Ok(format!("(({}) AND ({filter}))", cursor.same_ordering))
+}
+
+/// The rows [`cursor_condition`] does not keep: those at the cursor, and those beyond it in the
+/// other direction. For a page flag, which asks whether there is such a row.
+///
+/// `NOT` of the condition would do for a term that cannot be NULL, and PostgreSQL turns it into a
+/// range. For a term that can be, the condition is NULL for a row whose value is NULL, and `NOT`
+/// of it is not true; `IS NOT TRUE` keeps those rows but gives the planner nothing to find them
+/// by. So this is its own condition, the cursor read the other way and a tie included, with the
+/// NULLs placed as the `ORDER BY` places them.
+pub fn cursor_complement(
+	ordering: &Ordering,
+	cursor: &Value,
+	is_after: bool,
+	params: &mut Params,
+) -> Result<String> {
+	// A cursor that keeps no row has every row on its other side.
+	let Some(cursor) = ParsedCursor::new(ordering, cursor, params)? else {
+		return Ok("true".to_string());
+	};
+	let filter = cursor.beyond(ordering, !is_after, true);
+	// The prefixes may hold NULL, which `<>` would not tell from a match.
+	Ok(format!("(({}) OR ({filter}))", cursor.other_ordering))
+}
+
+/// A cursor read against an ordering: what is bound, and how to say the cursor was made under
+/// another ordering.
+struct ParsedCursor {
+	/// One placeholder for each term; `None` for a NULL, which is written into the condition.
+	placeholders: Vec<Option<String>>,
+	/// `(prefix) = (the cursor's prefix)`: true for a cursor made under this ordering.
+	same_ordering: String,
+	/// `(prefix) IS DISTINCT FROM (the cursor's prefix)`: its negation, that holds for a NULL too.
+	other_ordering: String,
+}
+
+impl ParsedCursor {
+	/// `None` for a cursor that matches nothing: one that is not an array of an ordering's
+	/// prefixes and values, or that holds fewer values than the ordering has terms. Values past
+	/// the last term are ignored, and only referenced ones are bound.
+	fn new(ordering: &Ordering, cursor: &Value, params: &mut Params) -> Result<Option<Self>> {
+		if !ordering.unique {
+			bail!(
+				"The order supplied is not unique, so before/after cursors cannot be used. Please \
+				 ensure the supplied order includes all the columns from the primary key or a \
+				 unique constraint."
+			);
+		}
+
+		let Value::Array(parts) = cursor else { bail!(INVALID_CURSOR) };
+		let Some((values, prefixes)) = parts.split_last() else { return Ok(None) };
+		let Value::Array(values) = values else { return Ok(None) };
+		if prefixes.len() != ordering.prefix.len() || values.len() < ordering.terms.len() {
+			return Ok(None);
+		}
+
+		// A `null` is not bound: a bound null has the type of text, which no other type accepts,
+		// and the condition is written for it.
+		let placeholders = values
+			.iter()
+			.take(ordering.terms.len())
+			.map(|v| match cursor_param(v) {
+				Value::Null => None,
+				param => Some(params.push(param)),
+			})
+			.collect();
+
+		let own: Vec<String> =
+			ordering.prefix.iter().map(|p| format!("'{}'", p.replace('\'', "''"))).collect();
+		let theirs: Vec<String> = prefixes
+			.iter()
+			.map(|p| match cursor_param(p) {
+				Value::Null => "NULL".to_string(),
+				param => params.push(param),
+			})
+			.collect();
+		let (own, theirs) = (own.join(", "), theirs.join(", "));
+		Ok(Some(ParsedCursor {
+			placeholders,
+			same_ordering: format!("({own}) = ({theirs})"),
+			other_ordering: format!("({own}) IS DISTINCT FROM ({theirs})"),
+		}))
 	}
 
-	// A cursor made under this ordering holds a value for every term; one that holds fewer is
-	// not one, and matches nothing. Values past the last term are ignored, and only referenced
-	// ones are bound. A `null` is not bound: a bound null has the type of text, which no other
-	// type accepts, and the condition is written for it.
-	if values.len() < ordering.terms.len() {
-		return Ok("false".to_string());
+	/// The rows beyond the cursor when it looks after (`is_after`) or before; with `at`, the row
+	/// the cursor stands on is one of them.
+	fn beyond(&self, ordering: &Ordering, is_after: bool, at: bool) -> String {
+		let mut filter = at.to_string();
+		for (term, placeholder) in ordering.terms.iter().zip(&self.placeholders).rev() {
+			let expr = &term.expr;
+			// The NULLs lie beyond the other values, in the direction the cursor looks, when the
+			// ordering puts them last and the cursor looks forward, or first and it looks back.
+			let nulls_beyond = term.places_nulls_first() != is_after;
+			let (beyond, tie) = match placeholder {
+				Some(value) => {
+					let op = if term.ascending == is_after { ">" } else { "<" };
+					let nulls = if term.nullable && nulls_beyond {
+						format!(" OR {expr} IS NULL")
+					} else {
+						String::new()
+					};
+					(format!("{expr} {op} {value}{nulls}"), format!("{expr} = {value}"))
+				},
+				// From a NULL, the rows that are not NULL lie beyond when the NULLs do not.
+				None => (
+					if nulls_beyond { "false".to_string() } else { format!("{expr} IS NOT NULL") },
+					format!("{expr} IS NULL"),
+				),
+			};
+			filter = format!("(({beyond}) OR ({tie} AND {filter}))");
+		}
+		filter
 	}
-	let placeholders: Vec<Option<String>> = values
-		.iter()
-		.take(ordering.terms.len())
-		.map(|v| match cursor_param(v) {
-			Value::Null => None,
-			param => Some(params.push(param)),
-		})
-		.collect();
-
-	let mut filter = "false".to_string();
-	for (term, placeholder) in ordering.terms.iter().zip(&placeholders).rev() {
-		let expr = &term.expr;
-		// The NULLs lie beyond the other values, in the direction the cursor looks, when the
-		// ordering puts them last and the cursor looks forward, or first and it looks back.
-		let nulls_beyond = term.places_nulls_first() != is_after;
-		let (beyond, tie) = match placeholder {
-			Some(value) => {
-				let op = if term.ascending == is_after { ">" } else { "<" };
-				let nulls = if term.nullable && nulls_beyond {
-					format!(" OR {expr} IS NULL")
-				} else {
-					String::new()
-				};
-				(format!("{expr} {op} {value}{nulls}"), format!("{expr} = {value}"))
-			},
-			// From a NULL, the rows that are not NULL lie beyond when the NULLs do not.
-			None => (
-				if nulls_beyond { "false".to_string() } else { format!("{expr} IS NOT NULL") },
-				format!("{expr} IS NULL"),
-			),
-		};
-		filter = format!("(({beyond}) OR ({tie} AND {filter}))");
-	}
-
-	let own: Vec<String> =
-		ordering.prefix.iter().map(|p| format!("'{}'", p.replace('\'', "''"))).collect();
-	let theirs: Vec<String> = prefixes
-		.iter()
-		.map(|p| match cursor_param(p) {
-			Value::Null => "NULL".to_string(),
-			param => params.push(param),
-		})
-		.collect();
-	Ok(format!("((({}) = ({})) AND ({filter}))", own.join(", "), theirs.join(", ")))
 }
 
 #[cfg(test)]
@@ -499,6 +551,37 @@ mod tests {
 			condition(false, Some(false), true, json!(5)),
 			"((t.a < $1 OR t.a IS NULL) OR (t.a = $1 AND false))"
 		);
+	}
+
+	/// The rows a cursor does not keep, written out: the other direction with the tie included, and
+	/// the NULLs where the ordering puts them. No `NOT`, which an index cannot serve for a term
+	/// that can be NULL.
+	#[test]
+	fn the_complement_of_a_cursor_is_written_out() {
+		let complement = |ordering: &Ordering, cursor: Value, is_after: bool| {
+			let mut params = Params::default();
+			cursor_complement(ordering, &cursor, is_after, &mut params).unwrap()
+		};
+		let ascending = nullable(&[("t.a", true)], None);
+		// NULLs last: not after 5 is the smaller values, 5 itself, and no NULL.
+		assert_eq!(
+			complement(&ascending, json!(["x_asc", [5]]), true),
+			"((('x_asc') IS DISTINCT FROM ($2)) OR (((t.a < $1) OR (t.a = $1 AND true))))"
+		);
+		// Not before 5 is the greater values and the NULLs, and 5.
+		assert_eq!(
+			complement(&ascending, json!(["x_asc", [5]]), false),
+			"((('x_asc') IS DISTINCT FROM ($2)) OR (((t.a > $1 OR t.a IS NULL) OR (t.a = $1 AND true))))"
+		);
+		// Every value is before a NULL, which the other NULLs tie with.
+		assert_eq!(
+			complement(&ascending, json!(["x_asc", [null]]), true),
+			"((('x_asc') IS DISTINCT FROM ($1)) OR (((t.a IS NOT NULL) OR (t.a IS NULL AND true))))"
+		);
+		// A cursor that keeps no row (one with no prefix, or too few values) has every row on its
+		// other side.
+		assert_eq!(complement(&ascending, json!([[5]]), true), "true");
+		assert_eq!(complement(&ascending, json!(["x_asc", []]), true), "true");
 	}
 
 	/// A term that cannot be NULL keeps the plain range a key is served by an index with.

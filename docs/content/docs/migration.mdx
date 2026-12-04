@@ -109,7 +109,7 @@ Every flag of the TypeScript service is accepted with the same name, the same de
 | `--query-timeout` | `10000` | Statement timeout in ms |
 | `--max-connection` | `10` | PostgreSQL pool size |
 | `--indexer` | none | Indexer URL, used for `_metadata` when the schema has no metadata table |
-| `--dictionary-optimisation` | off | Treat any `orderBy` as unique, so no primary key is added to the `ORDER BY` |
+| `--dictionary-optimisation` | off | Treat any `orderBy` as unique, so no primary key is added to the `ORDER BY`. Cursors skip or repeat rows unless every column you order by is unique and `NOT NULL`. |
 | `--query-explain` | off | Log every GraphQL query and every SQL statement |
 | `--disable-hot-schema` | off | Do not reload the schema when the indexer changes it |
 | `--sl-keep-alive-interval` | `180000` | Keep-alive interval of the schema listener, in ms |
@@ -252,6 +252,7 @@ Here the TypeScript service has a defect that omnihedron does not copy.
 | Case | TypeScript | omnihedron |
 |---|---|---|
 | A `bigint` or `numeric` in a cursor that a double cannot hold exactly (above 2^53, or with more than 17 significant digits) | Rounded, so the next page repeats or skips the rows whose values differ beyond the digits kept | The digits, as text. A value a double does hold is a number, as in the TypeScript cursor, and a cursor with numbers is accepted as input. |
+| A unique column that can hold `NULL`, in `orderBy` | Taken to identify a row, so no key is added to the order: the rows among the `NULL`s are in no fixed order, and a cursor on one of them skips the others | Identifies a row only when the database says `NOT NULL` (a `@notNull` tag does not count): otherwise the key is added, as for a column that is not unique |
 | A `NULL` in an `orderBy` column, and a cursor | The cursor is compared with `NULL`, which is never true: the page after a row whose value is `NULL` is empty, and the rows that come after the first `NULL` are left out of a walk | The `NULL`s are placed as the `ORDER BY` places them (last when ascending, first when descending, or as `orderByNull` says). Paging forwards or backwards visits every row exactly once. |
 | `last` with `orderByNull` over a column that holds `NULL`s | Reverses the order and keeps the `NULLS FIRST` or `NULLS LAST` as written, so `last: 2` returns the two rows before the `NULL`s, not the last two | The reverse of an order places the `NULL`s at the other end too: `last: 2` returns the last two rows |
 | A whole number from 2^53 to 2^64 in a `JSON` value | Rounded to a double | Exact digits. Above 2^64 it is a double here too. |
@@ -325,7 +326,7 @@ SubQuery never generates these. omnihedron logs a warning at startup when it mee
 | Composite foreign keys | The relation is skipped, with a warning |
 | Composite types (`CREATE TYPE … AS (…)`) | A column of such a type is not exposed. The reference makes an object type of it. |
 | Enum types whose name or labels are not GraphQL names (`in-progress`, `2xx`, `true`) | The enum is left out and its columns are read as text, with a warning. The reference does not start. |
-| Tables and columns whose names GraphQL cannot hold (`名前`) | Left out, with a warning. A table with no column to show is left out too. The reference does not start. |
+| Tables and columns whose names GraphQL cannot hold (`名前`), and a column that starts with a digit (`24h_volume`: its `orderBy` and `groupBy` values would start with `__`, which GraphQL reserves) | Left out, with a warning. A table with no column to show is left out too. The reference does not start. |
 | Two tables, or a table and an enum, that make one type name (`balance` and `balances` are both `Balance`, a table `nodes` is the `Node` interface, `cursors` is `Cursor`) | Does not start: `A type naming conflict has occurred`. In 1.0.16 the later one replaced the first's types, and `{ balances { nodes { x } } }` read one table through the fields of the other. | The first by name keeps the name, the later one is left out, with a warning that names both. Built-in types and enums come before tables. |
 | A key column that is named like the historical argument (`blockHeight`, `timestamp`) | The argument replaces the key's | The lookup is left out, with a warning |
 | A junction table with a column named `node` or `cursor`, or a tag `@foreignFieldName node` | The many-to-many edge type fails: a panic in 1.x and in 2.0.0 before this change | The field that would repeat the name of an edge field is left out, with a warning |
