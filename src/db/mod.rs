@@ -798,6 +798,27 @@ mod tests {
 		closed(&pool).await;
 	}
 
+	/// A connection that is to be closed is waited for first: its backend may still run a
+	/// statement, and the pool must not open another in its place until that one is over.
+	#[tokio::test]
+	async fn a_connection_to_close_is_waited_for_while_its_statement_runs() {
+		let Some(pool) = pool::database_pool(1).await else { return };
+		let client = RequestClient::new(&pool);
+		client.query_one("SELECT 1", &[]).await.unwrap();
+		// A statement abandoned while it is prepared, then one abandoned while it runs.
+		tokio::select! {
+			biased;
+			_ = client.query("SELECT 4 AS abandoned", &[]) => panic!("answered in one poll"),
+			() = std::future::ready(()) => {},
+		}
+		let slow = client.query("SELECT pg_sleep(1)", &[]);
+		assert!(tokio::time::timeout(Duration::from_millis(200), slow).await.is_err());
+		drop(client);
+		tokio::time::sleep(Duration::from_millis(200)).await;
+		assert_eq!(pool.status().size, 1, "closed while its statement ran");
+		closed(&pool).await;
+	}
+
 	/// Wait until the pool has closed its one connection: it is closed once it is idle, and never
 	/// given back.
 	async fn closed(pool: &deadpool_postgres::Pool) {

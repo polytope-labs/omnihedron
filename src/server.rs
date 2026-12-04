@@ -76,6 +76,9 @@ pub struct AppState {
 	pub schema: SharedSchema,
 	pub cfg: Arc<Config>,
 	pub pool: Arc<deadpool_postgres::Pool>,
+	/// Where the schema is read: the primary. It is `pool` itself unless requests read a replica
+	/// (`DB_HOST_READ`).
+	pub schema_pool: Arc<deadpool_postgres::Pool>,
 	/// Prometheus metrics handle, present only when `--metrics` is enabled.
 	pub metrics_handle: Option<metrics_exporter_prometheus::PrometheusHandle>,
 	/// Schema state for health check depth.
@@ -141,6 +144,26 @@ async fn probe_database(
 	{
 		Ok(Ok(count)) => Probe::Answered(count),
 		_ => Probe::Down,
+	}
+}
+
+/// The number of tables to compare with the schema's, when the database answered: those of the
+/// host the schema is read on. With a replica that is the primary, which is asked apart: the
+/// replica has other tables while it is behind, and a reload, which reads the primary, would find
+/// nothing to do. `None` when that host did not say.
+async fn tables_of_the_schema(
+	state: &AppState,
+	found: &Probe,
+	deadline: tokio::time::Instant,
+) -> Option<usize> {
+	let Probe::Answered(count) = found else { return None };
+	if Arc::ptr_eq(&state.pool, &state.schema_pool) {
+		return Some(*count);
+	}
+	let schema = &state.schema_state.schema_name;
+	match probe_database(&state.schema_pool, schema, deadline).await {
+		Probe::Answered(count) => Some(count),
+		_ => None,
 	}
 }
 
@@ -607,7 +630,7 @@ async fn health_handler(State(state): State<AppState>) -> Response {
 			let found = probe_database(&state.pool, &schema_state.schema_name, deadline).await;
 			Checked {
 				up: matches!(found, Probe::Answered(_)),
-				tables: if let Probe::Answered(count) = found { Some(count) } else { None },
+				tables: tables_of_the_schema(&state, &found, deadline).await,
 				pool_busy: matches!(found, Probe::PoolBusy),
 				latency_ms: started.elapsed().as_secs_f64() * 1000.0,
 			}
@@ -622,7 +645,7 @@ async fn health_handler(State(state): State<AppState>) -> Response {
 			"the last reload failed ({} attempts since {}); the log has why",
 			stale.attempts, stale.since
 		)),
-		(None, Some(now)) if now != reload.table_count && schema_state.counts_its_own_tables() => {
+		(None, Some(now)) if now != reload.table_count => {
 			// Nothing announced it, and nothing else will: a migration that sent no notification.
 			schema_state.out_of_date();
 			Some(format!(
@@ -855,10 +878,12 @@ mod tests {
 			.finish()
 			.unwrap();
 		let cfg = Arc::new(*cfg);
+		let pool = Arc::new(crate::db::unreachable_pool(10));
 		let state = AppState {
 			schema: Arc::new(RwLock::new(schema)),
 			cfg: cfg.clone(),
-			pool: Arc::new(crate::db::unreachable_pool(10)),
+			pool: pool.clone(),
+			schema_pool: pool,
 			metrics_handle: None,
 			schema_state: Arc::new(SchemaState::new("t".into(), 0)),
 			shutting_down: Default::default(),
@@ -1377,6 +1402,29 @@ mod tests {
 		assert_eq!(body["status"], "healthy");
 	}
 
+	/// With a replica the tables that are compared with the schema's are the primary's, where the
+	/// schema is read: the replica's differ while it is behind.
+	#[tokio::test]
+	async fn the_tables_of_the_schema_are_counted_where_the_schema_is_read() {
+		let Some(pool) = crate::db::pool::database_pool(1).await else { return };
+		let (_, mut state) = app_state(&[]);
+		state.pool = Arc::new(pool);
+		state.schema_pool = state.pool.clone();
+		let deadline = || tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+		// No replica: the count that was read is the one.
+		let found = Probe::Answered(7);
+		assert_eq!(tables_of_the_schema(&state, &found, deadline()).await, Some(7));
+		assert_eq!(tables_of_the_schema(&state, &Probe::Down, deadline()).await, None);
+
+		// A replica: the primary is asked, and the replica's count is not used. This primary
+		// cannot be reached, so nothing is known.
+		state.schema_pool = Arc::new(crate::db::unreachable_pool(1));
+		assert_eq!(tables_of_the_schema(&state, &found, deadline()).await, None);
+		// And this one answers, with the tables of a schema it does not have.
+		state.schema_pool = Arc::new(crate::db::pool::database_pool(1).await.unwrap());
+		assert_eq!(tables_of_the_schema(&state, &found, deadline()).await, Some(0));
+	}
+
 	/// A database with other tables than the schema was built from is stale, and nothing else will
 	/// say so (a migration that sent no notification): `/health` has the schema reloaded.
 	#[tokio::test]
@@ -1398,16 +1446,5 @@ mod tests {
 		assert!(body["checks"]["schema"]["staleReason"].as_str().unwrap().contains("7 tables"));
 		let waiting = tokio::time::timeout(std::time::Duration::from_millis(500), dirty.notified());
 		assert!(waiting.await.is_ok(), "no reload was asked for");
-
-		// With a replica the count is the replica's, and the schema is the primary's: while the
-		// replica is behind they differ, and a reload would read the primary and find nothing.
-		let (_, mut state) = app_state(&[]);
-		state.schema_state = Arc::new(SchemaState::new("t".into(), 0).with_replica());
-		state.schema_state.hot_reload(dirty.clone());
-		state.schema_state.listening(true);
-		let (_, body) = health_with(build_router(state.clone()), &state, answered(7)).await;
-		assert_eq!(body["checks"]["schema"]["status"], "current", "{body}");
-		let waiting = tokio::time::timeout(std::time::Duration::from_millis(50), dirty.notified());
-		assert!(waiting.await.is_err(), "a reload was asked for by the count of a replica");
 	}
 }

@@ -643,6 +643,7 @@ mod tests {
 			let state = AppState {
 				schema: Arc::new(tokio::sync::RwLock::new(schema)),
 				cfg: cfg.clone(),
+				schema_pool: pool.clone(),
 				pool,
 				metrics_handle: None,
 				schema_state: Arc::new(SchemaState::new("t".into(), 0)),
