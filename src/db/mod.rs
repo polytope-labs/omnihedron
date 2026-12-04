@@ -27,7 +27,10 @@ pub mod pool;
 pub mod schema_discovery;
 pub mod stmt_cache;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+	Arc,
+	atomic::{AtomicUsize, Ordering},
+};
 
 pub use pool::create_pool;
 #[cfg(test)]
@@ -92,8 +95,9 @@ pub struct RequestClient {
 	source: Source,
 	/// The statements run since the request began, or since the last [`Self::reset`]. A client may
 	/// run `limit`: every nested connection costs one per parent row, and the timeout of a
-	/// statement does not bound their sum.
-	statements: AtomicUsize,
+	/// statement does not bound their sum. The operations of a batch count on one: see
+	/// [`Self::counting_on`].
+	statements: Arc<AtomicUsize>,
 	limit: usize,
 	/// `--query-explain`: log every statement before it runs.
 	explain: bool,
@@ -252,7 +256,14 @@ impl RequestClient {
 	}
 
 	fn of(source: Source, explain: bool) -> Self {
-		Self { source, statements: AtomicUsize::new(0), limit: MAX_STATEMENTS, explain }
+		Self { source, statements: Arc::default(), limit: MAX_STATEMENTS, explain }
+	}
+
+	/// Count the statements on `statements`, which the clients of one request share: a batch is
+	/// one request, and the bound is on all of its operations together.
+	pub fn counting_on(mut self, statements: Arc<AtomicUsize>) -> Self {
+		self.statements = statements;
+		self
 	}
 
 	/// Start counting again: the client serves the next event of a subscription, which has its

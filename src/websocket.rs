@@ -273,7 +273,7 @@ impl SocketExecutor {
 	/// and a deadline.
 	fn once(&self, prepared: Prepared, slot: Slot) -> BoxStream<'static, Response> {
 		let Prepared { request, state, .. } = prepared;
-		let request = with_database(request, &self.pool, self.cfg.query_explain);
+		let request = with_database(request, &self.pool, self.cfg.query_explain, Arc::default());
 		let (schema, cfg) = (self.schema.clone(), self.cfg.clone());
 		let deadline = Instant::now() + cfg.request_deadline();
 		futures_util::stream::once(async move {

@@ -157,7 +157,8 @@ Limits on one request
   statement runs, so one that is refused, or asks nothing of the database, never waits for one.
 - A request runs at most 10,000 statements, then fails the fields that ask for more with
   `The request ran more than 10000 statements.` Every nested connection costs a statement for each
-  of its parents. The TypeScript service runs one statement for each root field.
+  of its parents, and the operations of a batch count together. The TypeScript service runs one
+  statement for each root field.
 - A request resolves at most 500,000 argument values, the arguments of a field counted once for
   every row it is read under: a large `filter` on a nested connection was held once for each
   parent row, gigabytes for one small request. A response lists the first 1,000 errors of fields

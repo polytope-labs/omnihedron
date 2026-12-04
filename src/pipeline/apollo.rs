@@ -23,7 +23,10 @@
 
 use std::{
 	collections::{BTreeMap, HashMap},
-	sync::{Arc, Mutex, PoisonError, atomic::Ordering},
+	sync::{
+		Arc, Mutex, PoisonError,
+		atomic::{AtomicUsize, Ordering},
+	},
 };
 
 use async_graphql::{
@@ -284,8 +287,10 @@ pub async fn run_http_query(ctx: &Ctx<'_>, method: &Method, payload: Json) -> Re
 		},
 	}
 
-	// The operations of a request share one deadline.
-	let deadline = tokio::time::Instant::now() + ctx.cfg.request_deadline();
+	let shared = &Shared {
+		deadline: tokio::time::Instant::now() + ctx.cfg.request_deadline(),
+		statements: Arc::default(),
+	};
 
 	if let Json::Array(items) = payload {
 		let mut requests = Vec::with_capacity(items.len());
@@ -303,7 +308,7 @@ pub async fn run_http_query(ctx: &Ctx<'_>, method: &Method, payload: Json) -> Re
 			.map(|params| {
 				let headers = &headers;
 				async move {
-					let done = process(ctx, params, true, method, deadline).await;
+					let done = process(ctx, params, true, method, shared).await;
 					let mut merged = headers.lock().expect("batch headers lock");
 					for (name, value) in done.headers {
 						merged.retain(|(n, _)| *n != name);
@@ -328,7 +333,7 @@ pub async fn run_http_query(ctx: &Ctx<'_>, method: &Method, payload: Json) -> Re
 		Ok(p) => p,
 		Err(reply) => return reply,
 	};
-	let done = process(ctx, params, false, method, deadline).await;
+	let done = process(ctx, params, false, method, shared).await;
 	let status = done.status.unwrap_or(if done.data.is_none() { 400 } else { 200 });
 	let mut reply = if done.data.is_none() && !done.errors.is_empty() {
 		Reply::errors(status, &done.errors, done.headers)
@@ -349,6 +354,15 @@ fn batch_width(ctx: &Ctx<'_>) -> usize {
 	ctx.pool.map_or(MOST, |pool| (pool.status().max_size / 2).clamp(1, MOST))
 }
 
+/// What the operations of one HTTP request share. A batch is one request: what bounds a request
+/// bounds all of its operations together.
+struct Shared {
+	/// When the request is dropped, wherever it is.
+	deadline: tokio::time::Instant,
+	/// The statements it has run, of which it may run [`crate::db::MAX_STATEMENTS`].
+	statements: Arc<AtomicUsize>,
+}
+
 /// The outcome of one operation.
 struct Processed {
 	errors: Vec<ServerError>,
@@ -366,12 +380,12 @@ async fn process(
 	params: Params,
 	batched: bool,
 	method: &Method,
-	deadline: tokio::time::Instant,
+	shared: &Shared,
 ) -> Processed {
 	let mut complexity: Option<usize> = None;
 	let mut headers: Vec<(&'static str, String)> = Vec::new();
 	let outcome =
-		process_inner(ctx, params, batched, method, deadline, &mut complexity, &mut headers).await;
+		process_inner(ctx, params, batched, method, shared, &mut complexity, &mut headers).await;
 
 	// The complexity plugin's `willSendResponse`: runs for every response, with `undefined` when
 	// the operation never got far enough to be measured.
@@ -414,7 +428,7 @@ async fn process_inner(
 	params: Params,
 	batched: bool,
 	method: &Method,
-	deadline: tokio::time::Instant,
+	shared: &Shared,
 	complexity: &mut Option<usize>,
 	headers: &mut Vec<(&'static str, String)>,
 ) -> Outcome {
@@ -480,13 +494,14 @@ async fn process_inner(
 	// Without a pool (tests with a schema that never touches the database) there is nothing to
 	// hand the resolvers.
 	let request = match ctx.pool {
-		Some(pool) => with_database(request, pool, ctx.cfg.query_explain),
+		Some(pool) =>
+			with_database(request, pool, ctx.cfg.query_explain, shared.statements.clone()),
 		None => request,
 	};
 	// Past the deadline the operation is dropped, wherever it is: waiting for a connection or for
 	// a statement. A statement already sent runs on until PostgreSQL's statement timeout ends it,
 	// and its connection goes back to the pool and serves the next request after it.
-	let execution = tokio::time::timeout_at(deadline, ctx.schema.execute(request)).await;
+	let execution = tokio::time::timeout_at(shared.deadline, ctx.schema.execute(request)).await;
 
 	*complexity = *state.complexity.lock().expect("complexity lock");
 	if state.hooks_passed.load(Ordering::Acquire) &&
@@ -673,14 +688,17 @@ pub fn prepare(
 }
 
 /// What an operation reads the database through: one connection for all of it, which the first
-/// statement takes from the pool, and a bound on its statements. The loader of relations runs its
-/// statements on the same connection.
+/// statement takes from the pool, and a bound on the statements counted on `statements`, which
+/// the operations of a batch share. The loader of relations runs its statements on the same
+/// connection.
 pub fn with_database(
 	request: GqlRequest,
 	pool: &deadpool_postgres::Pool,
 	explain: bool,
+	statements: Arc<AtomicUsize>,
 ) -> GqlRequest {
-	let client = Arc::new(crate::db::RequestClient::with_explain(pool, explain));
+	let client = crate::db::RequestClient::with_explain(pool, explain).counting_on(statements);
+	let client = Arc::new(client);
 	let loader = async_graphql::dataloader::DataLoader::new(
 		RelationLoader::new(client.clone()),
 		tokio::spawn,
@@ -1517,6 +1535,28 @@ mod tests {
 		assert_eq!(items[0], json!({ "data": { "ok": 1 } }));
 		assert!(items[1]["errors"][0]["message"].as_str().unwrap().contains("did not finish"));
 		assert_eq!(items[2], json!({ "data": { "slow": 2 } }));
+	}
+
+	/// A batch is one request: its operations run the statements of one between them.
+	#[tokio::test]
+	async fn the_items_of_a_batch_share_one_bound_on_statements() {
+		let Some(pool) = crate::db::pool::database_pool(4).await else { return };
+		// Three operations of 4,000 statements each.
+		let fields: String = (0..4_000).map(|i| format!("a{i}: db ")).collect();
+		let batch = json!(vec![json!({ "query": format!("{{ {fields} }}") }); 3]);
+		let r = run_with_pool(&pool, batch).await;
+		let items = r.body.as_array().unwrap();
+		let ran = |item: &Json| {
+			item["data"].as_object().unwrap().values().filter(|v| **v == json!(1)).count()
+		};
+		assert_eq!(items.iter().map(ran).sum::<usize>(), crate::db::MAX_STATEMENTS);
+		let refused = items
+			.iter()
+			.flat_map(|item| item["errors"].as_array().cloned().unwrap_or_default())
+			.any(|e| {
+				e["message"] == "statement failed: The request ran more than 10000 statements."
+			});
+		assert!(refused, "{}", &r.text[..r.text.len().min(400)]);
 	}
 
 	/// How many operations of a batch ran at the same time.
