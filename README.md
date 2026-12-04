@@ -1,18 +1,22 @@
 # omnihedron
 
-A high-performance Rust reimplementation of [`@subql/query`](https://github.com/subquery/subql/tree/main/packages/query) — the GraphQL query service for SubQuery Network indexers.
+A GraphQL server for PostgreSQL, written in Rust, that follows [PostGraphile](https://www.graphile.org/postgraphile/).
 
-The original TypeScript service uses [PostGraphile](https://www.graphile.org/postgraphile/) to auto-generate a full GraphQL API from a live PostgreSQL schema at runtime. This port replicates that behaviour entirely in Rust, producing an identical external API while handling high concurrent load across all CPU cores.
+omnihedron reads a PostgreSQL schema when it starts and serves a GraphQL API for it: connections with cursors, filters, ordering, aggregates, relations, full-text search and subscriptions. The schema it builds and the answers it gives are those of PostGraphile 4 and the plugins listed [below](#key-design-points). A client written for such an API needs no change.
 
-It is a drop-in replacement: the same command line, the same environment variables, the same schema, the same answers. See the [migration guide](docs/content/docs/migration.mdx) for the short list of differences, and for upgrading from omnihedron 1.x.
+It is built for the databases that indexers write: it serves Omniplex and [SubQuery](https://subquery.network/) databases. On top of PostGraphile it has what those need: history by block height, `_metadata`, and a schema that reloads when the indexer changes it.
+
+It began as a replacement for SubQuery's [`@subql/query`](https://github.com/subquery/subql/tree/main/packages/query), which is PostGraphile with a set of plugins. So it also takes that service's command line and environment variables, and drops in where that service ran. The [migration guide](docs/content/docs/migration.mdx) has the short list of differences, and what changes for clients of omnihedron 1.x.
+
+It is not all of PostGraphile. It is read-only: queries and subscriptions, no mutations. It exposes no SQL functions other than full-text search functions.
 
 ---
 
 ## Why Rust?
 
-The TypeScript service is single-threaded. Under high query concurrency the Node.js event loop saturates and the process becomes the bottleneck — even when PostgreSQL has capacity to spare.
+PostGraphile runs on Node.js, on one thread. Under high query concurrency the event loop saturates and the process becomes the bottleneck — even when PostgreSQL has capacity to spare.
 
-This Rust implementation:
+omnihedron:
 - Dispatches work across all CPU cores via [Tokio](https://tokio.rs/)
 - Has no garbage collector pauses or JIT deoptimisations
 - Maintains stable throughput at tens of thousands of concurrent connections
@@ -22,11 +26,11 @@ This Rust implementation:
 
 ## Benchmarks
 
-Measured against a real SubQuery testnet database (47 tables, 9 enum types). Both services connect to the same PostgreSQL instance. 10,000 requests per test, complex GraphQL queries (not just metadata).
+Measured against a real indexer database (a SubQuery testnet: 47 tables, 9 enum types). "PostGraphile" in these tables is PostGraphile 4 on Node.js as `@subql/query` runs it. Both services connect to the same PostgreSQL instance. 10,000 requests per test, complex GraphQL queries (not just metadata).
 
 ### Throughput (req/sec) — 10,000 requests, complex queries
 
-| Concurrency | Query | Rust | TypeScript | Speedup |
+| Concurrency | Query | omnihedron | PostGraphile | Speedup |
 |---|---|---|---|---|
 | 100 | Filtered connection (20 rows) | 2,610 | 411 | 6.4x |
 | 100 | Nested relations | 5,807 | 656 | 8.8x |
@@ -44,7 +48,7 @@ Measured against a real SubQuery testnet database (47 tables, 9 enum types). Bot
 
 ### p99 Tail Latency
 
-| Concurrency | Query | Rust p99 | TS p99 |
+| Concurrency | Query | omnihedron p99 | PostGraphile p99 |
 |---|---|---|---|
 | 100 | Filtered connection | 101ms | 1,961ms |
 | 100 | Nested relations | 94ms | 1,031ms |
@@ -54,11 +58,11 @@ Measured against a real SubQuery testnet database (47 tables, 9 enum types). Bot
 
 **Key observations:**
 
-- **Rust is 6-12x faster** on query-heavy workloads (filters, relations, large results)
-- **Selective aggregates** — only computes requested aggregates in SQL, making simple aggregates 13x faster than TS
-- **TS collapses at ~5,000 concurrent connections** (Node.js event loop saturation)
-- **Rust maintains stable throughput** up to 10,000+ concurrent connections
-- **Rust p99 stays under 2s** at 5,000 concurrency; TS hits 30s timeout
+- **omnihedron is 6-12x faster** on query-heavy workloads (filters, relations, large results)
+- **Selective aggregates** — only computes requested aggregates in SQL, making simple aggregates 13x faster than PostGraphile
+- **PostGraphile collapses at ~5,000 concurrent connections** (Node.js event loop saturation)
+- **omnihedron maintains stable throughput** up to 10,000+ concurrent connections
+- **omnihedron p99 stays under 2s** at 5,000 concurrency; PostGraphile hits the 30s timeout
 
 > Benchmarks run on a 128-core machine. Both services used a pool of 10 PostgreSQL connections (default). Run `cargo build --release --bin bench && ./target/release/bench --help` to reproduce.
 
@@ -72,19 +76,19 @@ Measured on the same machine using `/proc/{pid}/status` (RSS = resident physical
 
 | Service | RSS |
 |---|---|
-| Rust (8 worker threads) | **21 MB** |
-| TypeScript | 167 MB |
+| omnihedron (8 worker threads) | **21 MB** |
+| PostGraphile (Node.js) | 167 MB |
 
 ### Peak under load (concurrency=500, 3,000 requests)
 
 | Service | Peak RSS | Growth from idle |
 |---|---|---|
-| Rust (8 worker threads) | **47 MB** | +26 MB |
-| TypeScript | 408 MB | +241 MB (2.4x) |
+| omnihedron (8 worker threads) | **47 MB** | +26 MB |
+| PostGraphile (Node.js) | 408 MB | +241 MB (2.4x) |
 
-**Rust uses ~8.7x less memory under load than TypeScript.**
+**omnihedron uses ~8.7x less memory under load.**
 
-TypeScript's memory grows significantly under load due to V8 heap expansion — the GC allows the heap to balloon as live objects accumulate. Rust's memory grows only by the working set of in-flight requests (async task state + query buffers) and stays flat once the pool of worker stacks is warm.
+The memory of the Node.js process grows significantly under load due to V8 heap expansion — the GC allows the heap to balloon as live objects accumulate. omnihedron's memory grows only by the working set of in-flight requests (async task state + query buffers) and stays flat once the pool of worker stacks is warm.
 
 ### About thread count and memory
 
@@ -99,11 +103,11 @@ For a PostgreSQL-bound service with a pool of 10 connections, 8–16 worker thre
 
 ---
 
-## API Compatibility
+## Compatibility with PostGraphile
 
-The Rust service answers like the TypeScript/PostGraphile service: the same schema, the same rows in the same order, the same cursors, the same errors.
+omnihedron answers like PostGraphile: the same schema, the same rows in the same order, the same cursors, the same errors.
 
-This is checked on every CI run. The `tests/parity_*.rs` tests send the same request to both live services and require the same answer. `tests/parity_schema.rs` introspects both and compares every type, field, argument, default value and enum value. An intended difference must be listed there with its reason.
+This is checked on every CI run, against PostGraphile itself. The reference is the `@subql/query` service, which is PostGraphile 4 with the plugins listed [below](#key-design-points). The `tests/parity_*.rs` tests send the same request to both live services and require the same answer. `tests/parity_schema.rs` introspects both and compares every type, field, argument, default value and enum value. An intended difference must be listed there with its reason.
 
 For every table in the PostgreSQL schema, the service generates:
 
@@ -137,7 +141,7 @@ The [API reference](docs/content/docs/api-reference.mdx) has an example of every
 ## Architecture
 
 ```
-PostgreSQL introspection (information_schema + pg_catalog)
+PostgreSQL introspection (pg_catalog)
          │
          ▼
    Schema builder  ──→  async-graphql dynamic schema
@@ -170,9 +174,9 @@ PostgreSQL introspection (information_schema + pg_catalog)
 
 **Dynamic schema** — `async-graphql`'s `dynamic` module builds the entire GraphQL schema at runtime from PostgreSQL introspection. No code generation, no compile-time schema.
 
-**Ports of the TypeScript stack** — each part of the API is a port of the plugin the TypeScript service uses for it: PostGraphile's connection and cursor SQL, `postgraphile-plugin-connection-filter`, `@graphile/pg-aggregates`, the simplify inflector, SubQuery's own plugins, and the request pipeline of Apollo Server.
+**Ports of PostGraphile and its plugins** — each part of the API is a port of the code that defines it in PostGraphile: its connection and cursor SQL, its smart tags, `postgraphile-plugin-connection-filter`, `@graphile/pg-aggregates` and the simplify inflector. The parts that indexers add are ports too: the history, `_metadata` and full-text search plugins of `@subql/query`, and the request pipeline of Apollo Server that it serves through.
 
-**Schema hot reload** — a dedicated PostgreSQL connection `LISTEN`s on the SubQuery schema channel. When a `schema_updated` notification arrives, introspection reruns and the schema is atomically swapped behind an `Arc<RwLock<Schema>>`. In-flight requests are unaffected.
+**Schema hot reload** — a dedicated PostgreSQL connection `LISTEN`s on the channel the indexer announces schema changes on. When a `schema_updated` notification arrives, introspection reruns and the schema is atomically swapped behind an `Arc<RwLock<Schema>>`. In-flight requests are unaffected.
 
 **SQL safety** — all user-supplied values use parameterized `$N` placeholders. Column and table names come from introspection and are never interpolated from user input.
 
@@ -186,7 +190,7 @@ PostgreSQL introspection (information_schema + pg_catalog)
 
 - Rust: the toolchain pinned in `rust-toolchain.toml`
 - PostgreSQL 14+
-- A running SubQuery indexer database
+- A PostgreSQL database written by an indexer (Omniplex or SubQuery)
 
 ### Build
 
@@ -230,7 +234,7 @@ docker run --rm -p 3000:3000 \
   polytopelabs/omnihedron:latest --name <schema_name> --port 3000
 ```
 
-For development, helper scripts in `scripts/` manage a local stack: PostgreSQL with the test fixtures, and omnihedron next to the TypeScript service for comparison.
+For development, helper scripts in `scripts/` manage a local stack: PostgreSQL with the test fixtures, and omnihedron next to PostGraphile (the `@subql/query` service) for comparison.
 
 ```bash
 # First-time setup: start PostgreSQL (port 5433) and load the fixtures
@@ -246,9 +250,9 @@ bash scripts/stop_services.sh
 bash scripts/stop_services.sh --with-db
 ```
 
-The fixtures create three schemas. Each is served by one omnihedron and one TypeScript service:
+The fixtures create three schemas. Each is served by one omnihedron and one PostGraphile service:
 
-| Schema | omnihedron | TypeScript |
+| Schema | omnihedron | PostGraphile |
 |---|---|---|
 | `app` | `http://localhost:3000` | `http://localhost:3001` |
 | `edge` | `http://localhost:3002` | `http://localhost:3003` |
@@ -293,9 +297,9 @@ Exit codes: `0` when `/health` returns 2xx; `1` when the probe fails (non-2xx, i
 
 ## Configuration
 
-omnihedron takes the command line of `@subql/query`, in every spelling yargs accepts (`--no-flag`, `--flag=false`, `--queryLimit`). An unknown flag is ignored.
+The command line is the one of `@subql/query`, the PostGraphile service omnihedron first replaced, in every spelling yargs accepts (`--no-flag`, `--flag=false`, `--queryLimit`). An unknown flag is ignored, with a warning in the log.
 
-Each flag can be set on the command line, by `SUBQL_QUERY_<FLAG>` as in the TypeScript service, or by `OMNIHEDRON_<FLAG>`. The first one found wins, in that order.
+Each flag can be set on the command line, by `SUBQL_QUERY_<FLAG>` as in `@subql/query`, or by `OMNIHEDRON_<FLAG>`. The first one found wins, in that order.
 
 | Flag | Env var | Default | Description |
 |---|---|---|---|
@@ -325,7 +329,7 @@ Each flag can be set on the command line, by `SUBQL_QUERY_<FLAG>` as in the Type
 | `--log-path` / `--log-rotate` | `OMNIHEDRON_LOG_PATH` / `OMNIHEDRON_LOG_ROTATE` | none / off | Log to a file instead of stdout, with rotation |
 | `--pg-ca` / `--pg-key` / `--pg-cert` | `OMNIHEDRON_PG_CA` / `_KEY` / `_CERT` | none | PostgreSQL TLS certificates |
 
-The plain variables the TypeScript service reads work too:
+The plain variables `@subql/query` reads work too:
 
 | Variable | Effect |
 |---|---|
@@ -351,13 +355,13 @@ bash scripts/run_integration_tests.sh
 
 # Or step by step
 bash scripts/setup_db.sh        # PostgreSQL on :5433, fixtures loaded by tests/fixtures/load.sh
-bash scripts/start_services.sh  # app: Rust :3000 / TS :3001, edge: :3002 / :3003, omniplex: :3006 / :3005
+bash scripts/start_services.sh  # app: omnihedron :3000 / PostGraphile :3001, edge: :3002 / :3003, omniplex: :3006 / :3005
 cargo test
 ```
 
-The integration tests send the same request to omnihedron and to the TypeScript service and require the same answer. They skip when the services are not reachable, unless `CI` or `REQUIRE_SERVICES` is set.
+The integration tests send the same request to omnihedron and to PostGraphile (the `@subql/query` service) and require the same answer. They skip when the services are not reachable, unless `CI` or `REQUIRE_SERVICES` is set.
 
-Three schemas are served, each by one omnihedron and one TypeScript service:
+Three schemas are served, each by one omnihedron and one PostGraphile service:
 
 | Schema | Fixtures | What it is |
 |---|---|---|

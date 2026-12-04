@@ -3,27 +3,31 @@ title: Introduction
 description: What is omnihedron and why does it exist?
 ---
 
-Omnihedron is a high-performance Rust rewrite of [`@subql/query`](https://github.com/subquery/subql) — the GraphQL query service for SubQuery Network indexers.
+Omnihedron is a GraphQL server for PostgreSQL, written in Rust, that follows [PostGraphile](https://www.graphile.org/postgraphile/).
 
-The original TypeScript service uses PostGraphile to auto-generate a full GraphQL API from a live PostgreSQL schema at runtime. Omnihedron replicates that behaviour entirely in Rust, producing an **identical external API** while handling high concurrent load across all CPU cores.
+It reads a PostgreSQL schema when it starts and serves a GraphQL API for it. The schema it builds and the answers it gives are those of PostGraphile 4 and its plugins, so a client written for such an API needs no change. It handles high concurrent load across all CPU cores.
 
-It is a drop-in replacement. It takes the same command line and environment, builds the same schema, and gives the same answer to the same request. The few intended differences are listed in the [migration guide](/docs/migration#5-differences).
+It is built for the databases that indexers write: it serves Omniplex and SubQuery databases, with history by block height, `_metadata`, and a schema that reloads when the indexer changes it.
 
-## Why a rewrite?
+It began as a replacement for SubQuery's [`@subql/query`](https://github.com/subquery/subql), which is PostGraphile with a set of plugins. So it takes that service's command line and environment too, and drops in where that service ran. The few intended differences are listed in the [migration guide](/docs/migration#5-differences). In these pages, "the TypeScript service" is `@subql/query`: PostGraphile as the tests run it next to omnihedron.
 
-| | TypeScript (`@subql/query`) | Rust (omnihedron) |
+It is not all of PostGraphile. It is read-only: queries and subscriptions, no mutations. It exposes no SQL functions other than full-text search functions.
+
+## Why Rust?
+
+| | PostGraphile (as `@subql/query` runs it) | omnihedron |
 |---|---|---|
 | Runtime | Node.js (single-threaded event loop) | Tokio (multi-threaded async runtime) |
-| GraphQL | PostGraphile (plugin-based) | async-graphql (dynamic schema) |
+| GraphQL | PostGraphile 4 and plugins | async-graphql (dynamic schema), with ports of those plugins |
 | DB driver | pg (JavaScript) | tokio-postgres (native async) |
 | Memory | Higher baseline, GC pauses | Lower baseline, no GC |
 
-The Rust version handles the same queries with lower latency and higher throughput, especially under concurrent load.
+omnihedron handles the same queries with lower latency and higher throughput, especially under concurrent load.
 
 ## What it does
 
 ```
-PostgreSQL database (populated by a SubQuery indexer)
+PostgreSQL database (written by an indexer: Omniplex or SubQuery)
        ↓
   omnihedron starts up
        ↓
@@ -40,7 +44,7 @@ No one writes the GraphQL schema by hand. It is **generated at runtime** from wh
 
 - **Dynamic schema generation** — full GraphQL API built at runtime from PostgreSQL introspection
 - **PostGraphile-compatible** — same naming, cursors, `nodeId`, filters, ordering, aggregates and errors. Tests send each request to both services and require the same answer.
-- **Same command line** — every `@subql/query` flag and `SUBQL_QUERY_*` variable is accepted
+- **The command line of `@subql/query`** — every flag and `SUBQL_QUERY_*` variable of that service is accepted
 - **Schema hot reload** — `LISTEN`/`NOTIFY` triggers automatic schema rebuild without downtime
 - **Historical queries** — `blockHeight` and `timestamp` arguments for versioned table data
 - **Subscriptions** — entity changes over WebSocket, with `--subscription`
