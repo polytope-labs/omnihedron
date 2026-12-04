@@ -119,8 +119,9 @@ Limits on one request
   minutes, or overflowed its stack.
 - At most 50 GraphQL requests per pool connection (500 by default) are in flight at once. The next
   one is answered HTTP 503 with `Retry-After: 1` at once, instead of waiting for a pool connection
-  until its deadline. `POST /health` and `POST /metrics` are GraphQL, and are counted, limited,
-  measured and logged as such; only a `GET` of them is left out.
+  until its deadline. A request is counted once its body has arrived. `POST /health` and
+  `POST /metrics` are GraphQL, and are counted, limited, measured and logged as such; only a `GET`
+  of them is left out.
 - A connection has 75 s to send a request header, which also closes it when it is idle after a
   response; a body has 30 s to arrive (HTTP 408); a response that makes no progress for 30 s
   closes the connection. Neither 1.0.16 nor the earlier builds of 2.0.0 had any of these.
@@ -386,6 +387,9 @@ Limits on one request
 - **Breaking:** the 1.x cursor format.
 - **Breaking:** the 1.x-only `orderBy` spellings for related tables.
 - **Breaking:** the `edges` field of `_metadatas`, and the `_MetadatasEdge` type.
+- HTTP/2 without TLS (h2c). Connections are HTTP/1.1, as with the TypeScript service. An HTTP/2
+  connection had no time limit and held a response for every stream a client did not read. A
+  reverse proxy speaks HTTP/1.1 to its upstream unless it is configured for h2c.
 
 ## [1.0.0] - 2026-03-21
 

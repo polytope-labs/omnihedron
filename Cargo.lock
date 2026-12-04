@@ -1782,6 +1782,7 @@ dependencies = [
  "futures",
  "futures-util",
  "hex",
+ "hyper",
  "hyper-util",
  "libc",
  "metrics",

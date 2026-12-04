@@ -14,7 +14,8 @@ path = "src/bin/bench.rs"
 [dependencies]
 # HTTP server
 axum = { version = "0.8", features = ["ws", "macros"] }
-hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["compression-full", "cors", "trace", "set-header"] }
 

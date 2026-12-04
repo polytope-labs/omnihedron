@@ -32,9 +32,9 @@ use std::{
 };
 
 use axum::Router;
+use hyper::server::conn::http1::Builder;
 use hyper_util::{
-	rt::{TokioExecutor, TokioIo, TokioTimer},
-	server::conn::auto::Builder,
+	rt::{TokioIo, TokioTimer},
 	service::TowerToHyperService,
 };
 use tokio::{
@@ -140,12 +140,13 @@ async fn connection(
 	let _ = stream.set_nodelay(true);
 	let io = TokioIo::new(WriteTimeout::new(stream, timeouts.write));
 
-	let mut builder = Builder::new(TokioExecutor::new());
-	builder.http1().timer(TokioTimer::new()).header_read_timeout(timeouts.header);
-	// The CONNECT protocol is what WebSockets over HTTP/2 need.
-	builder.http2().enable_connect_protocol();
+	// HTTP/1 only, as the TypeScript service. Telling HTTP/2 apart means reading the first bytes
+	// of a connection before any timer runs, and an HTTP/2 connection has no time limit when it
+	// is idle and holds a response for every stream a client opens and does not read.
+	let mut builder = Builder::new();
+	builder.timer(TokioTimer::new()).header_read_timeout(timeouts.header);
 	let mut connection =
-		pin!(builder.serve_connection_with_upgrades(io, TowerToHyperService::new(app)));
+		pin!(builder.serve_connection(io, TowerToHyperService::new(app)).with_upgrades());
 	loop {
 		tokio::select! {
 			result = connection.as_mut() => {
@@ -329,6 +330,20 @@ mod tests {
 		let mut stream = TcpStream::connect(addr).await.unwrap();
 		stream.write_all(b"GET / HTTP/1.1\r\nhost: t\r\n").await.unwrap();
 		assert!(closed_within(&mut stream, Duration::from_secs(5)).await);
+		let _ = stop.send(());
+		server.await.unwrap();
+	}
+
+	/// Nor is a client that connects and says nothing, or that begins to speak HTTP/2, which is
+	/// not served.
+	#[tokio::test]
+	async fn a_client_that_sends_no_request_is_cut_off() {
+		let (addr, stop, server) = start(SHORT).await;
+		let mut silent = TcpStream::connect(addr).await.unwrap();
+		assert!(closed_within(&mut silent, Duration::from_secs(5)).await);
+		let mut preface = TcpStream::connect(addr).await.unwrap();
+		preface.write_all(b"PRI * HTTP/2.0\r\n").await.unwrap();
+		assert!(closed_within(&mut preface, Duration::from_secs(5)).await);
 		let _ = stop.send(());
 		server.await.unwrap();
 	}

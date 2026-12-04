@@ -29,8 +29,9 @@
 //!
 //! What a client may take from the server is bounded: a body is read within [`BODY_READ_TIMEOUT`],
 //! and no more than [`Config::max_in_flight`] requests are in flight at once, after which the
-//! answer is 503 at once instead of a place in a queue for a pool connection. The time a
-//! connection may take to send a header or to read a response is in [`crate::accept`].
+//! answer is 503 at once instead of a place in a queue for a pool connection. A request is in
+//! flight once its body is read: one that is still sending holds no place. The time a connection
+//! may take to send a header or to read a response is in [`crate::accept`].
 
 use std::sync::{
 	Arc,
@@ -183,9 +184,6 @@ pub fn build_router(state: AppState) -> Router {
 	}
 	let app = app.layer(middleware::from_fn(catch_panics));
 
-	// The number of requests in flight, and the bound on it.
-	let app = app.layer(middleware::from_fn_with_state(state.clone(), in_flight_middleware));
-
 	// Metrics middleware — records request count and duration per method/path/status.
 	// Must stay a `Router::layer` on the routes themselves: `MatchedPath` is only in
 	// the request extensions once routing has happened.
@@ -335,6 +333,12 @@ async fn graphql_entry(State(state): State<AppState>, req: axum::extract::Reques
 	let Some(bytes) = read else {
 		return early(Reply::raw_json(413, BodyError::too_large().body()));
 	};
+	// In flight from here on. Counted any earlier, clients that send their bodies slowly would
+	// hold the places of the bound, and every other request would be refused.
+	let (_counted, count) = InFlight::enter(&state.in_flight);
+	if count > state.cfg.max_in_flight() {
+		return too_many_in_flight(state.cfg.max_in_flight());
+	}
 	let payload = match parse_body(
 		header_str(header::CONTENT_TYPE),
 		header_str(header::CONTENT_ENCODING),
@@ -675,34 +679,22 @@ impl Drop for InFlight {
 	}
 }
 
-/// Middleware to track in-flight requests, and to refuse the ones over the bound.
+/// The answer to a request over the bound on requests in flight.
 ///
 /// Every GraphQL request waits for a pool connection and then for its statements, and with no
 /// bound each one, however many arrive, holds a task, its body and a place in that queue until it
 /// is served or its deadline passes. Past the bound the server answers 503 at once, which a
 /// client can retry, instead.
-async fn in_flight_middleware(
-	State(state): State<AppState>,
-	req: axum::extract::Request,
-	next: middleware::Next,
-) -> Response {
-	if is_operational(&req, state.cfg.metrics_on_public_port()) {
-		return next.run(req).await;
-	}
-	let (_counted, count) = InFlight::enter(&state.in_flight);
-	let limit = state.cfg.max_in_flight();
-	if count > limit {
-		let mut reply = Reply::raw_json(
-			503,
-			format!(
-				r#"{{"errors":[{{"message":"The server has {limit} requests in flight, the most it takes. Try again shortly.","extensions":{{"code":"SERVICE_UNAVAILABLE"}}}}]}}"#
-			),
-		);
-		reply.headers.push(("retry-after", "1".into()));
-		reply.headers.push(("access-control-allow-origin", "*".into()));
-		return early(reply);
-	}
-	next.run(req).await
+fn too_many_in_flight(limit: usize) -> Response {
+	let mut reply = Reply::raw_json(
+		503,
+		format!(
+			r#"{{"errors":[{{"message":"The server has {limit} requests in flight, the most it takes. Try again shortly.","extensions":{{"code":"SERVICE_UNAVAILABLE"}}}}]}}"#
+		),
+	);
+	reply.headers.push(("retry-after", "1".into()));
+	reply.headers.push(("access-control-allow-origin", "*".into()));
+	early(reply)
 }
 
 /// `path` label for requests that hit no route (scanner probes, typos, …).
@@ -1004,6 +996,33 @@ mod tests {
 		assert_eq!(status, StatusCode::OK);
 	}
 
+	/// A request is in flight once its body is read. Clients that are still sending theirs, as
+	/// many as the bound, do not have the next request refused.
+	#[tokio::test]
+	async fn a_request_that_is_still_sending_its_body_holds_no_place() {
+		use futures::StreamExt;
+		let (router, state) = app_state(&["--max-connection", "1"]);
+		let stalled = || {
+			let first = futures::stream::once(async {
+				Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(b"{\"query\":"))
+			});
+			Body::from_stream(first.chain(futures::stream::pending()))
+		};
+		let sending: Vec<_> = (0..state.cfg.max_in_flight())
+			.map(|_| {
+				let router = router.clone();
+				tokio::spawn(async move { post_to(&router, "/", stalled()).await })
+			})
+			.collect();
+		tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+		assert_eq!(state.in_flight.load(Ordering::Relaxed), 0);
+		let (status, body) = post_to(&router, "/", Body::from(r#"{"query":"{ ok }"}"#)).await;
+		assert_eq!(status, StatusCode::OK, "{body}");
+		for request in sending {
+			request.abort();
+		}
+	}
+
 	/// A body that stops arriving is answered, not waited for for ever.
 	#[tokio::test(start_paused = true)]
 	async fn a_body_that_stops_arriving_is_a_408() {
@@ -1188,14 +1207,15 @@ mod tests {
 	async fn metrics_can_be_served_off_the_public_port() {
 		let handle =
 			metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder().handle();
-		let (public, mut state) = app_state(&[]);
+		let (_, mut state) = app_state(&[]);
 		state.metrics_handle = Some(handle.clone());
 		let public = build_router(state);
 		assert_eq!(send(&public, "GET", "/metrics").await.0, StatusCode::OK);
 
-		let (moved, mut state) = app_state(&["--metrics-address", "127.0.0.1:9090"]);
+		let (_, mut state) = app_state(&["--metrics-address", "127.0.0.1:9090"]);
 		state.metrics_handle = Some(handle);
 		assert!(!state.cfg.metrics_on_public_port());
+		let moved = build_router(state.clone());
 		let (status, body) = send(&moved, "GET", "/metrics").await;
 		assert_eq!((status, body.as_str()), (StatusCode::BAD_REQUEST, "GET query missing."));
 		assert_eq!(send(&moved, "GET", "/health").await.0, StatusCode::SERVICE_UNAVAILABLE);

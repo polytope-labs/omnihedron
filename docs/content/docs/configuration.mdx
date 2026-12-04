@@ -68,7 +68,7 @@ These bound the cost of one request. They apply in `--unsafe` mode too. Each is 
 | Nesting of groups, `(…)` and `[…]`, in a full-text `search` | 16 | `The search nests groups more than 16 deep.` |
 | Time a request may take, whatever it waits for: a pool connection, a statement, or several statements one after the other | 3 × `--query-timeout` (30 s by default) | HTTP 500, ``The request did not finish within 30000 ms, 3 times --query-timeout, and was cancelled.`` The operations of a batch share it. |
 | Statements one request runs. A nested connection runs one for each parent row, so the timeout of a statement does not bound their sum. | 10,000 (the heaviest client document runs about 530) | The field that asks for the 10,001st fails with `The request ran more than 10000 statements.` The fields before it answer. |
-| GraphQL requests in flight at once. A request waits for a pool connection and then holds it, so this is 50 for each connection of the pool. `GET /health` and `GET /metrics` are not counted; every other method of them is GraphQL. | 50 × `--max-connection` (500 by default) | HTTP 503 with `Retry-After: 1`, ``The server has 500 requests in flight, the most it takes. Try again shortly.`` The client application sends a few requests a minute, a batch at the most. |
+| GraphQL requests in flight at once. A request waits for a pool connection and then holds it, so this is 50 for each connection of the pool. A request is counted once its body has arrived, so a client that is slow to send one holds no place. `GET /health` and `GET /metrics` are not counted; every other method of them is GraphQL. | 50 × `--max-connection` (500 by default) | HTTP 503 with `Retry-After: 1`, ``The server has 500 requests in flight, the most it takes. Try again shortly.`` The client application sends a few requests a minute, a batch at the most. |
 | Time for the body of a request to arrive, once its header has | 30 s | HTTP 408, `The request body did not arrive within 30 s.` |
 | Time to read the database and build the schema again after a change (hot reload), the wait for a pool connection included | 60 s | The schema in use stays. `/health` says it is stale, with `The schema was not rebuilt within 60 s`, and the rebuild is tried again after 1 s, 2 s, 4 s, … up to a minute, or as soon as another change is announced. |
 | Bytes read of a compressed request body (`Content-Encoding: gzip` or `deflate`), before it is inflated | 101,376 (the 100 kB limit and 1 kB) | HTTP 413, `request entity too large` |
@@ -79,6 +79,8 @@ Time bounds on a connection close it, so they have no message either:
 
 - A client has 75 s to send the header of a request. The time starts when the connection waits for one, so it also closes a connection that is idle after a response. It is longer than the 60 s that load balancers keep an idle connection, which then close their side first.
 - A response that makes no progress for 30 s, because the client reads nothing, closes the connection.
+
+Connections are HTTP/1.1, as with the TypeScript service. HTTP/2 without TLS (h2c), which 1.0.16 answered too, is not served: a reverse proxy in front speaks HTTP/1.1 to its upstream unless it is told otherwise.
 
 Six more bounds have no message, because nothing is refused:
 
