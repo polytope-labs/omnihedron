@@ -1,6 +1,6 @@
 [package]
 name = "omnihedron"
-version = "1.0.16"
+version = "2.0.0"
 edition = "2024"
 
 [[bin]]
@@ -14,12 +14,14 @@ path = "src/bin/bench.rs"
 [dependencies]
 # HTTP server
 axum = { version = "0.8", features = ["ws", "macros"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["compression-full", "cors", "trace", "set-header"] }
 
 # GraphQL
 async-graphql = { version = "7", features = ["dynamic-schema", "dataloader", "chrono", "uuid"] }
-async-graphql-axum = "7"
+async-graphql-value = "7"
 
 # Async runtime
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal"] }
@@ -27,11 +29,7 @@ futures = "0.3"
 futures-util = "0.3"
 
 # PostgreSQL
-tokio-postgres = { version = "0.7", features = ["with-serde_json-1", "with-uuid-1", "with-chrono-0_4", "with-bit-vec-0_6", "with-eui48-1", "with-geo-types-0_7"] }
-bit-vec = "0.6"
-eui48 = "1"
-geo-types = "0.7"
-rust_decimal = { version = "1", features = ["db-tokio-postgres"] }
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 deadpool-postgres = "0.14"
 native-tls = "0.2"
 postgres-native-tls = "0.5"
@@ -41,7 +39,7 @@ clap = { version = "4", features = ["derive", "env"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 
 # Logging
 tracing = "0.1"
@@ -51,6 +49,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"]
 anyhow = "1"
 base64 = "0.22"
 sha2 = "0.10"
+sha3 = "0.10"
 blake2 = "0.10"
 hex = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
@@ -63,6 +62,8 @@ tokio-util = { version = "0.7", features = ["rt"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 thiserror = "1"
 reqwest = { version = "0.12", features = ["json"] }
+flate2 = "1"
+form_urlencoded = "1"
 
 # Metrics (optional, enabled via --metrics)
 metrics = "0.24"
@@ -71,7 +72,8 @@ metrics-util = { version = "0.19", default-features = false }
 libc = "0.2"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 serde_json = "1"
 pretty_assertions = "1"
 tower = { version = "0.5", features = ["util"] }
+tokio-tungstenite = "0.28"

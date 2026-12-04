@@ -1,0 +1,5287 @@
+{
+ "about": "The GraphQL documents the client applications send to the indexer, with the variable shapes their call sites can produce. Read from hyperfx-app d00808f76, hyperbridge-explorer-fe b46d7a2, hyperfx-orderbook 2499520, and the SDK and simplex of hyperbridge d7328f1db, on 2026-12-03. Only documents that are valid on production are recorded; the explorer stats query is the one of its branch fix/cumulative-volume-query, because the query production sent grouped by a unique column, which PostGraphile rejects. The analytics metrics are recorded twice: as production sends them, counting the groups of `groupedAggregates`, and as hyperfx-app's branch fix/analytics-distinct-counts sends them, asking for `distinctCount`. The variable values match the rows of omniplex.sql, and `rows` says whether the answer held anything (a text, or a number other than zero) when it was recorded. tests/parity_omniplex.rs sends every case to both services. To add a query: add its document under `queries`, and a case whose variables match rows of omniplex.sql.",
+ "queries": {
+  "orderbook/Inventory": "query Inventory(\n  $chain: String!, $solvers: [String!]!, $tokens: [String!]!, $first: Int!,\n  $inventoryAfter: Cursor, $delegationAfter: Cursor,\n  $withHead: Boolean!, $withInventories: Boolean!, $withDelegations: Boolean!\n) {\n  solverInventoryHead(id: $chain) @include(if: $withHead) { blockNumber observedAt }\n  solverInventories(\n    first: $first, after: $inventoryAfter, orderBy: ID_ASC\n    filter: { chain: { equalTo: $chain }, solver: { in: $solvers }, tokenAddress: { in: $tokens } }\n  ) @include(if: $withInventories) {\n    nodes { solver tokenAddress balance wallet vaults vaultShares blockNumber observedAt refreshedAt }\n    pageInfo { hasNextPage endCursor }\n  }\n  solverDelegations(\n    first: $first, after: $delegationAfter, orderBy: ID_ASC\n    filter: { chain: { equalTo: $chain }, solver: { in: $solvers } }\n  ) @include(if: $withDelegations) {\n    nodes { solver delegated delegate blockNumber observedAt refreshedAt }\n    pageInfo { hasNextPage endCursor }\n  }\n}",
+  "orderbook/Order": "query Order($id: String!) {\n  iOrderV3(id: $id) {\n    user\n    outputAssets(orderBy: INDEX_ASC) { nodes { beneficiary } }\n  }\n}",
+  "explorer/GetHyperbridgeStats": "  query GetHyperbridgeStats($yesterday: Datetime!, $excludedVolumeIds: [String!]!) {\n    requestV2s {\n      totalCount\n    }\n    recentRequests: requestV2s(filter: { createdAt: { greaterThan: $yesterday } }) {\n      totalCount\n    }\n    getRequestV2s {\n      totalCount\n    }\n    recentGetRequests: getRequestV2s(\n      filter: { statusMetadata: { some: { createdAt: { greaterThan: $yesterday } } } }\n    ) {\n      totalCount\n    }\n    cumulativeVolumeUSDs(filter: { id: { notIn: $excludedVolumeIds } }) {\n      aggregates {\n        sum {\n          volumeUSD\n        }\n      }\n    }\n    stateMachineUpdateEvents {\n      totalCount\n    }\n    _metadatas {\n      nodes {\n        chain\n      }\n    }\n  }\n",
+  "explorer/GetPostRequests": "  query GetPostRequests(\n    $first: Int!,\n    $offset: Int,\n    $dateTimeFilter: DatetimeFilter,\n    $sourceList: [String!],\n    $destList: [String!],\n    $statusList: [Status!],\n    $excludeStatusList: [Status!],\n    $timeoutFilter: BigFloatFilter,\n    $orFilter: [RequestV2Filter!]\n  ) {\n    requestV2s(\n      orderBy: [CREATED_AT_DESC]\n      first: $first\n      offset: $offset\n      filter: {\n        createdAt: $dateTimeFilter,\n        source: { in: $sourceList },\n        dest: { in: $destList },\n        timeoutTimestamp: $timeoutFilter,\n        or: $orFilter,\n        statusMetadata: {\n          some: { status: { in: $statusList } }\n          none: { status: { in: $excludeStatusList } }\n        }\n      }\n    ) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        createdAt\n        timeoutTimestamp\n        statusMetadata {\n          nodes {\n            status\n            createdAt\n          }\n        }\n      }\n      totalCount\n    }\n  }\n",
+  "explorer/GetGetRequests": "  query GetGetRequests(\n    $first: Int!,\n    $offset: Int,\n    $sourceList: [String!],\n    $destList: [String!],\n    $statusList: [Status!],\n    $excludeStatusList: [Status!],\n    $dateTimeFilter: DatetimeFilter,\n    $timeoutFilter: BigFloatFilter,\n    $orFilter: [GetRequestV2Filter!]\n  ) {\n    getRequestV2s(\n      orderBy: BLOCK_TIMESTAMP_DESC\n      first: $first\n      offset: $offset\n      filter: {\n        source: { in: $sourceList },\n        dest: { in: $destList },\n        timeoutTimestamp: $timeoutFilter,\n        or: $orFilter,\n        statusMetadata: {\n          some: {\n            status: { in: $statusList },\n            createdAt: $dateTimeFilter\n          }\n          none: { status: { in: $excludeStatusList } }\n        }\n      }\n    ) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        timeoutTimestamp\n        statusMetadata {\n          nodes {\n            status\n            createdAt\n          }\n        }\n      }\n      totalCount\n    }\n  }\n",
+  "explorer/GetPostRequestsByAddresses": "  query GetPostRequestsByAddresses($orFilter: [RequestV2Filter!]!, $first: Int!, $offset: Int) {\n    requestV2s(\n      orderBy: [CREATED_AT_DESC]\n      first: $first\n      offset: $offset\n      filter: { or: $orFilter }\n    ) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        createdAt\n        timeoutTimestamp\n        statusMetadata {\n          nodes {\n            status\n            createdAt\n          }\n        }\n      }\n      totalCount\n    }\n  }\n",
+  "explorer/GetGetRequestsByAddresses": "  query GetGetRequestsByAddresses($orFilter: [GetRequestV2Filter!]!, $first: Int!, $offset: Int) {\n    getRequestV2s(\n      orderBy: BLOCK_TIMESTAMP_DESC\n      first: $first\n      offset: $offset\n      filter: { or: $orFilter }\n    ) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        timeoutTimestamp\n        statusMetadata {\n          nodes {\n            status\n            createdAt\n          }\n        }\n      }\n      totalCount\n    }\n  }\n",
+  "explorer/SearchTransactions": "  query SearchTransactions($searchTerm: String!) {\n    requestsById: requestV2s(filter: { id: { includesInsensitive: $searchTerm } }) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        createdAt\n        statusMetadata {\n          nodes {\n            status\n            createdAt\n          }\n        }\n      }\n    }\n    getRequestsById: getRequestV2s(filter: { id: { includesInsensitive: $searchTerm } }) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        statusMetadata {\n          nodes {\n            status\n            createdAt\n          }\n        }\n      }\n    }\n  }\n",
+  "explorer/GetTransactionById": "  query GetTransactionById($id: String!) {\n    requestById: requestV2s(filter: { id: { equalTo: $id } }) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        createdAt\n        timeoutTimestamp\n        from\n        to\n        __typename\n        statusMetadata {\n          nodes {\n            chain\n            createdAt\n            status\n            timestamp\n            transactionHash\n          }\n        }\n      }\n    }\n    requestsByIdContains: requestV2s(\n      filter: { id: { includesInsensitive: $id } }\n      first: 5\n    ) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        createdAt\n        timeoutTimestamp\n        from\n        to\n        __typename\n        statusMetadata {\n          nodes {\n            chain\n            createdAt\n            status\n            timestamp\n            transactionHash\n          }\n        }\n      }\n    }\n    getRequestById: getRequestV2s(filter: { id: { equalTo: $id } }) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        timeoutTimestamp\n        transactionHash\n        from\n        __typename\n        statusMetadata {\n          nodes {\n            chain\n            createdAt\n            status\n            timestamp\n          }\n        }\n      }\n    }\n    getRequestsByIdContains: getRequestV2s(\n      filter: { id: { includesInsensitive: $id } }\n      first: 5\n    ) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        timeoutTimestamp\n        transactionHash\n        from\n        __typename\n        statusMetadata {\n          nodes {\n            chain\n            createdAt\n            status\n            timestamp\n          }\n        }\n      }\n    }\n    requestsByCommitment: requestV2s(filter: { commitment: { equalTo: $id } }) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        createdAt\n        timeoutTimestamp\n        from\n        to\n        __typename\n        statusMetadata {\n          nodes {\n            chain\n            createdAt\n            status\n            timestamp\n            transactionHash\n          }\n        }\n      }\n    }\n    requestsByCommitmentContains: requestV2s(\n      filter: { commitment: { includesInsensitive: $id } }\n      first: 5\n    ) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        createdAt\n        timeoutTimestamp\n        from\n        to\n        __typename\n        statusMetadata {\n          nodes {\n            chain\n            createdAt\n            status\n            timestamp\n            transactionHash\n          }\n        }\n      }\n    }\n    getRequestsByCommitment: getRequestV2s(filter: { commitment: { equalTo: $id } }) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        timeoutTimestamp\n        transactionHash\n        from\n        __typename\n        statusMetadata {\n          nodes {\n            chain\n            createdAt\n            status\n            timestamp\n          }\n        }\n      }\n    }\n    getRequestsByCommitmentContains: getRequestV2s(\n      filter: { commitment: { includesInsensitive: $id } }\n      first: 5\n    ) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        timeoutTimestamp\n        transactionHash\n        from\n        __typename\n        statusMetadata {\n          nodes {\n            chain\n            createdAt\n            status\n            timestamp\n          }\n        }\n      }\n    }\n    requestsByStatusTransactionHash: requestV2s(\n      filter: {\n        statusMetadata: {\n          some: { transactionHash: { includesInsensitive: $id } }\n        }\n      }\n      first: 5\n    ) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        createdAt\n        timeoutTimestamp\n        from\n        to\n        __typename\n        statusMetadata {\n          nodes {\n            chain\n            createdAt\n            status\n            timestamp\n            transactionHash\n          }\n        }\n      }\n    }\n  }\n",
+  "explorer/GetCommitmentByTransactionHash": "  query GetCommitmentByTransactionHash($transactionHash: String!) {\n    requestV2s(\n      filter: {\n        statusMetadata: {\n          some: {\n            transactionHash: { includesInsensitive: $transactionHash }\n          }\n        }\n      }\n    ) {\n      edges {\n        node {\n          id\n        }\n      }\n    }\n  }\n",
+  "explorer/GetThirdPartyAddressStats": "  query GetThirdPartyAddressStats(\n    $postFromFilter: [RequestV2Filter!]!\n    $postToFilter: [RequestV2Filter!]!\n    $getFromFilter: [GetRequestV2Filter!]!\n  ) {\n    postFrom: requestV2s(\n      first: 100\n      filter: { or: $postFromFilter }\n    ) {\n      totalCount\n      nodes {\n        source\n      }\n    }\n    postTo: requestV2s(\n      first: 100\n      filter: { or: $postToFilter }\n    ) {\n      totalCount\n      nodes {\n        dest\n      }\n    }\n    getFrom: getRequestV2s(\n      first: 100\n      filter: { or: $getFromFilter }\n    ) {\n      totalCount\n      nodes {\n        source\n      }\n    }\n  }\n",
+  "explorer/GetLatestStateMachineUpdatesOnHyperbridge": "  query GetLatestStateMachineUpdatesOnHyperbridge($stateMachineId: String!) {\n    data: stateMachineUpdateEvents(\n      filter: { chain: { equalTo: $stateMachineId } }\n      orderBy: HEIGHT_DESC\n      first: 100\n      distinct: [STATE_MACHINE_ID]\n    ) {\n      nodes {\n        id\n        chain\n        commitmentTimestamp\n        height\n        stateMachineId\n        createdAt\n      }\n    }\n    metadata: _metadatas {\n      nodes {\n        lastProcessedHeight\n        lastFinalizedVerifiedHeight\n        evmChainId\n        chain\n      }\n    }\n  }\n",
+  "explorer/GetLatestStateMachineUpdatesOnOtherChains": "  query GetLatestStateMachineUpdatesOnOtherChains($stateMachineId: String!) {\n    data: stateMachineUpdateEvents(\n      filter: { chain: { notEqualTo: $stateMachineId } }\n      orderBy: HEIGHT_DESC\n      first: 100\n      distinct: CHAIN\n    ) {\n      nodes {\n        id\n        chain\n        commitmentTimestamp\n        height\n        stateMachineId\n        createdAt\n      }\n    }\n    metadata: _metadatas {\n      nodes {\n        lastProcessedHeight\n        lastFinalizedVerifiedHeight\n        evmChainId\n        chain\n      }\n    }\n  }\n",
+  "explorer/GetNetworkMessageCount": "  query GetNetworkMessageCount($networkStateMachineId: String!) {\n    requestV2s(filter: { chain: { equalTo: $networkStateMachineId } }) {\n      totalCount\n    }\n    getRequestV2s(filter: { chain: { equalTo: $networkStateMachineId } }) {\n      totalCount\n    }\n  }\n",
+  "explorer/GetBandwidthAppsPage": "  query GetBandwidthAppsPage($first: Int!, $after: Cursor) {\n    bandwidthApps(first: $first, after: $after) {\n      totalCount\n      pageInfo {\n        hasNextPage\n        endCursor\n      }\n      nodes {\n        id\n        app\n        chain\n        activeSubscriptions\n        lifetimeSubscriptions\n        lifetimeBytesConsumed\n        lifetimeBytesCredited\n        lifetimeBytesEvicted\n        bandwidthSubscriptionsByAppId(\n          first: 50\n          orderBy: [EXPIRES_AT_DESC]\n        ) {\n          nodes {\n            id\n            tier\n            bytes\n            expiresAt\n            purchasedAt\n            appId\n          }\n        }\n      }\n    }\n  }\n",
+  "explorer/GetBandwidthAppById": "  query GetBandwidthAppById($id: String!) {\n    bandwidthApps(first: 1, filter: { id: { equalTo: $id } }) {\n      totalCount\n      nodes {\n        id\n        app\n        chain\n        activeSubscriptions\n        lifetimeBytesConsumed\n        lifetimeBytesCredited\n        lifetimeBytesEvicted\n        bandwidthSubscriptionsByAppId(\n          first: 100\n          orderBy: [EXPIRES_AT_DESC]\n        ) {\n          nodes {\n            id\n            tier\n            bytes\n            expiresAt\n            purchasedAt\n            appId\n          }\n        }\n      }\n    }\n  }\n",
+  "explorer/GetBandwidthAppDailyConsumption": "  query GetBandwidthAppDailyConsumption($appId: String!, $first: Int!) {\n    bandwidthAppDailyConsumptions(\n      filter: { appId: { equalTo: $appId } }\n      first: $first\n      orderBy: [DATE_DESC]\n    ) {\n      nodes {\n        id\n        date\n        appId\n        bytesConsumed\n      }\n    }\n  }\n",
+  "explorer/GetBandwidthTiers": "  query GetBandwidthTiers {\n    bandwidthTiers(first: 20) {\n      nodes {\n        id\n        bytes\n      }\n    }\n  }\n",
+  "explorer/GetBandwidthSubscriptionsByApp": "  query GetBandwidthSubscriptionsByApp($appId: String!) {\n    bandwidthSubscriptions(\n      filter: { appId: { equalTo: $appId } }\n      first: 100\n      orderBy: [EXPIRES_AT_DESC]\n    ) {\n      nodes {\n        id\n        tier\n        bytes\n        expiresAt\n        purchasedAt\n        appId\n      }\n    }\n  }\n",
+  "explorer/GetNetworkDetails": "  query GetNetworkDetails($networkStateMachineId: String!) {\n    requestV2s(filter: { chain: { equalTo: $networkStateMachineId } }) {\n      totalCount\n    }\n    responseV2s(filter: { chain: { equalTo: $networkStateMachineId } }) {\n      totalCount\n    }\n    getRequestV2s(filter: { chain: { equalTo: $networkStateMachineId } }) {\n      totalCount\n    }\n    getResponses(filter: { chain: { equalTo: $networkStateMachineId } }) {\n      totalCount\n    }\n    stateMachineUpdateEvents(\n      orderBy: HEIGHT_DESC\n      filter: { stateMachineId: { equalTo: $networkStateMachineId } }\n      first: 1\n    ) {\n      nodes {\n        chain\n        createdAt\n        stateMachineId\n      }\n    }\n  }\n",
+  "explorer/GetTransactionByCommitment": "  query GetTransactionByCommitment($commitment: String!) {\n    requestsByCommitment: requestV2s(filter: { commitment: { equalTo: $commitment } }) {\n      nodes {\n        id\n        commitment\n        source\n        dest\n        fee\n        createdAt\n        timeoutTimestamp\n        from\n        to\n        __typename\n        statusMetadata {\n          nodes {\n            chain\n            createdAt\n            status\n            timestamp\n            transactionHash\n          }\n        }\n      }\n    }\n  }\n",
+  "explorer/GetThirdPartyPostRequestAddresses": "  query GetThirdPartyPostRequestAddresses($excludeAddresses: [String!]!, $first: Int!) {\n    requestV2s(\n      distinct: FROM\n      first: $first\n      filter: {\n        from: { notInInsensitive: $excludeAddresses }\n      }\n    ) {\n      nodes {\n        from\n        source\n        dest\n      }\n    }\n  }\n",
+  "explorer/GetThirdPartyPostToAddresses": "  query GetThirdPartyPostToAddresses($excludeAddresses: [String!]!, $first: Int!) {\n    requestV2s(\n      distinct: TO\n      first: $first\n      filter: {\n        to: { notInInsensitive: $excludeAddresses }\n      }\n    ) {\n      nodes {\n        to\n        dest\n      }\n    }\n  }\n",
+  "explorer/GetThirdPartyGetRequestAddresses": "  query GetThirdPartyGetRequestAddresses($excludeAddresses: [String!]!, $first: Int!) {\n    getRequestV2s(\n      distinct: FROM\n      first: $first\n      filter: {\n        from: { notInInsensitive: $excludeAddresses }\n      }\n    ) {\n      nodes {\n        from\n        source\n        dest\n      }\n    }\n  }\n",
+  "hyperfx-app/GetSwaps": "  query GetSwaps(\n    $first: Int!,\n    $offset: Int,\n    $dateTimeFilter: DatetimeFilter,\n    $sourceList: [String!],\n    $destList: [String!],\n    $orFilter: [IOrderV3Filter!],\n    $andFilter: [IOrderV3Filter!]\n  ) {\n    iOrderV3s(\n      orderBy: [CREATED_AT_DESC]\n      first: $first\n      offset: $offset\n      filter: {\n        createdAt: $dateTimeFilter,\n        sourceChain: { in: $sourceList },\n        destChain: { in: $destList },\n        or: $orFilter,\n        and: $andFilter\n      }\n    ) {\n      nodes {\n  id\n  user\n  sourceChain\n  destChain\n  commitment\n  status\n  fees\n  inputUSD\n  referrer\n  createdAt\n  transactionHash\n  inputAssets {\n    nodes {\n      token\n      amount\n      index\n    }\n  }\n  outputAssets {\n    nodes {\n      token\n      amount\n      index\n      beneficiary\n    }\n  }\n  statusMetadata {\n    nodes {\n      status\n      chain\n      timestamp\n      transactionHash\n      createdAt\n    }\n  }\n  fills {\n    nodes {\n      filler\n      chain\n      timestamp\n      transactionHash\n      inputAssets {\n        nodes {\n          token\n          amount\n        }\n      }\n      outputAssets {\n        nodes {\n          token\n          amount\n        }\n      }\n    }\n  }\n      }\n      totalCount\n    }\n  }\n",
+  "hyperfx-app/GetSwapById": "  query GetSwapById($id: String!) {\n    iOrderV3s(\n      filter: {\n        or: [\n          { id: { equalTo: $id } },\n          { commitment: { equalTo: $id } }\n        ]\n      }\n      orderBy: [CREATED_AT_DESC]\n    ) {\n      nodes {\n  id\n  user\n  sourceChain\n  destChain\n  commitment\n  deadline\n  nonce\n  fees\n  feeToken\n  feeTokenDecimals\n  session\n  inputUSD\n  status\n  predispatchCalldata\n  postDispatchCalldata\n  referrer\n  createdAt\n  blockNumber\n  blockTimestamp\n  transactionHash\n  userOpHash\n  inputAssets {\n    nodes {\n      token\n      amount\n      index\n    }\n  }\n  outputAssets {\n    nodes {\n      token\n      amount\n      index\n      beneficiary\n    }\n  }\n  statusMetadata {\n    nodes {\n      status\n      chain\n      timestamp\n      transactionHash\n      filler\n      createdAt\n    }\n  }\n  fills {\n    nodes {\n      filler\n      chain\n      timestamp\n      transactionHash\n      userOpHash\n      inputAssets {\n        nodes {\n          token\n          amount\n        }\n      }\n      outputAssets {\n        nodes {\n          token\n          amount\n          index\n          amountReceived\n        }\n      }\n    }\n  }\n  escrowRefunds {\n    nodes {\n      chain\n      transactionHash\n      tokens {\n        nodes {\n          token\n          amount\n          index\n        }\n      }\n    }\n  }\n      }\n    }\n  }\n",
+  "hyperfx-app/GetSwapBids": "  query GetSwapBids($commitment: String!) {\n    fillerBids(filter: { commitment: { equalTo: $commitment } }) {\n      edges {\n        node {\n          id\n          filler\n          extrinsicHash\n          bidData\n          blockNumber\n          commitment\n        }\n      }\n    }\n  }\n",
+  "hyperfx-app/GetHyperbridgeBlockTimestamps": "  query GetHyperbridgeBlockTimestamps($blockNumbers: [BigFloat!]!) {\n    hyperbridgeCollatorRewardTransactions(\n      filter: { blockNumber: { in: $blockNumbers } }\n    ) {\n      nodes {\n        blockNumber\n        blockTimestamp\n      }\n    }\n  }\n",
+  "hyperfx-app/GetSwapDistinctInputTokens": "  query GetSwapDistinctInputTokens($first: Int!) {\n    iOrderV3InputAssets(distinct: TOKEN, first: $first) {\n      nodes {\n        token\n      }\n    }\n  }\n",
+  "hyperfx-app/GetSwapDistinctOutputTokens": "  query GetSwapDistinctOutputTokens($first: Int!) {\n    iOrderV3OutputAssets(distinct: TOKEN, first: $first) {\n      nodes {\n        token\n      }\n    }\n  }\n",
+  "hyperfx-app/GetSwapPartialFills": "  query GetSwapPartialFills($orderId: String!) {\n    iOrderV3PartialFills(\n      filter: { orderId: { equalTo: $orderId } }\n      orderBy: [CREATED_AT_ASC]\n    ) {\n      nodes {\n        chain\n        filler\n        timestamp\n        transactionHash\n        userOpHash\n        inputAssets {\n          nodes {\n            token\n            amount\n          }\n        }\n        outputAssets {\n          nodes {\n            token\n            amount\n            index\n            amountReceived\n          }\n        }\n      }\n    }\n  }\n",
+  "hyperfx-app/GetSwapPartialFillsByOrderIds": "  query GetSwapPartialFillsByOrderIds($orderIds: [String!]!) {\n    iOrderV3PartialFills(filter: { orderId: { in: $orderIds } }) {\n      nodes {\n        orderId\n      }\n    }\n  }\n",
+  "hyperfx-app/GetSwapDistinctReferrers": "  query GetSwapDistinctReferrers($first: Int!) {\n    iOrderV3s(distinct: REFERRER, first: $first) {\n      nodes {\n        referrer\n      }\n    }\n  }\n",
+  "hyperfx-app/GetCumulativePlacedIntentGatewayVolume": "  query GetCumulativePlacedIntentGatewayVolume {\n    cumulativeIntentGatewayVolumeUSDs(\n      filter: { volumeType: { equalTo: \"PLACED\" } }\n    ) {\n      aggregates {\n        sum {\n          volumeUSD\n        }\n      }\n    }\n  }\n",
+  "hyperfx-app/GetTokenUsdPrice": "  query GetTokenUsdPrice($symbol: String!) {\n    tokenPrices(\n      first: 1\n      filter: {\n        symbol: { equalToInsensitive: $symbol }\n        currency: { equalTo: \"USD\" }\n      }\n    ) {\n      nodes {\n        symbol\n        currency\n        price\n      }\n    }\n  }\n",
+  "hyperfx-app/GetUserIntentOrders": "  query GetUserIntentOrders($addresses: [String!]!, $first: Int!, $after: Cursor) {\n    iOrderV3s(\n      filter: { user: { inInsensitive: $addresses } }\n      orderBy: CREATED_AT_DESC\n      first: $first\n      after: $after\n    ) {\n      pageInfo {\n        hasNextPage\n        endCursor\n      }\n      nodes {\n        commitment\n        deadline\n        sourceChain\n        destChain\n        session\n        statusMetadata {\n          nodes {\n            timestamp\n            transactionHash\n            status\n          }\n        }\n        fees\n        inputUSD\n        nonce\n        status\n        predispatchCalldata\n        inputAssets {\n          nodes {\n            token\n            amount\n            id\n          }\n        }\n        outputAssets {\n          nodes {\n            amount\n            beneficiary\n            token\n          }\n        }\n        transactionHash\n        user\n        createdAt\n      }\n    }\n  }\n",
+  "hyperfx-app/GetIntentOrderBySession": "  query GetIntentOrderBySession($session: String!) {\n    iOrderV3s(filter: { session: { equalToInsensitive: $session } }, first: 1) {\n      nodes {\n        commitment\n        deadline\n        sourceChain\n        destChain\n        session\n        statusMetadata {\n          nodes {\n            timestamp\n            transactionHash\n            status\n          }\n        }\n        fees\n        inputUSD\n        nonce\n        status\n        predispatchCalldata\n        inputAssets {\n          nodes {\n            token\n            amount\n            id\n          }\n        }\n        outputAssets {\n          nodes {\n            amount\n            beneficiary\n            token\n          }\n        }\n        transactionHash\n        user\n        createdAt\n      }\n    }\n  }\n",
+  "hyperfx-app/GetIntentOrderById": "  query GetIntentOrderById($id: String!) {\n    iOrderV3(id: $id) {\n      commitment\n      deadline\n      sourceChain\n      destChain\n      session\n      statusMetadata {\n        nodes {\n          timestamp\n          transactionHash\n          status\n        }\n      }\n      fees\n      inputUSD\n      nonce\n      status\n      predispatchCalldata\n      inputAssets {\n        nodes {\n          token\n          amount\n          id\n        }\n      }\n      outputAssets {\n        nodes {\n          amount\n          beneficiary\n          token\n        }\n      }\n      transactionHash\n      user\n      createdAt\n      fills {\n        nodes {\n          transactionHash\n          userOpHash\n        }\n      }\n    }\n  }\n",
+  "hyperfx-app/GetAnalyticsVolumeHistory": "  query GetAnalyticsVolumeHistory($since: Datetime!) {\n    dailyVolumeUSDs(\n      first: 5000\n      orderBy: CREATED_AT_ASC\n      filter: {\n        id: { includesInsensitive: \"IntentGatewayV3.USER\" }\n        createdAt: { greaterThanOrEqualTo: $since }\n      }\n    ) {\n      nodes {\n        id\n        createdAt\n        last24HoursVolumeUSD\n      }\n    }\n    cumulativeIntentGatewayVolumeUSDs(\n      filter: { volumeType: { equalTo: \"PLACED\" } }\n    ) {\n      aggregates {\n        sum {\n          volumeUSD\n        }\n      }\n    }\n  }\n",
+  "hyperfx-app/GetAnalyticsProtocolMetrics": "  query GetAnalyticsProtocolMetrics {\n    protocolRevenue: protocolDustCollecteds(first: 1000) {\n      nodes {\n        id\n        chain\n        tokenSymbol\n        amount\n      }\n    }\n    # Token USD rates are fetched from the orderbook by the analytics mapper.\n    filledOrders: iOrderV3StatusMetadata(\n      filter: {\n        status: { equalTo: FILLED }\n        orderId: { isNull: false }\n      }\n    ) {\n      groupedAggregates(groupBy: [ORDER_ID]) {\n        keys\n      }\n    }\n    refundedOrders: iOrderV3StatusMetadata(\n      filter: {\n        status: { equalTo: REFUNDED }\n        orderId: { isNull: false }\n      }\n    ) {\n      groupedAggregates(groupBy: [ORDER_ID]) {\n        keys\n      }\n    }\n    uniqueUsers: iOrderV3s {\n      groupedAggregates(groupBy: [USER]) {\n        keys\n      }\n    }\n    uniqueFillers: iOrderV3Fills {\n      groupedAggregates(groupBy: [FILLER]) {\n        keys\n      }\n    }\n  }\n",
+  "hyperfx-app/GetAnalyticsProtocolMetrics (distinct counts)": "\n  query GetAnalyticsProtocolMetrics {\n    protocolRevenue: protocolDustCollecteds(first: 1000) {\n      nodes {\n        id\n        chain\n        tokenSymbol\n        amount\n      }\n    }\n    # Token USD rates are fetched from the orderbook by the analytics mapper.\n    filledOrders: iOrderV3StatusMetadata(\n      filter: {\n        status: { equalTo: FILLED }\n        orderId: { isNull: false }\n      }\n    ) {\n      aggregates {\n        distinctCount {\n          orderId\n        }\n      }\n    }\n    refundedOrders: iOrderV3StatusMetadata(\n      filter: {\n        status: { equalTo: REFUNDED }\n        orderId: { isNull: false }\n      }\n    ) {\n      aggregates {\n        distinctCount {\n          orderId\n        }\n      }\n    }\n    uniqueUsers: iOrderV3s {\n      aggregates {\n        distinctCount {\n          user\n        }\n      }\n    }\n    uniqueFillers: iOrderV3Fills {\n      aggregates {\n        distinctCount {\n          filler\n        }\n      }\n    }\n  }\n",
+  "hyperfx-app/GetLiquidityProvider": "  query GetLiquidityProvider($id: String!) {\n    liquidityProvider: solverInventories(\n      first: 1\n      filter: { solver: { equalToInsensitive: $id } }\n    ) {\n      nodes {\n        solver\n      }\n    }\n  }\n",
+  "sdk/RequestStatusM": "  query RequestStatusM($hash: String!) {\n  requestV2s(\n    filter: { commitment: { equalTo: $hash } }\n  ) {\n    nodes {\n      commitment\n      timeoutTimestamp\n      source\n      dest\n      to\n      from\n      nonce\n      body\n      statusMetadata {\n        nodes {\n          blockHash\n          blockNumber\n          timestamp\n          chain\n          status\n          transactionHash\n        }\n      }\n    }\n  }\n}\n",
+  "sdk/GetRequestDetails": "query GetRequestDetails($commitment: String!) {\n  getRequestV2s(\n    filter: { commitment: { equalTo: $commitment } }\n  ) {\n    nodes {\n      id\n      source\n      dest\n      from\n      keys\n      nonce\n      height\n      context\n      timeoutTimestamp\n      fee\n      blockNumber\n      blockHash\n      transactionHash\n      blockTimestamp\n      chain\n      commitment\n      statusMetadata {\n        nodes {\n          status\n          chain\n          timestamp\n          blockNumber\n          blockHash\n          transactionHash\n        }\n      }\n    }\n  }\n}",
+  "sdk/StateMachineUpdatesByHeight": "query StateMachineUpdatesByHeight($statemachineId: String!, $height: Int!, $chain: String!) {\n\tstateMachineUpdateEvents(\n\t\tfilter: {\n\t\t\tand: [\n\t\t\t\t{ stateMachineId: { equalTo: $statemachineId } }\n\t\t\t\t{ height: { greaterThanOrEqualTo: $height } }\n\t\t\t\t{ chain: { equalTo: $chain } }\n\t\t\t]\n\t\t}\n\t\torderBy: HEIGHT_ASC\n\t\tfirst: 1\n\t) {\n    nodes {\n      height\n      stateMachineId\n      chain\n      blockHash\n      blockNumber\n      transactionHash\n      createdAt\n    }\n  }\n}\n",
+  "sdk/StateMachineUpdatesByHeightDesc": "query StateMachineUpdatesByHeightDesc($statemachineId: String!, $height: Int!, $chain: String!) {\n\tstateMachineUpdateEvents(\n\t\tfilter: {\n\t\t\tand: [\n\t\t\t\t{ stateMachineId: { equalTo: $statemachineId } }\n\t\t\t\t{ height: { greaterThanOrEqualTo: $height } }\n\t\t\t\t{ chain: { equalTo: $chain } }\n\t\t\t]\n\t\t}\n\t\torderBy: HEIGHT_DESC\n\t\tfirst: 1\n\t) {\n    nodes {\n      height\n      stateMachineId\n      chain\n      blockHash\n      blockNumber\n      transactionHash\n      createdAt\n    }\n  }\n}\n",
+  "sdk/StateMachineUpdatesByTimestamp": "query StateMachineUpdatesByTimestamp($statemachineId: String!, $commitmentTimestamp: BigFloat!, $chain: String!) {\n\tstateMachineUpdateEvents(\n\t\tfilter: {\n\t\t\tand: [\n\t\t\t\t{ stateMachineId: { equalTo: $statemachineId } }\n\t\t\t\t{ commitmentTimestamp: { greaterThanOrEqualTo: $commitmentTimestamp } }\n     \t\t\t{ chain: { equalTo: $chain } }\n\t\t\t]\n\t\t}\n\t\torderBy: COMMITMENT_TIMESTAMP_DESC\n\t\tfirst: 1\n\t) {\n    nodes {\n        height\n        stateMachineId\n        chain\n        blockHash\n        blockNumber\n        transactionHash\n        commitmentTimestamp\n        createdAt\n      }\n    }\n  }\n",
+  "sdk/LatestStateMachineUpdate": "query LatestStateMachineUpdate($statemachineId: String!, $chain: String!) {\n\tstateMachineUpdateEvents(\n\t\tfilter: {\n\t\t\tand: [\n\t\t\t\t{ stateMachineId: { equalTo: $statemachineId } }\n\t\t\t\t{ chain: { equalTo: $chain } }\n\t\t\t]\n\t\t}\n\t\torderBy: HEIGHT_DESC\n\t\tfirst: 1\n\t) {\n\t\tnodes {\n\t\t\theight\n\t\t\tstateMachineId\n\t\t\tchain\n\t\t\tblockHash\n\t\t\tblockNumber\n\t\t\ttransactionHash\n\t\t\tcreatedAt\n\t\t}\n\t}\n}\n",
+  "sdk/GetResponseByRequestId": "query GetResponseByRequestId($requestId: String!) {\n  getResponses(filter: {requestId: {equalTo: $requestId}}) {\n    nodes {\n      id\n      commitment\n      responseMessage\n    }\n  }\n}\n",
+  "sdk/TokenPrice": "query TokenPrice($symbol: String!) {\n  tokenPrices(\n    filter: { symbol: { equalTo: $symbol } }\n  ) {\n    nodes {\n      id\n      symbol\n      address\n      currency\n      price\n      lastUpdatedAt\n    }\n  }\n}",
+  "simplex/OrderSummary": "query OrderSummary($commitment: String!) {\n  iOrderV3s(filter: { commitment: { equalTo: $commitment } }) {\n    nodes {\n      user\n      sourceChain\n      destChain\n      deadline\n      referrer\n      transactionHash\n      inputAssets { nodes { token amount index } }\n      outputAssets { nodes { token amount index } }\n      statusMetadata { nodes { status chain transactionHash filler } }\n    }\n  }\n}",
+  "simplex/TopUpOrder": "query TopUpOrder($commitment: String!) {\n\tiOrderV3s(filter: { commitment: { equalTo: $commitment } }) {\n\t\tnodes {\n\t\t\tstatus\n\t\t\tstatusMetadata { nodes { status timestamp transactionHash filler } }\n\t\t}\n\t}\n}",
+  "simplex/TopUpDelivery": "query TopUpDelivery($hash: String!) {\n\trequestV2s(\n\t\tfilter: {\n\t\t\tsource: { equalTo: \"EVM-56\" }\n\t\t\tdest: { equalTo: \"POLKADOT-3367\" }\n\t\t\tstatusMetadata: { some: { transactionHash: { equalTo: $hash } } }\n\t\t}\n\t) {\n\t\tnodes { commitment }\n\t}\n}",
+  "simplex/SolverInventory": "query SolverInventory($solver: String!) {\nr0: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1796300000000\", first: 1000) { nodes { chain tokenAddress balance } }\n}",
+  "simplex/SolverInventory #2": "query SolverInventory($solver: String!) {\nr0: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1796300000000\", first: 1000) { nodes { chain tokenAddress balance } }\nr1: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1796213600000\", first: 1000) { nodes { chain tokenAddress balance } }\nr2: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1793708000000\", first: 1000) { nodes { chain tokenAddress balance } }\n}",
+  "simplex/SolverInventory #3": "query SolverInventory($solver: String!) {\nr0: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1700000000000\", first: 1000) { nodes { chain tokenAddress balance } }\n}",
+  "simplex/SolverInventory #4": "query SolverInventory($solver: String!) {\nr0: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1796300000000\", first: 1000) { nodes { chain tokenAddress balance } }\nr1: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1796213600000\", first: 1000) { nodes { chain tokenAddress balance } }\nr2: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1796127200000\", first: 1000) { nodes { chain tokenAddress balance } }\nr3: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1796040800000\", first: 1000) { nodes { chain tokenAddress balance } }\nr4: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1795954400000\", first: 1000) { nodes { chain tokenAddress balance } }\nr5: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1795868000000\", first: 1000) { nodes { chain tokenAddress balance } }\nr6: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1795781600000\", first: 1000) { nodes { chain tokenAddress balance } }\nr7: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1795695200000\", first: 1000) { nodes { chain tokenAddress balance } }\nr8: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1795608800000\", first: 1000) { nodes { chain tokenAddress balance } }\nr9: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1795522400000\", first: 1000) { nodes { chain tokenAddress balance } }\nr10: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1795436000000\", first: 1000) { nodes { chain tokenAddress balance } }\nr11: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1795349600000\", first: 1000) { nodes { chain tokenAddress balance } }\nr12: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1795263200000\", first: 1000) { nodes { chain tokenAddress balance } }\nr13: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1795176800000\", first: 1000) { nodes { chain tokenAddress balance } }\nr14: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1795090400000\", first: 1000) { nodes { chain tokenAddress balance } }\nr15: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1795004000000\", first: 1000) { nodes { chain tokenAddress balance } }\nr16: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1794917600000\", first: 1000) { nodes { chain tokenAddress balance } }\nr17: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1794831200000\", first: 1000) { nodes { chain tokenAddress balance } }\nr18: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1794744800000\", first: 1000) { nodes { chain tokenAddress balance } }\nr19: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1794658400000\", first: 1000) { nodes { chain tokenAddress balance } }\nr20: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1794572000000\", first: 1000) { nodes { chain tokenAddress balance } }\nr21: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1794485600000\", first: 1000) { nodes { chain tokenAddress balance } }\nr22: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1794399200000\", first: 1000) { nodes { chain tokenAddress balance } }\nr23: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1794312800000\", first: 1000) { nodes { chain tokenAddress balance } }\nr24: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1794226400000\", first: 1000) { nodes { chain tokenAddress balance } }\nr25: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1794140000000\", first: 1000) { nodes { chain tokenAddress balance } }\nr26: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1794053600000\", first: 1000) { nodes { chain tokenAddress balance } }\nr27: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1793967200000\", first: 1000) { nodes { chain tokenAddress balance } }\nr28: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1793880800000\", first: 1000) { nodes { chain tokenAddress balance } }\nr29: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1793794400000\", first: 1000) { nodes { chain tokenAddress balance } }\nr30: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1793708000000\", first: 1000) { nodes { chain tokenAddress balance } }\nr31: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1793621600000\", first: 1000) { nodes { chain tokenAddress balance } }\nr32: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1793535200000\", first: 1000) { nodes { chain tokenAddress balance } }\nr33: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1793448800000\", first: 1000) { nodes { chain tokenAddress balance } }\nr34: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1793362400000\", first: 1000) { nodes { chain tokenAddress balance } }\nr35: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1793276000000\", first: 1000) { nodes { chain tokenAddress balance } }\nr36: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1793189600000\", first: 1000) { nodes { chain tokenAddress balance } }\nr37: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1793103200000\", first: 1000) { nodes { chain tokenAddress balance } }\nr38: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1793016800000\", first: 1000) { nodes { chain tokenAddress balance } }\nr39: solverInventories(filter: { solver: { equalTo: $solver } }, blockHeight: \"1792930400000\", first: 1000) { nodes { chain tokenAddress balance } }\n}"
+ },
+ "cases": [
+  {
+   "query": "orderbook/Inventory",
+   "shape": "first page on EVM-8453: both cursors null, all three flags true",
+   "variables": {
+    "chain": "EVM-8453",
+    "solvers": [
+     "0x20ab2e6d5e9ed19b5672cf9fa4b63289458b2938",
+     "0x21426d68a9e5df153fe75ce0fed20173ebcb80ef",
+     "0x3531daa12110bd78f39440895c2f50e9c3e2ec8e",
+     "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
+    ],
+    "tokens": [
+     "0x3b5f2810fb2168ffa9c73160f97bf9f2461ffa5c",
+     "0x46c85152bfe9f96829aa94755d9f915f9b10ef5f",
+     "0x50c5725949a6f0c72e6c4a641f24049a917db0cb",
+     "0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42",
+     "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+     "0xb755506531786c8ac63b756bab1ac387bacb0c04",
+     "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2",
+     "0x55d398326f99059ff775485246999027b3197955",
+     "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d"
+    ],
+    "first": 100,
+    "inventoryAfter": null,
+    "delegationAfter": null,
+    "withHead": true,
+    "withInventories": true,
+    "withDelegations": true
+   },
+   "rows": true
+  },
+  {
+   "query": "orderbook/Inventory",
+   "shape": "first page on EVM-56: both cursors null, all three flags true",
+   "variables": {
+    "chain": "EVM-56",
+    "solvers": [
+     "0x20ab2e6d5e9ed19b5672cf9fa4b63289458b2938",
+     "0x21426d68a9e5df153fe75ce0fed20173ebcb80ef",
+     "0x3531daa12110bd78f39440895c2f50e9c3e2ec8e",
+     "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
+    ],
+    "tokens": [
+     "0x3b5f2810fb2168ffa9c73160f97bf9f2461ffa5c",
+     "0x46c85152bfe9f96829aa94755d9f915f9b10ef5f",
+     "0x50c5725949a6f0c72e6c4a641f24049a917db0cb",
+     "0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42",
+     "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+     "0xb755506531786c8ac63b756bab1ac387bacb0c04",
+     "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2",
+     "0x55d398326f99059ff775485246999027b3197955",
+     "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d"
+    ],
+    "first": 100,
+    "inventoryAfter": null,
+    "delegationAfter": null,
+    "withHead": true,
+    "withInventories": true,
+    "withDelegations": true
+   },
+   "rows": true
+  },
+  {
+   "query": "orderbook/Inventory",
+   "shape": "first page on EVM-137: both cursors null, all three flags true",
+   "variables": {
+    "chain": "EVM-137",
+    "solvers": [
+     "0x20ab2e6d5e9ed19b5672cf9fa4b63289458b2938",
+     "0x21426d68a9e5df153fe75ce0fed20173ebcb80ef",
+     "0x3531daa12110bd78f39440895c2f50e9c3e2ec8e",
+     "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
+    ],
+    "tokens": [
+     "0x3b5f2810fb2168ffa9c73160f97bf9f2461ffa5c",
+     "0x46c85152bfe9f96829aa94755d9f915f9b10ef5f",
+     "0x50c5725949a6f0c72e6c4a641f24049a917db0cb",
+     "0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42",
+     "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+     "0xb755506531786c8ac63b756bab1ac387bacb0c04",
+     "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2",
+     "0x55d398326f99059ff775485246999027b3197955",
+     "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d"
+    ],
+    "first": 100,
+    "inventoryAfter": null,
+    "delegationAfter": null,
+    "withHead": true,
+    "withInventories": true,
+    "withDelegations": true
+   },
+   "rows": true
+  },
+  {
+   "query": "orderbook/Inventory",
+   "shape": "first page on EVM-1: both cursors null, all three flags true",
+   "variables": {
+    "chain": "EVM-1",
+    "solvers": [
+     "0x20ab2e6d5e9ed19b5672cf9fa4b63289458b2938",
+     "0x21426d68a9e5df153fe75ce0fed20173ebcb80ef",
+     "0x3531daa12110bd78f39440895c2f50e9c3e2ec8e",
+     "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
+    ],
+    "tokens": [
+     "0x3b5f2810fb2168ffa9c73160f97bf9f2461ffa5c",
+     "0x46c85152bfe9f96829aa94755d9f915f9b10ef5f",
+     "0x50c5725949a6f0c72e6c4a641f24049a917db0cb",
+     "0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42",
+     "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+     "0xb755506531786c8ac63b756bab1ac387bacb0c04",
+     "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2",
+     "0x55d398326f99059ff775485246999027b3197955",
+     "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d"
+    ],
+    "first": 100,
+    "inventoryAfter": null,
+    "delegationAfter": null,
+    "withHead": true,
+    "withInventories": true,
+    "withDelegations": true
+   },
+   "rows": true
+  },
+  {
+   "query": "orderbook/Inventory",
+   "shape": "first page, page_size=1 (hasNextPage true on both connections)",
+   "variables": {
+    "chain": "EVM-8453",
+    "solvers": [
+     "0x20ab2e6d5e9ed19b5672cf9fa4b63289458b2938",
+     "0x21426d68a9e5df153fe75ce0fed20173ebcb80ef",
+     "0x3531daa12110bd78f39440895c2f50e9c3e2ec8e",
+     "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
+    ],
+    "tokens": [
+     "0x3b5f2810fb2168ffa9c73160f97bf9f2461ffa5c",
+     "0x46c85152bfe9f96829aa94755d9f915f9b10ef5f",
+     "0x50c5725949a6f0c72e6c4a641f24049a917db0cb",
+     "0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42",
+     "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+     "0xb755506531786c8ac63b756bab1ac387bacb0c04",
+     "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2"
+    ],
+    "first": 1,
+    "inventoryAfter": null,
+    "delegationAfter": null,
+    "withHead": true,
+    "withInventories": true,
+    "withDelegations": true
+   },
+   "rows": true
+  },
+  {
+   "query": "orderbook/Inventory",
+   "shape": "solvers the indexer has not seeded",
+   "variables": {
+    "chain": "EVM-8453",
+    "solvers": [
+     "0x00000000000000000000000000000000000000aa"
+    ],
+    "tokens": [
+     "0x3b5f2810fb2168ffa9c73160f97bf9f2461ffa5c",
+     "0x46c85152bfe9f96829aa94755d9f915f9b10ef5f",
+     "0x50c5725949a6f0c72e6c4a641f24049a917db0cb",
+     "0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42",
+     "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+     "0xb755506531786c8ac63b756bab1ac387bacb0c04",
+     "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2"
+    ],
+    "first": 100,
+    "inventoryAfter": null,
+    "delegationAfter": null,
+    "withHead": true,
+    "withInventories": true,
+    "withDelegations": true
+   },
+   "rows": true
+  },
+  {
+   "query": "orderbook/Inventory",
+   "shape": "chain without an inventory head",
+   "variables": {
+    "chain": "EVM-999",
+    "solvers": [
+     "0x20ab2e6d5e9ed19b5672cf9fa4b63289458b2938",
+     "0x21426d68a9e5df153fe75ce0fed20173ebcb80ef",
+     "0x3531daa12110bd78f39440895c2f50e9c3e2ec8e",
+     "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
+    ],
+    "tokens": [
+     "0x3b5f2810fb2168ffa9c73160f97bf9f2461ffa5c",
+     "0x46c85152bfe9f96829aa94755d9f915f9b10ef5f",
+     "0x50c5725949a6f0c72e6c4a641f24049a917db0cb",
+     "0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42",
+     "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+     "0xb755506531786c8ac63b756bab1ac387bacb0c04",
+     "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2"
+    ],
+    "first": 100,
+    "inventoryAfter": null,
+    "delegationAfter": null,
+    "withHead": true,
+    "withInventories": true,
+    "withDelegations": true
+   },
+   "rows": false
+  },
+  {
+   "query": "orderbook/Inventory",
+   "shape": "solvers=[] -> flags head only (cycle.rs never sends this: it returns Idle first)",
+   "variables": {
+    "chain": "EVM-8453",
+    "solvers": [],
+    "tokens": [
+     "0x3b5f2810fb2168ffa9c73160f97bf9f2461ffa5c",
+     "0x46c85152bfe9f96829aa94755d9f915f9b10ef5f",
+     "0x50c5725949a6f0c72e6c4a641f24049a917db0cb",
+     "0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42",
+     "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+     "0xb755506531786c8ac63b756bab1ac387bacb0c04",
+     "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2"
+    ],
+    "first": 100,
+    "inventoryAfter": null,
+    "delegationAfter": null,
+    "withHead": true,
+    "withInventories": false,
+    "withDelegations": false
+   },
+   "rows": true
+  },
+  {
+   "query": "orderbook/Inventory",
+   "shape": "tokens=[] -> inventories skipped, delegations asked (cycle.rs never sends this)",
+   "variables": {
+    "chain": "EVM-8453",
+    "solvers": [
+     "0x20ab2e6d5e9ed19b5672cf9fa4b63289458b2938",
+     "0x21426d68a9e5df153fe75ce0fed20173ebcb80ef",
+     "0x3531daa12110bd78f39440895c2f50e9c3e2ec8e",
+     "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
+    ],
+    "tokens": [],
+    "first": 100,
+    "inventoryAfter": null,
+    "delegationAfter": null,
+    "withHead": true,
+    "withInventories": false,
+    "withDelegations": true
+   },
+   "rows": true
+  },
+  {
+   "query": "orderbook/Order",
+   "shape": "order with one output asset",
+   "variables": {
+    "id": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
+   },
+   "rows": true
+  },
+  {
+   "query": "orderbook/Order",
+   "shape": "order with two output assets",
+   "variables": {
+    "id": "0xfc431e6ebcb96a3f489c5b356d8882b6805597bedaed1bf993a8e98a8e63e41d"
+   },
+   "rows": true
+  },
+  {
+   "query": "orderbook/Order",
+   "shape": "commitment the indexer has not indexed",
+   "variables": {
+    "id": "0x00000000000000000000000000000000000000000000000000000000000000aa"
+   },
+   "rows": false
+  },
+  {
+   "query": "orderbook/Order",
+   "shape": "order whose output assets are not in the sample",
+   "variables": {
+    "id": "0x7a920fc71f22a0f8b912883b19d1d26fda9608705da2489b269a9c9e6d07775c"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetHyperbridgeStats",
+   "shape": "yesterday = ISO string with Z",
+   "variables": {
+    "yesterday": "2026-12-02T12:00:00.000Z",
+    "excludedVolumeIds": [
+     "Transfer.DOT.EVM-8453",
+     "Transfer.vDOT.EVM-8453"
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "status=All, no chain or date filter",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetGetRequests",
+   "shape": "status=All, no chain or date filter",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "status=Completed, no chain or date filter",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "DESTINATION"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetGetRequests",
+   "shape": "status=Completed, no chain or date filter",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "DESTINATION"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "status=Timed Out, no chain or date filter",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetGetRequests",
+   "shape": "status=Timed Out, no chain or date filter",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "status=Pending Timeout, no chain or date filter",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT"
+    ],
+    "excludeStatusList": [
+     "TIMED_OUT",
+     "DESTINATION"
+    ],
+    "timeoutFilter": {
+     "lessThanOrEqualTo": "1796300000",
+     "notEqualTo": "0"
+    }
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetGetRequests",
+   "shape": "status=Pending Timeout, no chain or date filter",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT"
+    ],
+    "excludeStatusList": [
+     "TIMED_OUT",
+     "DESTINATION"
+    ],
+    "timeoutFilter": {
+     "lessThanOrEqualTo": "1796300000",
+     "notEqualTo": "0"
+    }
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "status=Pending, no chain or date filter",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE"
+    ],
+    "excludeStatusList": [
+     "TIMED_OUT",
+     "HYPERBRIDGE_DELIVERED",
+     "DESTINATION",
+     "HYPERBRIDGE_TIMED_OUT"
+    ],
+    "orFilter": [
+     {
+      "timeoutTimestamp": {
+       "equalTo": "0"
+      }
+     },
+     {
+      "timeoutTimestamp": {
+       "greaterThan": "1796300000"
+      }
+     }
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetGetRequests",
+   "shape": "status=Pending, no chain or date filter",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE"
+    ],
+    "excludeStatusList": [
+     "TIMED_OUT",
+     "HYPERBRIDGE_DELIVERED",
+     "DESTINATION",
+     "HYPERBRIDGE_TIMED_OUT"
+    ],
+    "orFilter": [
+     {
+      "timeoutTimestamp": {
+       "equalTo": "0"
+      }
+     },
+     {
+      "timeoutTimestamp": {
+       "greaterThan": "1796300000"
+      }
+     }
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "status=Delivered, no chain or date filter",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "HYPERBRIDGE_DELIVERED"
+    ],
+    "excludeStatusList": [
+     "TIMED_OUT",
+     "DESTINATION",
+     "HYPERBRIDGE_TIMED_OUT"
+    ],
+    "orFilter": [
+     {
+      "timeoutTimestamp": {
+       "equalTo": "0"
+      }
+     },
+     {
+      "timeoutTimestamp": {
+       "greaterThan": "1796300000"
+      }
+     }
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetGetRequests",
+   "shape": "status=Delivered, no chain or date filter",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "HYPERBRIDGE_DELIVERED"
+    ],
+    "excludeStatusList": [
+     "TIMED_OUT",
+     "DESTINATION",
+     "HYPERBRIDGE_TIMED_OUT"
+    ],
+    "orFilter": [
+     {
+      "timeoutTimestamp": {
+       "equalTo": "0"
+      }
+     },
+     {
+      "timeoutTimestamp": {
+       "greaterThan": "1796300000"
+      }
+     }
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "status=All, page 2 (offset 10)",
+   "variables": {
+    "first": 10,
+    "offset": 10,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "status=All, src=EVM-8453 dst=EVM-56",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-8453"
+    ],
+    "destList": [
+     "EVM-56"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "status=All, src=EVM-56 dst=EVM-8453",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-56"
+    ],
+    "destList": [
+     "EVM-8453"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "status=All, date from only",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": [],
+    "dateTimeFilter": {
+     "greaterThanOrEqualTo": "2026-12-01T00:00:00.000Z"
+    }
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "status=All, date from and to",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": [],
+    "dateTimeFilter": {
+     "greaterThanOrEqualTo": "2026-11-01T00:00:00.000Z",
+     "lessThanOrEqualTo": "2026-12-02T23:59:59.999Z"
+    }
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "status=Completed, src=EVM-8453, date from and to",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-8453"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "DESTINATION"
+    ],
+    "excludeStatusList": [],
+    "dateTimeFilter": {
+     "greaterThanOrEqualTo": "2026-11-01T00:00:00.000Z",
+     "lessThanOrEqualTo": "2026-12-02T23:59:59.999Z"
+    }
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "URL ?page=abc -> offset NaN -> JSON null",
+   "variables": {
+    "first": 10,
+    "offset": null,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "URL ?src=nonsense (unknown chain id)",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "nonsense"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetGetRequests",
+   "shape": "status=All, page 2 (offset 10)",
+   "variables": {
+    "first": 10,
+    "offset": 10,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetGetRequests",
+   "shape": "status=All, src=EVM-8453 dst=EVM-56",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-8453"
+    ],
+    "destList": [
+     "EVM-56"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetGetRequests",
+   "shape": "status=All, src=EVM-56 dst=EVM-8453",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-56"
+    ],
+    "destList": [
+     "EVM-8453"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetGetRequests",
+   "shape": "status=All, date from only",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": [],
+    "dateTimeFilter": {
+     "greaterThanOrEqualTo": "2026-12-01T00:00:00.000Z"
+    }
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetGetRequests",
+   "shape": "status=All, date from and to",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": [],
+    "dateTimeFilter": {
+     "greaterThanOrEqualTo": "2026-11-01T00:00:00.000Z",
+     "lessThanOrEqualTo": "2026-12-02T23:59:59.999Z"
+    }
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetGetRequests",
+   "shape": "status=Completed, src=EVM-8453, date from and to",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-8453"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "DESTINATION"
+    ],
+    "excludeStatusList": [],
+    "dateTimeFilter": {
+     "greaterThanOrEqualTo": "2026-11-01T00:00:00.000Z",
+     "lessThanOrEqualTo": "2026-12-02T23:59:59.999Z"
+    }
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetGetRequests",
+   "shape": "URL ?page=abc -> offset NaN -> JSON null",
+   "variables": {
+    "first": 10,
+    "offset": null,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetGetRequests",
+   "shape": "URL ?src=nonsense (unknown chain id)",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "nonsense"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE",
+     "HYPERBRIDGE_DELIVERED",
+     "HYPERBRIDGE_TIMED_OUT",
+     "DESTINATION",
+     "TIMED_OUT"
+    ],
+    "excludeStatusList": []
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "status=Pending, as sent on 2026-11-27 (so one row matches)",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE"
+    ],
+    "excludeStatusList": [
+     "TIMED_OUT",
+     "HYPERBRIDGE_DELIVERED",
+     "DESTINATION",
+     "HYPERBRIDGE_TIMED_OUT"
+    ],
+    "orFilter": [
+     {
+      "timeoutTimestamp": {
+       "equalTo": "0"
+      }
+     },
+     {
+      "timeoutTimestamp": {
+       "greaterThan": "1795800000"
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetPostRequests",
+   "shape": "status=Delivered, as sent on 2026-11-27",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "HYPERBRIDGE_DELIVERED"
+    ],
+    "excludeStatusList": [
+     "TIMED_OUT",
+     "DESTINATION",
+     "HYPERBRIDGE_TIMED_OUT"
+    ],
+    "orFilter": [
+     {
+      "timeoutTimestamp": {
+       "equalTo": "0"
+      }
+     },
+     {
+      "timeoutTimestamp": {
+       "greaterThan": "1795800000"
+      }
+     }
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetGetRequests",
+   "shape": "status=Pending, as sent on 2026-11-27",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-97",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "EVM-130",
+     "SUBSTRATE-PDEX"
+    ],
+    "statusList": [
+     "SOURCE"
+    ],
+    "excludeStatusList": [
+     "TIMED_OUT",
+     "HYPERBRIDGE_DELIVERED",
+     "DESTINATION",
+     "HYPERBRIDGE_TIMED_OUT"
+    ],
+    "orFilter": [
+     {
+      "timeoutTimestamp": {
+       "equalTo": "0"
+      }
+     },
+     {
+      "timeoutTimestamp": {
+       "greaterThan": "1795800000"
+      }
+     }
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetPostRequestsByAddresses",
+   "shape": "one address",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "orFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     },
+     {
+      "to": {
+       "includesInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetPostRequestsByAddresses",
+   "shape": "two addresses (a known contract with several addresses)",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "orFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     },
+     {
+      "to": {
+       "includesInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     },
+     {
+      "from": {
+       "equalToInsensitive": "0xe8599c331dc16fe8e6ED264E332b0f5007d32B2e"
+      }
+     },
+     {
+      "to": {
+       "includesInsensitive": "0xe8599c331dc16fe8e6ED264E332b0f5007d32B2e"
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetPostRequestsByAddresses",
+   "shape": "one address, page 2",
+   "variables": {
+    "first": 10,
+    "offset": 10,
+    "orFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     },
+     {
+      "to": {
+       "includesInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetPostRequestsByAddresses",
+   "shape": "address with no messages",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "orFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0x00000000000000000000000000000000000000aa"
+      }
+     },
+     {
+      "to": {
+       "includesInsensitive": "0x00000000000000000000000000000000000000aa"
+      }
+     }
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetPostRequestsByAddresses",
+   "shape": "one address",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "orFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     },
+     {
+      "to": {
+       "includesInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetPostRequestsByAddresses",
+   "shape": "two addresses (a known contract with several addresses)",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "orFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     },
+     {
+      "to": {
+       "includesInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     },
+     {
+      "from": {
+       "equalToInsensitive": "0xe8599c331dc16fe8e6ED264E332b0f5007d32B2e"
+      }
+     },
+     {
+      "to": {
+       "includesInsensitive": "0xe8599c331dc16fe8e6ED264E332b0f5007d32B2e"
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetPostRequestsByAddresses",
+   "shape": "one address, page 2",
+   "variables": {
+    "first": 10,
+    "offset": 10,
+    "orFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     },
+     {
+      "to": {
+       "includesInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetPostRequestsByAddresses",
+   "shape": "address with no messages",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "orFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0x00000000000000000000000000000000000000aa"
+      }
+     },
+     {
+      "to": {
+       "includesInsensitive": "0x00000000000000000000000000000000000000aa"
+      }
+     }
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetGetRequestsByAddresses",
+   "shape": "one address",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "orFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetGetRequestsByAddresses",
+   "shape": "two addresses",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "orFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     },
+     {
+      "from": {
+       "equalToInsensitive": "0xe8599c331dc16fe8e6ED264E332b0f5007d32B2e"
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetGetRequestsByAddresses",
+   "shape": "address with no messages",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "orFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0x00000000000000000000000000000000000000aa"
+      }
+     }
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetGetRequestsByAddresses",
+   "shape": "one address",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "orFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetGetRequestsByAddresses",
+   "shape": "two addresses",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "orFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     },
+     {
+      "from": {
+       "equalToInsensitive": "0xe8599c331dc16fe8e6ED264E332b0f5007d32B2e"
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetGetRequestsByAddresses",
+   "shape": "address with no messages",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "orFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0x00000000000000000000000000000000000000aa"
+      }
+     }
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetPostRequestsByAddresses",
+   "shape": "URL ?address=<free text> (not an address)",
+   "variables": {
+    "first": 10,
+    "offset": 0,
+    "orFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "hello"
+      }
+     },
+     {
+      "to": {
+       "includesInsensitive": "hello"
+      }
+     }
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/SearchTransactions",
+   "shape": "full commitment, lower case",
+   "variables": {
+    "searchTerm": "0x657bfa9562c1a69815617e078a0a5057e8d46e640bd6514ea211a10d41fdaf08"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/SearchTransactions",
+   "shape": "5-character prefix",
+   "variables": {
+    "searchTerm": "0x657"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/SearchTransactions",
+   "shape": "prefix of a GET request id",
+   "variables": {
+    "searchTerm": "0xc7d7573420"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/SearchTransactions",
+   "shape": "text that matches nothing",
+   "variables": {
+    "searchTerm": "zzzzzzz"
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/SearchTransactions",
+   "shape": "text with LIKE wildcards",
+   "variables": {
+    "searchTerm": "0x65%_"
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetTransactionById",
+   "shape": "id = POST commitment",
+   "variables": {
+    "id": "0x657bfa9562c1a69815617e078a0a5057e8d46e640bd6514ea211a10d41fdaf08"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetTransactionById",
+   "shape": "id = GET request commitment",
+   "variables": {
+    "id": "0xc7d757342035771a3222b94592ac6016191a1311bfcd99675194be2e838fa13d"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetTransactionById",
+   "shape": "id = a status transaction hash",
+   "variables": {
+    "id": "0xa86b88680a6706d5ce39bfeb123fb76dd18d4818128dacfb6035b0463c76a84f"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetTransactionById",
+   "shape": "id unknown",
+   "variables": {
+    "id": "0x00000000000000000000000000000000000000000000000000000000000000aa"
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetCommitmentByTransactionHash",
+   "shape": "a status transaction hash",
+   "variables": {
+    "transactionHash": "0xa86b88680a6706d5ce39bfeb123fb76dd18d4818128dacfb6035b0463c76a84f"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetCommitmentByTransactionHash",
+   "shape": "unknown hash",
+   "variables": {
+    "transactionHash": "0x00000000000000000000000000000000000000000000000000000000000000aa"
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetThirdPartyAddressStats",
+   "shape": "one address",
+   "variables": {
+    "postFromFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0xe8599c331dc16fe8e6ED264E332b0f5007d32B2e"
+      }
+     }
+    ],
+    "postToFilter": [
+     {
+      "to": {
+       "includesInsensitive": "0xe8599c331dc16fe8e6ED264E332b0f5007d32B2e"
+      }
+     }
+    ],
+    "getFromFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0xe8599c331dc16fe8e6ED264E332b0f5007d32B2e"
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetThirdPartyAddressStats",
+   "shape": "two addresses",
+   "variables": {
+    "postFromFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     },
+     {
+      "from": {
+       "equalToInsensitive": "0xe8599c331dc16fe8e6ED264E332b0f5007d32B2e"
+      }
+     }
+    ],
+    "postToFilter": [
+     {
+      "to": {
+       "includesInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     },
+     {
+      "to": {
+       "includesInsensitive": "0xe8599c331dc16fe8e6ED264E332b0f5007d32B2e"
+      }
+     }
+    ],
+    "getFromFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+      }
+     },
+     {
+      "from": {
+       "equalToInsensitive": "0xe8599c331dc16fe8e6ED264E332b0f5007d32B2e"
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetThirdPartyAddressStats",
+   "shape": "address with no messages",
+   "variables": {
+    "postFromFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0x00000000000000000000000000000000000000aa"
+      }
+     }
+    ],
+    "postToFilter": [
+     {
+      "to": {
+       "includesInsensitive": "0x00000000000000000000000000000000000000aa"
+      }
+     }
+    ],
+    "getFromFilter": [
+     {
+      "from": {
+       "equalToInsensitive": "0x00000000000000000000000000000000000000aa"
+      }
+     }
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetLatestStateMachineUpdatesOnHyperbridge",
+   "shape": "mainnet: stateMachineId=POLKADOT-3367",
+   "variables": {
+    "stateMachineId": "POLKADOT-3367"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetLatestStateMachineUpdatesOnHyperbridge",
+   "shape": "testnet value KUSAMA-4009 (no rows in the mainnet sample)",
+   "variables": {
+    "stateMachineId": "KUSAMA-4009"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetLatestStateMachineUpdatesOnOtherChains",
+   "shape": "mainnet: stateMachineId=POLKADOT-3367 (sample has no other-chain rows)",
+   "variables": {
+    "stateMachineId": "POLKADOT-3367"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetLatestStateMachineUpdatesOnOtherChains",
+   "shape": "testnet value KUSAMA-4009 (makes every sampled row an other-chain row)",
+   "variables": {
+    "stateMachineId": "KUSAMA-4009"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetNetworkMessageCount",
+   "shape": "networkStateMachineId=EVM-56",
+   "variables": {
+    "networkStateMachineId": "EVM-56"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetNetworkMessageCount",
+   "shape": "networkStateMachineId=EVM-137",
+   "variables": {
+    "networkStateMachineId": "EVM-137"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetNetworkMessageCount",
+   "shape": "networkStateMachineId=POLKADOT-3367",
+   "variables": {
+    "networkStateMachineId": "POLKADOT-3367"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetNetworkMessageCount",
+   "shape": "networkStateMachineId=SUBSTRATE-cere",
+   "variables": {
+    "networkStateMachineId": "SUBSTRATE-cere"
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetBandwidthAppsPage",
+   "shape": "first page: first=100, after left out",
+   "variables": {
+    "first": 100
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetBandwidthAppById",
+   "shape": "known app id",
+   "variables": {
+    "id": "EVM-1-5762e54a92f331226dec592a4cebcf35579ffdc2"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetBandwidthAppById",
+   "shape": "unknown app id",
+   "variables": {
+    "id": "EVM-1-0000000000000000000000000000000000000000"
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetBandwidthAppDailyConsumption",
+   "shape": "known app id, first=400",
+   "variables": {
+    "appId": "EVM-1-5762e54a92f331226dec592a4cebcf35579ffdc2",
+    "first": 400
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetBandwidthAppDailyConsumption",
+   "shape": "unknown app id, first=400",
+   "variables": {
+    "appId": "EVM-1-0000000000000000000000000000000000000000",
+    "first": 400
+   },
+   "rows": false
+  },
+  {
+   "query": "explorer/GetBandwidthTiers",
+   "shape": "no variables",
+   "variables": {},
+   "rows": true
+  },
+  {
+   "query": "explorer/GetBandwidthSubscriptionsByApp",
+   "shape": "known app id",
+   "variables": {
+    "appId": "EVM-1-5762e54a92f331226dec592a4cebcf35579ffdc2"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetNetworkDetails",
+   "shape": "networkStateMachineId=EVM-56",
+   "variables": {
+    "networkStateMachineId": "EVM-56"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetTransactionByCommitment",
+   "shape": "POST commitment",
+   "variables": {
+    "commitment": "0x657bfa9562c1a69815617e078a0a5057e8d46e640bd6514ea211a10d41fdaf08"
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetThirdPartyPostRequestAddresses",
+   "shape": "excludeAddresses filled, first=500",
+   "variables": {
+    "excludeAddresses": [
+     "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+    ],
+    "first": 500
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetThirdPartyPostToAddresses",
+   "shape": "excludeAddresses filled, first=500",
+   "variables": {
+    "excludeAddresses": [
+     "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+    ],
+    "first": 500
+   },
+   "rows": true
+  },
+  {
+   "query": "explorer/GetThirdPartyGetRequestAddresses",
+   "shape": "excludeAddresses filled, first=500",
+   "variables": {
+    "excludeAddresses": [
+     "0xAe041F7B0CB581876832830baeB6a2Aa2a3C9716"
+    ],
+    "first": 500
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "no filter, batch at offset 0",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "no filter, batch at offset 100",
+   "variables": {
+    "first": 100,
+    "offset": 100,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "no filter, batch at offset 200",
+   "variables": {
+    "first": 100,
+    "offset": 200,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "no filter, batch at offset 300",
+   "variables": {
+    "first": 100,
+    "offset": 300,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "status=Pending",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "andFilter": [
+     {
+      "and": [
+       {
+        "status": {
+         "equalTo": "PLACED"
+        }
+       },
+       {
+        "statusMetadata": {
+         "none": {
+          "status": {
+           "in": [
+            "FILLED",
+            "REDEEMED",
+            "REFUNDED"
+           ]
+          }
+         }
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "status=Completed",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "andFilter": [
+     {
+      "and": [
+       {
+        "status": {
+         "in": [
+          "FILLED",
+          "REDEEMED"
+         ]
+        }
+       },
+       {
+        "statusMetadata": {
+         "none": {
+          "status": {
+           "equalTo": "REFUNDED"
+          }
+         }
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "status=Partially Filled",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "andFilter": [
+     {
+      "status": {
+       "equalTo": "REFUNDED"
+      }
+     },
+     {
+      "partialFills": {
+       "some": {
+        "id": {
+         "isNull": false
+        }
+       }
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "status=Refunded",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "andFilter": [
+     {
+      "status": {
+       "equalTo": "REFUNDED"
+      }
+     },
+     {
+      "partialFills": {
+       "none": {
+        "id": {
+         "isNull": false
+        }
+       }
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "user address filter (orFilter)",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "orFilter": [
+     {
+      "user": {
+       "includesInsensitive": "7f929bc0c702370d5e94e00240ba3e6b1e69f605"
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "filler address filter (andFilter)",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "andFilter": [
+     {
+      "fills": {
+       "some": {
+        "filler": {
+         "equalToInsensitive": "0xce319986ca4D5d0893751a628D0db3Dc8fc91d62"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "transaction hash / commitment search",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "andFilter": [
+     {
+      "or": [
+       {
+        "commitment": {
+         "includesInsensitive": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
+        }
+       },
+       {
+        "transactionHash": {
+         "includesInsensitive": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
+        }
+       },
+       {
+        "statusMetadata": {
+         "some": {
+          "transactionHash": {
+           "includesInsensitive": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
+          }
+         }
+        }
+       },
+       {
+        "fills": {
+         "some": {
+          "transactionHash": {
+           "includesInsensitive": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
+          }
+         }
+        }
+       },
+       {
+        "partialFills": {
+         "some": {
+          "transactionHash": {
+           "includesInsensitive": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
+          }
+         }
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "input token = USDC",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "andFilter": [
+     {
+      "inputAssets": {
+       "some": {
+        "or": [
+         {
+          "token": {
+           "includesInsensitive": "833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+          }
+         }
+        ]
+       }
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "output token = cNGN (not paid to an off-ramp)",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "andFilter": [
+     {
+      "outputAssets": {
+       "some": {
+        "or": [
+         {
+          "and": [
+           {
+            "token": {
+             "includesInsensitive": "46c85152bfe9f96829aa94755d9f915f9b10ef5f"
+            }
+           },
+           {
+            "beneficiary": {
+             "notIncludesInsensitive": "e6ce6907528b4c9a69fe53f54b46a1dc1be987ae"
+            }
+           },
+           {
+            "beneficiary": {
+             "notIncludesInsensitive": "81763f1bec921ec94c1fb814d9f5d0a563c588e3"
+            }
+           }
+          ]
+         }
+        ]
+       }
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "output token = naira (paid to an off-ramp)",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "andFilter": [
+     {
+      "outputAssets": {
+       "some": {
+        "or": [
+         {
+          "beneficiary": {
+           "includesInsensitive": "e6ce6907528b4c9a69fe53f54b46a1dc1be987ae"
+          }
+         },
+         {
+          "beneficiary": {
+           "includesInsensitive": "81763f1bec921ec94c1fb814d9f5d0a563c588e3"
+          }
+         }
+        ]
+       }
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "referrer filter",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "andFilter": [
+     {
+      "referrer": {
+       "in": [
+        "0x687970657266782d737761700000000000000000000000000000000000000000"
+       ]
+      }
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "source chain EVM-56, destination EVM-8453",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-56"
+    ],
+    "destList": [
+     "EVM-8453"
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "date from only",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "dateTimeFilter": {
+     "greaterThanOrEqualTo": "2026-11-25T00:00:00.000Z"
+    }
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "date from and to",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "dateTimeFilter": {
+     "greaterThanOrEqualTo": "2026-11-01T00:00:00.000Z",
+     "lessThanOrEqualTo": "2026-11-30T23:59:59.999Z"
+    }
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "status=Completed + user + date",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ],
+    "dateTimeFilter": {
+     "greaterThanOrEqualTo": "2026-10-01T00:00:00.000Z"
+    },
+    "orFilter": [
+     {
+      "user": {
+       "includesInsensitive": "7f929bc0c702370d5e94e00240ba3e6b1e69f605"
+      }
+     }
+    ],
+    "andFilter": [
+     {
+      "and": [
+       {
+        "status": {
+         "in": [
+          "FILLED",
+          "REDEEMED"
+         ]
+        }
+       },
+       {
+        "statusMetadata": {
+         "none": {
+          "status": {
+           "equalTo": "REFUNDED"
+          }
+         }
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwaps",
+   "shape": "URL ?src=nonsense (unknown chain id)",
+   "variables": {
+    "first": 100,
+    "offset": 0,
+    "sourceList": [
+     "nonsense"
+    ],
+    "destList": [
+     "EVM-1",
+     "EVM-11155111",
+     "EVM-100",
+     "EVM-8453",
+     "EVM-84532",
+     "EVM-10",
+     "EVM-11155420",
+     "EVM-42161",
+     "EVM-421614",
+     "EVM-56",
+     "EVM-1868",
+     "EVM-97",
+     "SUBSTRATE-argn",
+     "SUBSTRATE-cere",
+     "POLKADOT-3367",
+     "POLKADOT-3367",
+     "KUSAMA-4009",
+     "POLKADOT-2030",
+     "KUSAMA-2030",
+     "EVM-420420419",
+     "SUBSTRATE-zkv_",
+     "SUBSTRATE-zkv_",
+     "KUSAMA-2086",
+     "POLKADOT-2086",
+     "EVM-137",
+     "EVM-80002",
+     "EVM-688689",
+     "EVM-420420417",
+     "EVM-3448148188",
+     "KUSAMA-2034",
+     "POLKADOT-2034",
+     "SUBSTRATE-PDEX"
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "hyperfx-app/GetSwapById",
+   "shape": "order with one output",
+   "variables": {
+    "id": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwapById",
+   "shape": "order with two outputs",
+   "variables": {
+    "id": "0xfc431e6ebcb96a3f489c5b356d8882b6805597bedaed1bf993a8e98a8e63e41d"
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwapById",
+   "shape": "order with four fills",
+   "variables": {
+    "id": "0x5fbec00a0ca11d6ee96a506a261a5aed4e9bf9cb131f4185b49333d137404eb1"
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwapById",
+   "shape": "unknown id",
+   "variables": {
+    "id": "0x00000000000000000000000000000000000000000000000000000000000000aa"
+   },
+   "rows": false
+  },
+  {
+   "query": "hyperfx-app/GetSwapBids",
+   "shape": "order with one bid",
+   "variables": {
+    "commitment": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwapBids",
+   "shape": "order with two bids",
+   "variables": {
+    "commitment": "0x816f5f1c9f40bbb9b84ea7a8735d997051f6b83b3ea0db2bfc0f9e1f77cf3e16"
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwapBids",
+   "shape": "order without bids",
+   "variables": {
+    "commitment": "0x00000000000000000000000000000000000000000000000000000000000000aa"
+   },
+   "rows": false
+  },
+  {
+   "query": "hyperfx-app/GetHyperbridgeBlockTimestamps",
+   "shape": "block numbers as decimal strings (never an empty list)",
+   "variables": {
+    "blockNumbers": [
+     "13019334",
+     "12824981",
+     "12709337"
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetHyperbridgeBlockTimestamps",
+   "shape": "one block the indexer has no reward for",
+   "variables": {
+    "blockNumbers": [
+     "1"
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "hyperfx-app/GetSwapDistinctInputTokens",
+   "shape": "first=100",
+   "variables": {
+    "first": 100
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwapDistinctOutputTokens",
+   "shape": "first=100",
+   "variables": {
+    "first": 100
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwapPartialFills",
+   "shape": "order with four partial fills",
+   "variables": {
+    "orderId": "0x5fbec00a0ca11d6ee96a506a261a5aed4e9bf9cb131f4185b49333d137404eb1"
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwapPartialFills",
+   "shape": "order without partial fills",
+   "variables": {
+    "orderId": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
+   },
+   "rows": false
+  },
+  {
+   "query": "hyperfx-app/GetSwapPartialFillsByOrderIds",
+   "shape": "several order ids (never an empty list)",
+   "variables": {
+    "orderIds": [
+     "0x5fbec00a0ca11d6ee96a506a261a5aed4e9bf9cb131f4185b49333d137404eb1",
+     "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e",
+     "0xb230ecf313a77846b1ecc288297938f1d1dd36e91aed8567802751a4a65b4f69"
+    ]
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetSwapPartialFillsByOrderIds",
+   "shape": "ids without partial fills",
+   "variables": {
+    "orderIds": [
+     "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
+    ]
+   },
+   "rows": false
+  },
+  {
+   "query": "hyperfx-app/GetSwapDistinctReferrers",
+   "shape": "first=100",
+   "variables": {
+    "first": 100
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetCumulativePlacedIntentGatewayVolume",
+   "shape": "no variables",
+   "variables": {},
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetTokenUsdPrice",
+   "shape": "symbol upper-cased: CNGN",
+   "variables": {
+    "symbol": "CNGN"
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetTokenUsdPrice",
+   "shape": "symbol the indexer has no price for",
+   "variables": {
+    "symbol": "DAI"
+   },
+   "rows": false
+  },
+  {
+   "query": "hyperfx-app/GetTokenUsdPrice",
+   "shape": "symbol USDT0",
+   "variables": {
+    "symbol": "USDT0"
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetUserIntentOrders",
+   "shape": "first page: addresses=[20-byte, 32-byte], first=100, after=null",
+   "variables": {
+    "addresses": [
+     "0x7f929bc0c702370d5e94e00240ba3e6b1e69f605",
+     "0x0000000000000000000000007f929bc0c702370d5e94e00240ba3e6b1e69f605"
+    ],
+    "first": 100,
+    "after": null
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetUserIntentOrders",
+   "shape": "wallet without orders",
+   "variables": {
+    "addresses": [
+     "0x00000000000000000000000000000000000000aa",
+     "0x00000000000000000000000000000000000000000000000000000000000000aa"
+    ],
+    "first": 100,
+    "after": null
+   },
+   "rows": false
+  },
+  {
+   "query": "hyperfx-app/GetIntentOrderBySession",
+   "shape": "session address lower-cased",
+   "variables": {
+    "session": "0x987f47d97bd7bf9a69b7ae895b69069554f0ba15"
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetIntentOrderBySession",
+   "shape": "session the indexer has not seen",
+   "variables": {
+    "session": "0x00000000000000000000000000000000000000aa"
+   },
+   "rows": false
+  },
+  {
+   "query": "hyperfx-app/GetIntentOrderById",
+   "shape": "known order id",
+   "variables": {
+    "id": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetIntentOrderById",
+   "shape": "order with four fills",
+   "variables": {
+    "id": "0x5fbec00a0ca11d6ee96a506a261a5aed4e9bf9cb131f4185b49333d137404eb1"
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetIntentOrderById",
+   "shape": "unknown order id",
+   "variables": {
+    "id": "0x00000000000000000000000000000000000000000000000000000000000000aa"
+   },
+   "rows": false
+  },
+  {
+   "query": "hyperfx-app/GetAnalyticsVolumeHistory",
+   "shape": "period=all/1y/90d: since clamps to 2026-07-01",
+   "variables": {
+    "since": "2026-07-01T00:00:00.000Z"
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetAnalyticsVolumeHistory",
+   "shape": "period=30d",
+   "variables": {
+    "since": "2026-11-03T12:00:00.000Z"
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetAnalyticsVolumeHistory",
+   "shape": "period=24h",
+   "variables": {
+    "since": "2026-12-02T12:00:00.000Z"
+   },
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetAnalyticsProtocolMetrics",
+   "shape": "no variables",
+   "variables": {},
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetAnalyticsProtocolMetrics (distinct counts)",
+   "shape": "no variables",
+   "variables": {},
+   "rows": true
+  },
+  {
+   "query": "hyperfx-app/GetLiquidityProvider",
+   "shape": "solver address lower-cased",
+   "variables": {
+    "id": "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
+   },
+   "rows": true
+  },
+  {
+   "query": "sdk/RequestStatusM",
+   "shape": "known commitment",
+   "variables": {
+    "hash": "0x657bfa9562c1a69815617e078a0a5057e8d46e640bd6514ea211a10d41fdaf08"
+   },
+   "rows": true
+  },
+  {
+   "query": "sdk/RequestStatusM",
+   "shape": "request with a timeout",
+   "variables": {
+    "hash": "0x77386c7cb5c61ac0799d8134562c2a000eb35bafb5420572f7ccb11f74b90fb4"
+   },
+   "rows": true
+  },
+  {
+   "query": "sdk/RequestStatusM",
+   "shape": "unknown commitment",
+   "variables": {
+    "hash": "0x00000000000000000000000000000000000000000000000000000000000000aa"
+   },
+   "rows": false
+  },
+  {
+   "query": "sdk/GetRequestDetails",
+   "shape": "known commitment",
+   "variables": {
+    "commitment": "0xc7d757342035771a3222b94592ac6016191a1311bfcd99675194be2e838fa13d"
+   },
+   "rows": true
+  },
+  {
+   "query": "sdk/GetRequestDetails",
+   "shape": "unknown commitment",
+   "variables": {
+    "commitment": "0x00000000000000000000000000000000000000000000000000000000000000aa"
+   },
+   "rows": false
+  },
+  {
+   "query": "sdk/StateMachineUpdatesByHeight",
+   "shape": "height is a JS number, updates exist above it",
+   "variables": {
+    "statemachineId": "EVM-137",
+    "chain": "POLKADOT-3367",
+    "height": 98390000
+   },
+   "rows": true
+  },
+  {
+   "query": "sdk/StateMachineUpdatesByHeight",
+   "shape": "height above every indexed update",
+   "variables": {
+    "statemachineId": "EVM-137",
+    "chain": "POLKADOT-3367",
+    "height": 999999999
+   },
+   "rows": false
+  },
+  {
+   "query": "sdk/StateMachineUpdatesByHeight",
+   "shape": "state machine EVM-56",
+   "variables": {
+    "statemachineId": "EVM-56",
+    "chain": "POLKADOT-3367",
+    "height": 1
+   },
+   "rows": true
+  },
+  {
+   "query": "sdk/StateMachineUpdatesByHeightDesc",
+   "shape": "height is a JS number, updates exist above it",
+   "variables": {
+    "statemachineId": "EVM-137",
+    "chain": "POLKADOT-3367",
+    "height": 98390000
+   },
+   "rows": true
+  },
+  {
+   "query": "sdk/StateMachineUpdatesByHeightDesc",
+   "shape": "height above every indexed update",
+   "variables": {
+    "statemachineId": "EVM-137",
+    "chain": "POLKADOT-3367",
+    "height": 999999999
+   },
+   "rows": false
+  },
+  {
+   "query": "sdk/StateMachineUpdatesByHeightDesc",
+   "shape": "state machine EVM-56",
+   "variables": {
+    "statemachineId": "EVM-56",
+    "chain": "POLKADOT-3367",
+    "height": 1
+   },
+   "rows": true
+  },
+  {
+   "query": "sdk/StateMachineUpdatesByTimestamp",
+   "shape": "commitmentTimestamp = bigint.toString()",
+   "variables": {
+    "statemachineId": "EVM-137",
+    "chain": "POLKADOT-3367",
+    "commitmentTimestamp": "1796290000"
+   },
+   "rows": true
+  },
+  {
+   "query": "sdk/StateMachineUpdatesByTimestamp",
+   "shape": "timestamp later than every update",
+   "variables": {
+    "statemachineId": "EVM-137",
+    "chain": "POLKADOT-3367",
+    "commitmentTimestamp": "1999999999"
+   },
+   "rows": false
+  },
+  {
+   "query": "sdk/LatestStateMachineUpdate",
+   "shape": "EVM-137 on Hyperbridge",
+   "variables": {
+    "statemachineId": "EVM-137",
+    "chain": "POLKADOT-3367"
+   },
+   "rows": true
+  },
+  {
+   "query": "sdk/LatestStateMachineUpdate",
+   "shape": "pair with no updates",
+   "variables": {
+    "statemachineId": "POLKADOT-3367",
+    "chain": "EVM-56"
+   },
+   "rows": false
+  },
+  {
+   "query": "sdk/GetResponseByRequestId",
+   "shape": "request with a response",
+   "variables": {
+    "requestId": "0xc7d757342035771a3222b94592ac6016191a1311bfcd99675194be2e838fa13d"
+   },
+   "rows": true
+  },
+  {
+   "query": "sdk/GetResponseByRequestId",
+   "shape": "request without a response",
+   "variables": {
+    "requestId": "0x00000000000000000000000000000000000000000000000000000000000000aa"
+   },
+   "rows": false
+  },
+  {
+   "query": "sdk/TokenPrice",
+   "shape": "symbol cNGN",
+   "variables": {
+    "symbol": "cNGN"
+   },
+   "rows": true
+  },
+  {
+   "query": "sdk/TokenPrice",
+   "shape": "symbol USDC",
+   "variables": {
+    "symbol": "USDC"
+   },
+   "rows": true
+  },
+  {
+   "query": "sdk/TokenPrice",
+   "shape": "unknown symbol",
+   "variables": {
+    "symbol": "DAI"
+   },
+   "rows": false
+  },
+  {
+   "query": "simplex/OrderSummary",
+   "shape": "known commitment",
+   "variables": {
+    "commitment": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
+   },
+   "rows": true
+  },
+  {
+   "query": "simplex/OrderSummary",
+   "shape": "order with two outputs",
+   "variables": {
+    "commitment": "0xfc431e6ebcb96a3f489c5b356d8882b6805597bedaed1bf993a8e98a8e63e41d"
+   },
+   "rows": true
+  },
+  {
+   "query": "simplex/OrderSummary",
+   "shape": "unknown commitment",
+   "variables": {
+    "commitment": "0x00000000000000000000000000000000000000000000000000000000000000aa"
+   },
+   "rows": false
+  },
+  {
+   "query": "simplex/TopUpOrder",
+   "shape": "known commitment",
+   "variables": {
+    "commitment": "0xa36fe995bd63f278c0537d6145e6ac8750298d6071c36b0d7600d0f829d44b4e"
+   },
+   "rows": true
+  },
+  {
+   "query": "simplex/TopUpOrder",
+   "shape": "unknown commitment",
+   "variables": {
+    "commitment": "0x00000000000000000000000000000000000000000000000000000000000000aa"
+   },
+   "rows": false
+  },
+  {
+   "query": "simplex/TopUpDelivery",
+   "shape": "a status transaction hash (the sample has no EVM-56 -> POLKADOT-3367 request)",
+   "variables": {
+    "hash": "0xa86b88680a6706d5ce39bfeb123fb76dd18d4818128dacfb6035b0463c76a84f"
+   },
+   "rows": false
+  },
+  {
+   "query": "simplex/SolverInventory",
+   "shape": "one instant = now in milliseconds",
+   "variables": {
+    "solver": "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
+   },
+   "rows": true
+  },
+  {
+   "query": "simplex/SolverInventory #2",
+   "shape": "three instants: now, one day ago, thirty days ago",
+   "variables": {
+    "solver": "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
+   },
+   "rows": true
+  },
+  {
+   "query": "simplex/SolverInventory #3",
+   "shape": "an instant before the indexer saw the solver",
+   "variables": {
+    "solver": "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
+   },
+   "rows": true
+  },
+  {
+   "query": "simplex/SolverInventory",
+   "shape": "solver the indexer does not know",
+   "variables": {
+    "solver": "0x00000000000000000000000000000000000000aa"
+   },
+   "rows": false
+  },
+  {
+   "query": "simplex/SolverInventory #4",
+   "shape": "forty instants in one request (BATCH = 40: forty aliases)",
+   "variables": {
+    "solver": "0xce319986ca4d5d0893751a628d0db3dc8fc91d62"
+   },
+   "rows": true
+  }
+ ]
+}

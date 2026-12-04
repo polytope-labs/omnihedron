@@ -15,9 +15,10 @@
 
 //! Integration tests for PostGraphile smart tag support.
 //!
-//! These tests verify that `@foreignFieldName` and `@singleForeignFieldName`
-//! constraint comments (used by SubQuery's `@derivedFrom` directive) correctly
-//! override the auto-generated backward relation field names.
+//! These tests verify that `@foreignFieldName` and `@singleForeignFieldName` comments (used by
+//! SubQuery's `@derivedFrom` directive, and by Omniplex) override the auto-generated backward
+//! relation field names. The reference service (`@graphile-contrib/pg-simplify-inflector`) only
+//! knows the second tag as `@foreignSingleFieldName`; this service reads both spellings.
 
 #[allow(unused)]
 mod common;
@@ -101,9 +102,9 @@ async fn test_smart_tag_replaces_default_name() {
 	println!("smart tag replaces default name: testBooksByCreatorId → error ✓");
 }
 
-/// Verify that `@singleForeignFieldName profile` on the one-to-one
-/// `test_author_profiles_author_id_fkey` exposes the backward relation
-/// as `profile` instead of the default `testAuthorProfileByAuthorId`.
+/// `@singleForeignFieldName profile` on the one-to-one `test_author_profiles_author_id_fkey`
+/// names the backward relation `profile`. The name the reference service gives it instead,
+/// from the column (`author_id` has the opposite name `authored`), does not exist here.
 #[tokio::test]
 async fn test_smart_tag_single_foreign_field_name() {
 	let rust_url = rust_url();
@@ -116,7 +117,6 @@ async fn test_smart_tag_single_foreign_field_name() {
 	let query = r#"{
         testAuthor(id: "author-alice") {
             id
-            name
             profile {
                 id
                 bio
@@ -136,6 +136,11 @@ async fn test_smart_tag_single_foreign_field_name() {
 	let profile = resp.pointer("/data/testAuthor/profile").expect("'profile' field missing");
 	assert_eq!(profile["id"], "profile-alice");
 	assert_eq!(profile["bio"], "Alice writes mystery novels.");
+
+	let resp = rust_client
+		.query(r#"{ testAuthor(id: "author-alice") { authoredTestAuthorProfile { id } } }"#)
+		.await;
+	assert!(has_graphql_errors(&resp), "the tag replaces the default name: {resp}");
 
 	println!("smart tag @singleForeignFieldName: profile ✓");
 }
@@ -251,6 +256,10 @@ async fn test_smart_tag_introspection() {
 	assert!(
 		fields.contains(&"profile".to_string()),
 		"TestAuthor should have 'profile' field from @singleForeignFieldName: {fields:?}"
+	);
+	assert!(
+		!fields.contains(&"authoredTestAuthorProfile".to_string()),
+		"TestAuthor should NOT have the default 'authoredTestAuthorProfile': {fields:?}"
 	);
 	assert!(
 		!fields.contains(&"testBooksByCreatorId".to_string()),

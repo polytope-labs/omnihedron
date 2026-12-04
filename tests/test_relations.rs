@@ -183,38 +183,35 @@ async fn test_forward_relation_filter() {
 
 #[tokio::test]
 async fn test_relation_exists_filter() {
-	let rust_url = rust_url();
-	let rust_client = TestClient::new(&rust_url);
-	if rust_client.health().await.is_server_error() {
-		eprintln!("SKIP: Rust service not available");
+	if !services_available() {
+		eprintln!("SKIP: Services not available.");
 		return;
 	}
+	let rust_client = TestClient::new(&rust_url());
+	let ts_client = TestClient::new(&ts_url());
 
-	let query_true = r#"{ testBooks(filter: { creatorExists: true }) { totalCount } }"#;
-	let resp_true = rust_client.query(query_true).await;
+	// `…Exists` exists only for a nullable key: `test_collection_books.collection_id` is one,
+	// `test_books.creator_id` is not, so PostGraphile has no `creatorExists`.
+	let mut counts = vec![];
+	for exists in [true, false] {
+		let query = format!(
+			"{{ testCollectionBooks(filter: {{ collectionExists: {exists} }}) {{ totalCount nodes {{ id }} }} }}"
+		);
+		let ts = ts_client.query(&query).await;
+		let rust = rust_client.query(&query).await;
+		compare_responses(&format!("collectionExists: {exists}"), &ts, &rust);
+		counts.push(rust.pointer("/data/testCollectionBooks/totalCount").and_then(|v| v.as_i64()));
+	}
+	assert_eq!(counts, [Some(3), Some(1)], "three books have a collection, one does not");
+
+	let required = r#"{ testBooks(filter: { creatorExists: true }) { totalCount } }"#;
 	assert!(
-		resp_true
-			.get("errors")
-			.and_then(|e| e.as_array())
-			.map(|a| a.is_empty())
-			.unwrap_or(true),
-		"exists:true returned errors: {resp_true}"
+		has_graphql_errors(&ts_client.query(required).await),
+		"PostGraphile has no creatorExists"
 	);
-	let count_true = resp_true
-		.pointer("/data/testBooks/totalCount")
-		.and_then(|v| v.as_i64())
-		.unwrap_or(0);
-	assert!(count_true > 0, "all test_books have an author → count should be > 0");
+	assert!(has_graphql_errors(&rust_client.query(required).await), "creatorExists must not exist");
 
-	let query_false = r#"{ testBooks(filter: { creatorExists: false }) { totalCount } }"#;
-	let resp_false = rust_client.query(query_false).await;
-	let count_false = resp_false
-		.pointer("/data/testBooks/totalCount")
-		.and_then(|v| v.as_i64())
-		.unwrap_or(-1);
-	assert_eq!(count_false, 0, "all test_books have an author → false should return 0");
-
-	println!("relationExists: true→{count_true}, false→{count_false} ✓");
+	println!("relationExists: true→{:?}, false→{:?} ✓", counts[0], counts[1]);
 }
 
 #[tokio::test]

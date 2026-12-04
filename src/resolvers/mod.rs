@@ -30,57 +30,79 @@ pub mod relations;
 pub mod search;
 pub mod single;
 
-/// The column a relation lookup orders by, as a `t.`-qualified SQL fragment.
-///
-/// SubQuery's history tables carry an internal `_id` surrogate key and keep
-/// several versions of each entity, so `_id` is the only total order over them.
-/// A schema written without SubQuery's history columns has no `_id` at all, and
-/// PostgreSQL rejects the whole query when an `ORDER BY` names a column that
-/// does not exist — so those tables order by `id` instead.
-///
-/// This turns on whether the table *has* an `_id` column, not on whether it is
-/// historical: `is_historical` tracks `_block_range`, and a table can have
-/// either column without the other.
-pub fn relation_order_by(has_internal_id: bool) -> &'static str {
-	if has_internal_id { r#"t."_id""# } else { r#"t."id""# }
+use crate::db::Error;
+
+/// Convert the error of a statement into an `async_graphql::Error`. The message is PostgreSQL's
+/// own, with nothing added, which is what the TypeScript service sends. A resolver only converts:
+/// the failed statement is logged by [`crate::db::RequestClient`], which every statement passes.
+pub fn pg_to_gql_error(e: impl Into<Error>) -> async_graphql::Error {
+	async_graphql::Error::new(match e.into() {
+		Error::Postgres(e) => match e.as_db_error() {
+			Some(db) => db.message().to_string(),
+			None => e.to_string(),
+		},
+		other => other.to_string(),
+	})
 }
 
 #[cfg(test)]
 mod tests {
-	use super::relation_order_by;
+	use serde_json::json;
 
-	#[test]
-	fn orders_history_tables_by_internal_id() {
-		assert_eq!(relation_order_by(true), r#"t."_id""#);
-	}
+	use crate::{
+		db::RequestClient,
+		schema::testing::{Logs, Scratch},
+	};
 
-	#[test]
-	fn orders_tables_without_internal_id_by_id() {
-		assert_eq!(relation_order_by(false), r#"t."id""#);
-	}
-}
+	/// A statement PostgreSQL refuses for a value of the request is not an error of the service,
+	/// and is not logged as one: the client has the message. A failure that is the service's or
+	/// the database's is, and what it says is written escaped, so that a line break in a value
+	/// that PostgreSQL quotes cannot make a line of its own. Every statement is logged where it
+	/// passes, `RequestClient`, so a resolver that only converts the error logs it too.
+	#[tokio::test]
+	async fn a_value_of_the_request_is_not_an_error_of_the_service_and_is_never_logged_raw() {
+		let ddl = "CREATE TABLE {s}.items (id text PRIMARY KEY, price numeric); \
+			INSERT INTO {s}.items VALUES ('a', 1); \
+			CREATE TABLE {s}.things (id uuid PRIMARY KEY);";
+		let Some(scratch) = Scratch::create("logged", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+		let logs = Logs::capture();
 
-/// Extract the actual PostgreSQL error message from a `tokio_postgres::Error`.
-///
-/// `tokio_postgres::Error`'s `Display` just shows "db error" for server-side
-/// errors.  The real message (e.g. "canceling statement due to statement timeout")
-/// is inside the `DbError` accessible via `.as_db_error()`.
-pub fn pg_error_detail(e: &tokio_postgres::Error) -> String {
-	if let Some(db) = e.as_db_error() {
-		let mut msg = db.message().to_string();
-		if let Some(detail) = db.detail() {
-			msg.push_str(": ");
-			msg.push_str(detail);
+		// The client's value is what PostgreSQL rejects, and it quotes it with its line break.
+		let query = r#"{ items(filter: { price: { equalTo: "x\nFAKE LINE" } }) { totalCount } }"#;
+		let answer = scratch.query(&schema, query).await;
+		assert!(
+			answer["errors"][0]["message"]
+				.as_str()
+				.unwrap()
+				.contains("invalid input syntax"),
+			"the client has the message: {answer}"
+		);
+		// So are the aggregates and a `nodeId` that holds no uuid, which only converted the error.
+		let aggregates =
+			r#"{ items(filter: { price: { equalTo: "x" } }) { aggregates { sum { price } } } }"#;
+		assert!(scratch.query(&schema, aggregates).await["errors"][0]["message"].is_string());
+		let node_id = crate::schema::cursor::encode_node_id("things", &[json!("not a uuid\nFAKE")]);
+		let by_node_id = scratch
+			.query(&schema, &format!(r#"{{ thingByNodeId(nodeId: "{node_id}") {{ id }} }}"#))
+			.await;
+		assert!(by_node_id["data"]["thingByNodeId"].is_null(), "{by_node_id}");
+		assert_eq!(logs.text(), "", "a value of the request is not logged as an error");
+
+		// The database's failure is an error, on one line, whatever its message holds, whichever
+		// way the statement was asked.
+		let client = RequestClient::new(&scratch.pool);
+		let raise = "DO $$ BEGIN RAISE EXCEPTION E'first line\\nFAKE LINE \\x1b[31m'; END $$";
+		client.query(raise, &[]).await.map(|_| ()).unwrap_err();
+		client.query_one(raise, &[]).await.map(|_| ()).unwrap_err();
+		client.query_opt(raise, &[]).await.map(|_| ()).unwrap_err();
+		let text = logs.text();
+		assert_eq!(text.lines().count(), 3, "{text}");
+		for line in text.lines() {
+			assert!(line.contains("ERROR") && line.contains("Statement failed"), "{line}");
+			assert!(line.contains("first line\\nFAKE LINE"), "{line}");
 		}
-		msg
-	} else {
-		e.to_string()
+		assert!(!text.contains('\x1b'), "{text:?}");
+		scratch.remove().await;
 	}
-}
-
-/// Convert a `tokio_postgres::Error` into an `async_graphql::Error` with a
-/// human-readable message extracted from the underlying `DbError`.
-pub fn pg_to_gql_error(e: tokio_postgres::Error) -> async_graphql::Error {
-	let detail = pg_error_detail(&e);
-	async_graphql::Error::new(format!("db error: {detail}"))
 }

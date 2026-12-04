@@ -11,7 +11,7 @@ Omnihedron is published to Docker Hub as `polytopelabs/omnihedron`.
 docker pull polytopelabs/omnihedron:latest
 ```
 
-Tags follow semver (`v0.1.0`, `v0.2.0`, etc.) plus SHA-based tags for each release.
+Each release is pushed with two tags: its version, such as `2.0.0`, and `latest`. The image is built for `linux/amd64`.
 
 ## Health check
 
@@ -33,12 +33,13 @@ An explicit compose `healthcheck` overrides the image's.
 | Flag | Env var | Default | Description |
 |---|---|---|---|
 | `--url` | `OMNIHEDRON_HEALTHCHECK_URL` | `http://127.0.0.1:<port>/health` | Full URL to probe (overrides `--port`) |
-| `--port` / `-p` | `OMNIHEDRON_PORT` | `3000` | Port the local server listens on |
+| `--port` / `-p` | `PORT`, `SUBQL_QUERY_PORT`, `OMNIHEDRON_PORT` | `3000` | Port the local server listens on, chosen the way the server chooses it |
 | `--timeout` | `OMNIHEDRON_HEALTHCHECK_TIMEOUT` | `3` | Request timeout in seconds |
 
-The check inherits the container's environment but not its `command:` arguments. If the
-port is set only via `command: ["--port", "4000"]`, set `OMNIHEDRON_PORT=4000` instead (or
-pass `--port 4000` in the healthcheck test).
+The check inherits the container's environment but not its `command:` arguments. It reads
+the port from the same variables as the server, in the same order, so a port set through
+`PORT`, `SUBQL_QUERY_PORT` or `OMNIHEDRON_PORT` needs nothing more. If the port is set only
+via `command: ["--port", "4000"]`, pass `--port 4000` in the healthcheck test too.
 
 Exit codes: `0` when `/health` returns 2xx; `1` when the probe fails (non-2xx, including
 `503` when the database is down or the server is shutting down, timeout, connection error);
@@ -58,13 +59,17 @@ This starts:
 | Service | Description | Port |
 |---|---|---|
 | `postgres` | PostgreSQL 17 with fixture data | `5433` |
-| `db-init` | One-shot fixture loader (skips if DB already populated) | — |
-| `subql-query-ts` | TypeScript `@subql/query` for comparison | `3001` |
-| `omnihedron` | Rust service (built from local Dockerfile) | `3000` |
+| `db-init` | One-shot fixture loader. It runs `tests/fixtures/load.sh`, and skips if the database already has tables. | — |
+| `omnihedron` | Rust service for the schema `app` (built from the local Dockerfile) | `3000` |
+| `subql-query-ts` | TypeScript `@subql/query` for the schema `app` | `3001` |
+| `omnihedron-edge` | Rust service for the schema `edge` | `3002` |
+| `subql-query-ts-edge` | TypeScript `@subql/query` for the schema `edge` | `3003` |
 
-The development compose file is **idempotent** — it checks whether the database already has data before loading fixtures, so it's safe to restart without duplicating data. It also uses a named volume (`subql_postgres_data`) so your data survives restarts.
+The `omnihedron` image is built from `docker/Dockerfile`, which copies `target/release/omnihedron`. Build the binary first with `cargo build --release --bin omnihedron`, or use `scripts/start_services.sh`, which does both.
 
-You can set the schema name via environment variable:
+The fixture loader checks whether the database already has tables before it loads anything, so a restart does not load the data twice. The data lives in a named volume (`subql_postgres_data`) and survives restarts. To load changed fixtures, remove the volume with `docker compose down -v`.
+
+The first pair serves the schema named by `SCHEMA_NAME`, which defaults to `app`:
 
 ```bash
 SCHEMA_NAME=my_schema docker compose up -d
@@ -75,19 +80,25 @@ SCHEMA_NAME=my_schema docker compose up -d
 The CI compose file at `docker/docker-compose.ci.yml` is stripped down:
 
 - **No persistence** — no named volumes, data is ephemeral
-- **No idempotency check** — always loads fixtures fresh
+- **No idempotency check** — `db-fixture` always runs `tests/fixtures/load.sh`
 - **No omnihedron container** — CI builds and runs the binary on the host
 
-The CI workflow uses this to spin up PostgreSQL + TypeScript for integration testing.
+It starts PostgreSQL on port `5433` and two TypeScript services: `subql-query-ts` for the schema `app` on port `3001`, and `subql-query-ts-edge` for the schema `edge` on port `3003`.
 
 ## Building the image locally
 
-The Dockerfile expects a pre-built binary:
+`docker/Dockerfile` expects a pre-built binary:
 
 ```bash
 # Build the binary first
-cargo build --release
+cargo build --release --bin omnihedron
 
 # Then build the Docker image
 docker build -t omnihedron:latest -f docker/Dockerfile .
+```
+
+`docker/Dockerfile.ci` compiles the binary inside the image, so the host needs no Rust toolchain. The published image is built from it:
+
+```bash
+docker build -t omnihedron:latest -f docker/Dockerfile.ci .
 ```

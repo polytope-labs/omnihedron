@@ -9,6 +9,430 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-03
+
+omnihedron now answers like the TypeScript `@subql/query` service. Wherever the two disagreed,
+the TypeScript behaviour won, apart from a short list of
+[intended differences](/docs/migration#5-differences). A client written against the TypeScript
+service needs no change, unless it meets one of those. A client written against omnihedron 1.x may: every item marked **Breaking** can
+change what such a client sees. See
+[Upgrading from omnihedron 1.x](/docs/migration#6-upgrading-from-omnihedron-1x).
+
+### Changed
+
+Pagination and ordering
+
+- **Breaking:** cursors have PostGraphile's format: base64 of a JSON array such as
+  `["primary_key_asc",["<key>"]]`. They are interchangeable with the TypeScript service's.
+  Cursors issued by 1.x are rejected.
+- **Breaking:** without `orderBy`, rows come in primary key order (`_id` on a historical table).
+- **Breaking:** `orderBy` values for related tables have PostGraphile's names: `BOOKS_COUNT_ASC`,
+  `BOOKS_SUM_<COLUMN>_ASC`, `…__COUNT_ASC`, `…__<COLUMN>_ASC`. The 1.x-only spellings are gone.
+- **Breaking:** the `distinct` enum has no `_`-prefixed columns. The argument is `[enum]` with
+  default `null`.
+- **Breaking:** a negative `first`, `last` or `offset` is an error. `first: 0` and `last: 0` mean
+  "not given". An empty `after` or `before` means no cursor.
+- **Breaking:** in unsafe mode, a connection of the query (a root or a search connection) has no
+  default page size, and a connection under a parent row (nested or many-to-many) has
+  `--query-limit`. The TypeScript service has none for either, so a list under a parent was every
+  child row. The cut is silent unless the query selects `pageInfo { hasNextPage }` there. An
+  explicit `first` on a nested connection is cut to `--query-limit` too, which 1.0.16 did not do.
+- **Breaking:** `totalCount` and the aggregates cover the whole filtered set. Cursors, pagination
+  and `distinct` do not change them.
+
+Schema shape
+
+- **Breaking:** root connection fields are nullable. A failing root field is `null`, its error has
+  the field's `path`, and sibling root fields still answer.
+- **Breaking:** `nodes` is `[Entity]!`. `Edge.cursor` and `Edge.node` are nullable.
+- **Breaking:** table, column, relation and enum names follow PostGraphile's inflection exactly
+  (`pluralize`, lodash `camelCase`, the simplify inflector).
+- **Breaking:** a foreign key on a unique column gives a single-record field, and the connection
+  field beside it is deprecated. The field has PostGraphile's name unless a tag names it:
+  `@foreignFieldName`, `@foreignSingleFieldName`, or `@singleForeignFieldName`, the spelling
+  SubQuery and Omniplex write, which the TypeScript service does not read.
+- **Breaking:** many-to-many fields, their connection types and their edge types have
+  PostGraphile's names.
+- **Breaking:** single-row lookups take the real key columns with the columns' types
+  (`testAuthor(id: String!)`, `_global(chainId: String!)`), not `ID!`.
+- **Breaking:** a `nodeId` is built from the table name and the primary key. A malformed or
+  unknown `nodeId` gives `null`, not an error.
+- **Breaking:** the full-text search field is named like the function in camelCase
+  (`searchTestBooks`), takes every connection argument, and parses `search` like `pg-tsquery`.
+- **Breaking:** the historical argument (`blockHeight`, or `timestamp` on a timestamp-history
+  project) has the default `"9223372036854775807"`. An unreadable value is an error.
+- **Breaking:** the subscription payload type is `{Entity}Payload`.
+
+Values
+
+- **Breaking:** PostgreSQL renders every row value, as PostGraphile asks it to. `timestamp` keeps
+  fractional seconds, `timestamptz` is in the session time zone, `numeric` keeps every digit,
+  `bytea` prints as `\x…`, arrays keep NULL elements, whole-number floats print without `.0`.
+- **Breaking:** `_metadata` and `_metadatas` are ports of SubQuery's `GetMetadataPlugin`.
+  `_metadatas` has `totalCount` and `nodes` only.
+
+Filters and aggregates
+
+- **Breaking:** the `filter` argument is a port of `postgraphile-plugin-connection-filter` as
+  SubQuery configures it: the same operators per type and the same relation filters
+  (`some` / `every` / `none`, `…Exists`, `…Exist`).
+- **Breaking:** `includes`, `startsWith` and `endsWith` match `%` and `_` literally. `null` and
+  `{}` inside a filter are errors.
+- **Breaking:** aggregates are a port of `@graphile/pg-aggregates`: `sum` is `BigInt!`,
+  `BigFloat!` or `Float!`, group keys are PostgreSQL's text, `groupBy` enums are named
+  `{Entities}GroupBy`.
+
+Errors
+
+- **Breaking:** an error under a root field fails that root field: it is `null` and the error
+  carries the root field's `path`.
+- **Breaking:** database error messages are PostgreSQL's own text. The `db error: ` prefix is gone.
+- **Breaking:** a request that fails parsing or validation answers HTTP 400 with
+  `extensions.code` and no `data`.
+
+Command line, environment and HTTP
+
+- `--unsafe` is the flag's name. `--unsafe-mode` stays as an alias.
+- **Breaking:** an unknown flag is ignored instead of being an error, as yargs ignores it.
+- **Breaking:** the `PORT` variable is honoured and wins over `--port`. Without a port, the first
+  free port from 3000 to 3010 is used.
+- **Breaking:** the plain `NAME` variable replaces `--name`.
+- **Breaking:** `NODE_ENV=production` turns introspection off.
+- **Breaking:** the default database name is the user name.
+- **Breaking:** the query limits (depth, complexity, aliases, batch size, page size) are ports of
+  the TypeScript plugins. They apply in unsafe mode too.
+- **Breaking:** `--query-timeout` and `--max-connection` must be at least 1. A timeout of 0 (or an
+  empty value) switched the statement timeout off, and a pool of 0 never answered.
+- **Breaking:** the request body limit is 100 kB.
+- **Breaking:** `Cache-Control: max-age=5, public` is sent only for a single successful query.
+- Responses have `Content-Type: application/json`. Keys in `data` follow the order of the query.
+
+Limits on one request
+
+- A document is bounded by what the engine visits: at most 20,000 selections once fragments are
+  inlined (spreads and inline fragments count, whatever a spread leads to), and at most 100,000
+  values in its arguments once fragments are inlined and variables are substituted. See
+  [Fixed limits](/docs/configuration#fixed-limits).
+- A `filter` has at most 5,000 conditions, binds at most 10,000 values and refers to related rows
+  in at most 100 places. `orderBy` and `groupBy` take at most 32 values. An `orderBy` value that
+  repeats an earlier one is dropped.
+- A full-text `search` has at most 500 characters and nests groups at most 16 deep. The
+  `pg-tsquery` parser it is ported from has no limit, and a search of a few kilobytes took it
+  minutes, or overflowed its stack.
+- At most 50 GraphQL requests per pool connection (500 by default) are in flight at once. The next
+  one is answered HTTP 503 with `Retry-After: 1` at once, instead of waiting for a pool connection
+  until its deadline. A request is counted once its body has arrived. `POST /health` and
+  `POST /metrics` are GraphQL, and are counted, limited, measured and logged as such; only a `GET`
+  of them is left out.
+- A connection has 75 s to send a request header, which also closes it when it is idle after a
+  response; a body has 30 s to arrive (HTTP 408); a response that makes no progress for 30 s
+  closes the connection. Neither 1.0.16 nor the earlier builds of 2.0.0 had any of these.
+- Shutdown ends at most 5 s after `--shutdown-timeout`, with the connections left open closed. It
+  waited for every connection for ever, so a client that never read its response kept the process
+  alive until it was killed. The count of requests in flight, which shutdown waits for, no longer
+  grows with every client that hangs up.
+- A WebSocket (`--subscription`) runs its operations through the checks of an HTTP request, by the
+  same code, and with the same deadline and bound on statements. They bypassed all of them: a
+  query over a socket had no nesting or expansion bound, no depth, alias or complexity limit and no
+  introspection block, and one message could crash the process the way a request did. A socket is
+  bounded too: 100 kB a message (close code 1009), 20 operations (a client that goes on past that
+  is closed with 4429), 50 sockets for each pool connection (HTTP 503 beyond), a close with code
+  4408 after 90 s of silence (the server pings every 30 s) or when no `connection_init` comes in
+  10 s, and a subscriber that falls 1,024 events behind closes its socket with 1013 where its
+  events were dropped without a word. A query on a socket is a request in flight, counted with
+  those of HTTP, and refused with an error on the operation over the bound. An event has the time
+  of a request and at most 1,000 statements for what it reads, a list of `id` or `mutation` 1,000
+  values, and the protocol answered in the header is the one spoken. A close reason is cut to
+  the 123 bytes a close frame holds. See [WebSockets](/docs/configuration#websockets).
+- An event of a subscription is parsed once and the row of `_entity` is read once for all its
+  subscribers, where each read it again. What subscriptions ask of the pool waits at a gate of half
+  the connections, so a burst of events cannot hold them all and requests are still served.
+- Subscribers are told when events may have been missed. When the connection that delivers events is
+  lost and opened again, a subscription that was listening ends with an error that says so, and the
+  client subscribes again. The TypeScript service keeps the subscription and says nothing. That
+  connection can no longer deadlock on a burst of notifications while it runs a statement (the
+  schema listener's fix, now shared), and a statement that does not answer within 10 s makes it
+  open again. This is an intended difference.
+- A schema reload that changes the schema closes the open sockets with code 1012, so that their
+  clients connect again and get the new schema. The TypeScript service keeps the first schema it
+  built for every socket, for ever. Shutdown closes them with code 1001 and a close frame, and waits for them within
+  `--shutdown-timeout`. This is an intended difference.
+- An error in a nullable field of a subscription event is in the response of the event, with its
+  path. It was dropped, and the field was missing.
+- A request has three times `--query-timeout` to finish, and is cancelled with HTTP 500 after that;
+  the operations of a batch share that time. A request takes its pool connection when its first
+  statement runs, so one that is refused, or asks nothing of the database, never waits for one.
+- A request runs at most 10,000 statements, then fails the fields that ask for more with
+  `The request ran more than 10000 statements.` Every nested connection costs a statement for each
+  of its parents, and the operations of a batch count together. The TypeScript service runs one
+  statement for each root field.
+- A request resolves at most 500,000 argument values, the arguments of a field counted once for
+  every row it is read under: a large `filter` on a nested connection was held once for each
+  parent row, gigabytes for one small request. A response lists the first 1,000 errors of fields
+  and counts the rest in a last one: a field that fails under every row fails once for each.
+- A batch has at most 50 operations when `--query-batch-limit` is not given or is `0`, and its
+  operations run four at a time, at most half the pool. The TypeScript service has no default
+  limit, and reads `0` as none.
+- A compressed request body is read up to 101,376 bytes before it is inflated, instead of 8 MiB.
+  The persisted-query store holds at most 16 MiB and drops the query used longest ago, instead of
+  holding 10,000 queries and dropping any one.
+- A handler that panics answers HTTP 500, and the panic goes to the log (`--log-path`,
+  `--output-fmt`) instead of stderr.
+- The variables of one operation report at most 50 errors, then
+  `Too many errors processing variables, error limit reached. Execution aborted.`, as graphql-js
+  does. An error quotes at most 200 characters of a value; the TypeScript service quotes all of it.
+- `--query-depth-limit` skips an operation named `IntrospectionQuery` only when it selects
+  nothing but `__schema`, `__type` and `__typename`. The TypeScript service skips any operation
+  with that name.
+
+### Added
+
+- The TypeScript service's whole command line, in every spelling yargs accepts
+  (`--no-flag`, `--flag=false`, `--queryLimit`), and its `SUBQL_QUERY_*` variables.
+- The plain `PLAYGROUND` variable.
+- For databases written by Omniplex: `_metadata(chainId:)` reads the metadata table Omniplex
+  names after the chain, `lastProcessedTimestamp` is served when stored as text, and the schema
+  is also reloaded on the channel name 1.x listened on.
+- GraphQL on every path, by `POST` and by `GET ?query=`.
+- Automatic persisted queries, form-encoded bodies, compressed request bodies, and the
+  `/.well-known/apollo/server-health` endpoint.
+- Subscriptions on `/` as well as `/ws`.
+- `--metrics-address`: serve `/metrics` on an address of its own, and nothing else there, to keep
+  it off the public port. Off by default: `/metrics` is on the public port, as it was. `/health`
+  stays on the public port.
+- `orderBy` values `PRIMARY_KEY_ASC` and `PRIMARY_KEY_DESC`.
+- A lookup field for every unique constraint, such as `testAuthorProfileByAuthorId`.
+- `having` on `groupedAggregates`.
+- Filters on relation aggregates, ranges, intervals, JSON keys and arrays.
+- `aggregates` and `groupedAggregates` on nested, many-to-many and search connections.
+- The historical argument on nested, many-to-many and search connections and on single-row lookups.
+- `Query` is a `Node`: `nodeId` is `"query"` and `node(nodeId: "query")` returns it.
+- `tests/parity_*.rs`: tests that send the same request to both services and require the same
+  answer. `tests/parity_schema.rs` compares the whole introspected schema.
+- A second test schema (`edge`) with edge-case rows, and one fixture loader
+  (`tests/fixtures/load.sh`) for CI and local runs.
+- A third test schema (`omniplex`): the layout production runs on, with real rows and every
+  query the client applications send (`tests/parity_omniplex.rs`).
+
+### Fixed
+
+- A document with a fragment cycle, or with very deeply nested values, no longer crashes the
+  process. Such a document is an error. That holds for values behind a string with no closing
+  `"""`, which the parser reads as `""` and goes on, and for fragments that spread each other and
+  end in a fragment that does not exist.
+- Hot schema reload and subscriptions listen on the channel names SubQuery's indexer uses
+  (a 64-bit BLAKE2b hash).
+- Cursor paging returns the right rows under every ordering, forwards and backwards, on root
+  and nested connections.
+- `pageInfo.hasNextPage` and `hasPreviousPage` match PostGraphile's for every combination of
+  `first`, `last`, `offset`, `after` and `before`.
+- `distinct` keeps the direction of an `orderBy` on the same column, and works on nested
+  connections.
+- Relation filters and orderings by a child aggregate read the related rows at the requested
+  height.
+- `sum` over no rows is `"0"`. `min` and `max` work for `Float` and `smallint` columns.
+- Tables without an `id` column, and columns with capital letters in their name, can be listed,
+  filtered and ordered.
+- A role that can only `SELECT` sees the same schema: constraints are read from `pg_catalog`.
+- `--dictionary-optimisation` takes effect.
+- A request uses one pool connection, forward relations included. They took a second one, so with
+  as many requests at once as the pool has connections, each holding one and waiting for another,
+  nothing finished until the request deadline.
+- A connection goes back to the pool only when it is idle. When a client hangs up or the deadline
+  passes during a statement, the connection is held until that statement ends, instead of serving
+  the next request behind it.
+- `first`, `last` and `offset` are parameters of the SQL statement, not part of its text. Each
+  value a client sent made a new prepared statement on every pooled connection (1.0.16 did the
+  same), and PostgreSQL keeps one for as long as the connection lives.
+- The list of `in`, `notIn`, `inInsensitive` and `notInInsensitive` is one array parameter
+  (`= ANY`, `<> ALL`) whatever its length. A parameter for each item made one prepared statement
+  for each length a client sent. The rows an operator matches are the same, `NULL` items included.
+- Every connection is read-only (`default_transaction_read_only`), opens within 10 s or is given
+  up, and pins the settings the values read back depend on: `IntervalStyle=postgres` (an interval
+  was read as zeros in any other style), `DateStyle=ISO`, `bytea_output=hex` and
+  `extra_float_digits=1`. `TimeZone` stays the server's, as in the TypeScript service.
+- With `DB_HOST_READ`, a schema reload reads the schema on the primary. It read the replica, which
+  may not have replayed the change that was announced, and then kept the old schema until the next
+  notification.
+- A connection keeps at most 1,000 prepared statements. The text of a statement follows the shape
+  of a request, which a client chooses, and PostgreSQL keeps each statement for as long as the
+  connection lives. A full cache is emptied and the server deallocates what it held
+  (`omnihedron_stmt_cache_evictions_total` counts them). A statement longer than 8 kB is prepared
+  for its request only.
+- A schema reload drops the prepared statements of every connection. After a column changed type,
+  each connection failed every statement it had prepared over that table with
+  `cached plan must not change result type` until the process was restarted. A reload that reads
+  what the schema in use was built from (the listener connected again, or the announcement was not
+  about the schema) drops them too, and swaps nothing.
+- A failing forward relation reports PostgreSQL's message, and logs it, instead of `db error`.
+- Start-up and a schema reload read the schema on one connection. With `--max-connection 1`
+  start-up waited for a second one for ever.
+- `--log-path` and `--log-rotate` take effect. The log goes to the file instead of stdout.
+- `--query-explain` logs every GraphQL query and every SQL statement.
+- A numeric command-line value is read as JavaScript reads it (`1e3`, `0x10`).
+- Hot reload cannot stop silently. The connection that listens only marks the schema as out of
+  date and never waits for the task, which a queue of 16 notifications, full while the task ran a
+  keep-alive statement, deadlocked. A rebuild that fails leaves the schema in place and is tried
+  again with a growing delay (it was tried five times, and then never), and `/health` and the
+  metric `omnihedron_schema_stale` say that the schema is stale, and `/health` since when
+  (`/health` said "current" unless the number of tables had changed). A burst of notifications is one rebuild. The schema is
+  built off the async workers, and a panic in the build is an error. A rebuild that takes longer
+  than 60 s has failed. The history mode that cannot be read fails the rebuild instead of
+  becoming `blockHeight`. A change announced while the first schema is read is not lost.
+- Every identifier in a statement is quoted by one function (`sql::quote`). The `orderBy`
+  expressions, the subscription lookup and the `LISTEN` statement wrote their own, and a schema,
+  table or column name with a `"` in it broke them.
+- A column the schema hides (tagged `@omit`, or the internal `_id` and `_block_range`) is hidden
+  everywhere. It was offered in the aggregate types, in `having`, in `distinct`, in the `aggregates`
+  filter of a relation and in the aggregate values of `orderBy`, so that a client could read its
+  value (`aggregates { max { secret } }`). The TypeScript service shares the defect; this is an
+  intended difference. One rule in one place decides what a table exposes
+  (`introspection::model::TableInfo::new`), and the code that builds the schema cannot reach a
+  hidden column.
+- `@omit filter`, `@omit order`, `@omit many`, `@omit all` and `@omit manyToMany` are honoured on
+  tables, columns and foreign keys, as in the TypeScript service. Only `@omit` (`read`) hides data.
+  The words of an `@omit` list are trimmed (`@omit update, read` hides).
+- `rowCountEstimate` lists the tables the schema exposes, not `_metadata_*` and omitted tables.
+- A table the database role cannot `SELECT` is not in the schema (it was published, and every query
+  on it failed). A search function is served only when it is stable, takes one `text` argument,
+  returns a table of its own schema and does not omit `execute`.
+- A key of `char(n)` or `bit(n)` is found by a lookup and by `nodeId`. The key was cast to
+  `character`, which is `character(1)`.
+- A domain over a domain is read as the type at the end of the chain (a `numeric` went through a
+  double).
+- A table, column, enum or tag whose name GraphQL cannot hold (a column that starts with a digit
+  too: its `orderBy` values start with `__`, which graphql-js refuses in a schema), a composite column, a table with no
+  column to show, and a `@primaryKey`, `@unique` or `@foreignKey` comment that names what is not
+  there no longer stop the service or break a table: each is left out, with a warning that names
+  it. Database text that is not UTF-8 is an error, not a panic. The order of tables, enums,
+  relations and search functions is fixed (by name), not the order of the catalog.
+- Names that the schema cannot hold twice are checked in one place (`schema::registry`): a table
+  called `nodes`, `cursors` or `dates`, two tables with one singular (`balance`, `balances`), or an
+  enum named like a table made the build fail, or made one table serve through the types of the
+  other. The first owner of a name (built-in types, enums, then tables by name) keeps it, the
+  later is left out with a warning that names both, and the rest of the schema is served. A
+  many-to-many edge whose junction has a column named `node` or `cursor` panicked while the schema
+  was built; the field is left out. A warning of a skipped relation or value is said once per
+  build.
+- A table or view without a primary key is paged by row number, as PostGraphile does. It was paged
+  by its `id` column, as if that were unique, which skipped rows that shared the value at a page
+  boundary. A table without a primary key that has a unique constraint, or a unique index on one
+  column, on columns that are `NOT NULL` is ordered and paged by it, with the cursors of a primary
+  key. PostGraphile leaves such a table unordered, so a walk over a table that changes repeated or
+  skipped rows; this is an intended difference.
+- The default of an `Int` variable is checked like a literal: a value outside 32 bits is a
+  validation error, as in the TypeScript service. Page arguments that cannot be added are an
+  error instead of an overflow.
+- A cursor over a column that holds `NULL` pages on. The condition compared the cursor with
+  `NULL`, which is never true, so the page after the first `NULL` was empty and a client that
+  paged by a nullable column lost the rest. The `NULL`s are now placed as the `ORDER BY` places
+  them, whatever the direction and `orderByNull`, forwards and backwards. The TypeScript service
+  shares the defect; this is an intended difference. `last` with `orderByNull` reverses the place
+  of the `NULL`s too, so it returns the last rows of the order (the TypeScript service returns
+  the rows before the `NULL`s). A key, which cannot be `NULL`, keeps its plain range condition.
+- A relation always gets the column it reads its key from. The connection beside a one-to-one
+  field, a many-to-many field, and a relation selected on a row that a forward relation loaded
+  read the key from a column that was not selected: it was NULL, and the relation was empty
+  without an error. A row that lacks the key is now an error.
+- A row is found by the equality of its key, not by the text of two rendered values. A forward
+  relation, and the columns of a many-to-many edge, answered `null` where the texts of equal
+  values differ (`1.0` and `1.00` of a `numeric`, `timestamptz`, `char(n)`). The keys of a batch
+  are joined to the table as one array, and each row says which key it answers.
+- A `float4` or `float8` prints the number PostgreSQL has. Its JSON text was read by a parser that
+  is off in the last digit for about one value in ten (`0.9452706955539223` read as
+  `0.9452706955539224`); the exact parser costs 13 % more to read a million floats (45 ms to
+  51 ms). A `JSON` value keeps the digits of a whole number up to 2^64; the guide had promised that
+  of any size.
+- A value the service cannot read (a `jsonb` that holds `1e400` or is nested 200 levels deep,
+  text that is not UTF-8, a type it does not know) is an error on its field, and is said once in
+  the log for each column and type. It was a `null` that nothing explained.
+- A `having` that cannot be applied is an error. `having: { AND: { … } }` written as one object
+  where a list is expected was ignored, and every group was returned, and so was a condition whose
+  operand was a list or an object, or a key the input has no field for. A single `AND` or `OR`
+  condition is a list of one, as GraphQL reads it.
+- A filter that cannot be read is an error, never "no filter". An interval, a range or a point
+  that holds what is not part of it (`{ hour: 5 }`, a range bound that says nothing of `inclusive`)
+  is an error where the input refers to a variable the request left out, which the schema does not
+  check: it was read as the parts it understood. A `null` in `containsAllKeys` or `containsAnyKeys`
+  made `?&` true for every row.
+- `sum`, `min`, `max` and `average` are compared as numbers in `having` and in the `aggregates`
+  filter of a relation. The TypeScript service compares the text it casts them to, so a sum of 10
+  is not above 9. This is an intended difference.
+- The `aggregates` filter of a relation and `{relation}Exists` of a forward relation read the
+  related rows at the height, as every other relation filter does. They read every version, so the
+  aggregates counted each version of a row and a row that existed only in old versions existed.
+  This is an intended difference.
+- `AND: []`, `OR: []`, `{ sum: {} }` and an operator set to `null` in `having` place no condition.
+  The TypeScript service fails on each of them with `Array index 0 is undefined`. This is an
+  intended difference.
+- A backslash in `includes`, `startsWith` and `endsWith` is escaped. It was the one character of
+  the pattern left alone, so `\%` was a percent sign and a pattern that ended in one was a
+  database error. This is an intended difference.
+- `groupedAggregates` lists its groups by the values grouped on, `NULL` last. They were in the
+  order of PostgreSQL's hash aggregate, which follows the plan and changes when a table grows
+  (1.0.16 sorted them). The TypeScript service has the hash order; this is an intended difference.
+- `groupedAggregates` returns at most 100,000 groups. More is an error that names the bound, not a
+  list that is cut, which a client that counts the groups would take for the whole. One more than
+  the bound is read to tell, and the groups are not counted first. Every `aggregates` and
+  `groupedAggregates` under a parent row is one of the statements of the request, bounded at 10,000.
+- `_metadata` without a `chainId` reads the first metadata table by name, found once for each
+  schema (it was whichever the catalog listed first, kept for the process, and a schema without one
+  asked the database on every call behind a lock held across the query). With `--indexer` and no
+  metadata table, the answer of the indexer is kept for 10 s and shared by every `_metadata` of a
+  request, from one client; it was two calls to the indexer for each alias, from a client of its own.
+- A statement that PostgreSQL refuses because of a value the client sent (a number that is not
+  one, a type that cannot be sorted, a statement past a limit of the database) is logged at
+  `debug` and no longer at `error` with the whole SQL, once for each parent row of a nested
+  connection: the client has the message. A failure that is the service's or the database's still
+  is an `error`. What the log is given from a request (the message of PostgreSQL, which quotes the
+  value, the query of `--query-explain`) is written escaped, so a line break or an escape
+  character in it cannot forge a line of the log. The statement that failed is logged in the one
+  place every statement passes, whichever resolver ran it (the aggregates, a one-to-one relation,
+  `_metadata` and a `nodeId` lookup logged nothing, or the client's text at `warn`), and the names
+  that the catalog holds (a table, a column, a tag) are written escaped too.
+- `GET /health` reads the database once a second at most, however often it is asked. Every call
+  took a pool connection and ran a catalog query, for anyone who asked. It says that a reload
+  failed, since when and after how many attempts, and not why: it published the text of the
+  database's error on the public port, which is in the log. A pool with no free connection is
+  `degraded` with HTTP 200 and `pool.busy`, not a database that is down (503), which a load
+  balancer read as a dead instance when the service was busiest. Whether the connection that
+  listens for schema changes is open is in `checks.schema.listener` and in
+  `omnihedron_schema_listener_connected`; a rebuild that failed is tried again while it is down,
+  and a database with other tables than the schema was built from has the schema reloaded.
+- The settings that every session sets in its start-up options (read-only, the statement
+  timeout, `IntervalStyle`, `DateStyle`, `bytea_output`, `extra_float_digits`) are read back once at
+  start, and the service refuses to start when they did not take effect, with a message that says
+  why: PgBouncer in transaction mode drops the `options` start-up parameter that carries them, and
+  the service was then writable, without a statement timeout and reading values in the database's
+  style, without a word.
+- The recorder of the metrics folds the samples of its histograms into summaries every 5 s. Only a
+  scrape did, so a service that nobody scraped kept 8 bytes for each statement and each request for
+  ever.
+- The service says at start which limits are in effect (`Limits in effect`: unsafe mode, page size,
+  timeouts, depth, complexity, alias and batch limits, pool size, requests in flight), and warns of
+  a command-line flag nobody defined, which is ignored as the TypeScript service ignores it, so a
+  misspelt `--unsfae` is not taken for `--unsafe` being off in silence.
+- Comments that said what the code does not do are fixed, and code that nothing used is gone: the
+  `is_numeric` flag of the type map, two functions of `introspection::types`, and a function of
+  the filter builder that only the tests called.
+- A unique column that can hold `NULL` does not identify a row in an `orderBy`: a unique index allows any
+  number of `NULL`s, so the key is added to the order, and the page after a `NULL` is no longer empty.
+  Only a column that the database declares `NOT NULL` (a `@notNull` tag does not count) is taken to
+  identify a row. The TypeScript service takes any unique column; this is an intended difference.
+- The cursor of a `bigint` or `numeric` term keeps every digit: it was read through a double,
+  so rows whose values differ beyond the 17th digit looked alike to the next page. The value is
+  written as text when a double cannot hold it, and as the number the TypeScript service writes
+  otherwise, so ordinary cursors are unchanged. A cursor that holds a number is still read.
+
+### Removed
+
+- **Breaking:** the 1.x cursor format.
+- **Breaking:** the 1.x-only `orderBy` spellings for related tables.
+- **Breaking:** the `edges` field of `_metadatas`, and the `_MetadatasEdge` type.
+- HTTP/2 without TLS (h2c). Connections are HTTP/1.1, as with the TypeScript service. An HTTP/2
+  connection had no time limit and held a response for every stream a client did not read. A
+  reverse proxy speaks HTTP/1.1 to its upstream unless it is configured for h2c.
+
 ## [1.0.0] - 2026-03-21
 
 ### Added
@@ -124,6 +548,7 @@ _No user-facing changes (tag co-located with v0.6.0)._
 - 62 integration tests across 8 test files
 - CI workflows for formatting, integration tests, and Docker publishing
 
+[2.0.0]: https://github.com/polytope-labs/omnihedron/compare/v1.0.16...v2.0.0
 [1.0.0]: https://github.com/polytope-labs/omnihedron/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/polytope-labs/omnihedron/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/polytope-labs/omnihedron/compare/v0.7.0...v0.8.0

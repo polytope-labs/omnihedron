@@ -1,76 +1,195 @@
 ---
 title: Testing
-description: Integration test suite and how to run it
+description: The test suite, the two test schemas, and how to run everything
 ---
 
-## Test architecture
+omnihedron must answer like the TypeScript `@subql/query` service. The tests prove that by sending the same request to both services and comparing the answers.
 
-Tests are split across 8 files in `tests/` with shared infrastructure in `tests/common/mod.rs`. Most tests **compare Rust vs TypeScript** responses to verify correctness.
+## Kinds of tests
 
-Both services must be running for the full suite:
+| Kind | Where | Needs |
+|---|---|---|
+| Unit tests | `src/**`, in `#[cfg(test)]` modules | Nothing; some read a database when the environment names one |
+| Parity tests | `tests/parity_*.rs` | Both services, for every schema |
+| Older integration tests | `tests/test_*.rs` | Both services, for the schema `app` |
 
 ```bash
-# Start services
-bash scripts/start_services.sh
+# Unit tests only
+cargo test --bin omnihedron
 
-# Run all tests (62 tests, 1 ignored)
+# Everything
 cargo test
 ```
 
-Tests will **skip** (not fail) if services aren't reachable, so CI doesn't break when services are down.
+An integration test **skips** when its services are not reachable, so `cargo test` works without Docker. When `CI` or `REQUIRE_SERVICES` is set, a missing service is a failure instead.
 
-## Test files
+About sixty unit tests read a PostgreSQL database: the one that `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS` and `DB_DATABASE` name, read as the service reads them. They create and drop schemas of their own (`omni_*`), and skip when that database cannot be reached. When `CI` is set it must be there. `scripts/run_integration_tests.sh` exports the five variables from `.env.test`.
 
-| File | Tests | What it covers |
+## The three schemas
+
+The fixtures create three PostgreSQL schemas in one database. Each is served by one omnihedron and one TypeScript service.
+
+| Schema | Fixture files | What it is | Rust | TypeScript |
+|---|---|---|---|---|
+| `app` | `tests/fixtures/test_db.sql`, `type_coverage.sql` | A dump of a real multi-chain SubQuery database, with timestamp history. Plus one table with a column of every PostgreSQL type. | `:3000` | `:3001` |
+| `edge` | `tests/fixtures/edge.sql`, `edge_*.sql` | SubQuery's single-chain layout with block-height history, and rows chosen for edge cases. Each parity test file adds its own tables in `edge_<area>.sql`. | `:3002` | `:3003` |
+| `omniplex` | `tests/fixtures/omniplex.sql`, `omniplex_client_queries.json` | The layout production runs on: the tables [Omniplex](https://github.com/polytope-labs/hyperbridge/tree/main/omniplex) writes, with about 5,000 real rows. The JSON file holds every query the client applications send, in every shape their call sites produce. | `:3006` | `:3005` |
+
+The `omniplex` pair runs with production's flags, `--unsafe --query-limit 1000`. `tests/parity_omniplex.rs` sends every recorded client query to both services. A case fails when omnihedron answers with an error, when the two answers differ, or when it finds no rows where the fixture has some. The file also checks what omnihedron reads and the TypeScript service does not: the names Omniplex gives its metadata tables, `lastProcessedTimestamp` stored as text, and the `@singleForeignFieldName` tag. Omniplex announces schema changes on the channel omnihedron 1.x listened on; the tests cannot write to the database, so only that channel's name is checked, by a unit test.
+
+`tests/fixtures/load.sh` loads every fixture. CI, the development compose file and `scripts/setup_db.sh` all use it, so they load the same data. It also creates the role `parity_ro`, which can only `SELECT`.
+
+In CI one more omnihedron instance connects as `parity_ro` on port `3004`. It checks that the schema is the same for a role that cannot see constraints through `information_schema`.
+
+## Running the tests
+
+### One command
+
+```bash
+bash scripts/run_integration_tests.sh
+```
+
+This runs the three scripts below in order, then `cargo test --tests` with `REQUIRE_SERVICES` set, then stops the services.
+
+### Step by step
+
+```bash
+# 1. Start PostgreSQL on port 5433 and load the fixtures. Writes .env.test.
+bash scripts/setup_db.sh
+
+# 2. Build the binary and start the four services
+bash scripts/start_services.sh
+
+# 3. Run the tests
+cargo test
+
+# 4. Stop the services (add --with-db to stop PostgreSQL too)
+bash scripts/stop_services.sh
+```
+
+`setup_db.sh` loads the fixtures only into an empty database. After a fixture changes, remove the volume first:
+
+```bash
+docker compose -f docker/docker-compose.yml down -v
+```
+
+### Scripts
+
+| Script | What it does |
+|---|---|
+| `scripts/setup_db.sh` | Starts PostgreSQL, loads the fixtures with `load.sh`, writes `.env.test` |
+| `scripts/start_services.sh` | Runs `cargo build --release`, builds the Docker image, starts both pairs of services |
+| `scripts/stop_services.sh` | Stops the services. `--with-db` also stops PostgreSQL. |
+| `scripts/run_integration_tests.sh` | Setup, start, test, stop |
+| `scripts/create_fixture.sh` | Regenerates `tests/fixtures/test_db.sql` from a live database |
+| `scripts/bench_compare.sh` | Throughput benchmark against the TypeScript service |
+
+### Environment variables
+
+| Variable | Default | Meaning |
 |---|---|---|
-| `test_basics.rs` | 12 | Health, metadata, introspection, batch queries, variables |
-| `test_pagination.rs` | 8 | Cursor, offset, last pagination |
-| `test_filters.rs` | 14 | All filter operators including enum filters |
-| `test_ordering.rs` | 7 | Multi-column, non-id, forward-relation scalar ordering |
-| `test_aggregates.rs` | 7 | sum, count, min, max, stddev, variance |
-| `test_relations.rs` | 10 | Forward, backward, nested relations |
-| `test_historical.rs` | 3 | Block height queries |
-| `test_limits.rs` | 2 | Query limits (1 ignored) |
+| `RUST_SERVICE_URL` | `http://localhost:3000` | omnihedron for the schema `app` |
+| `TS_SERVICE_URL` | `http://localhost:3001` | TypeScript service for the schema `app` |
+| `RUST_EDGE_URL` | `http://localhost:3002` | omnihedron for the schema `edge` |
+| `TS_EDGE_URL` | `http://localhost:3003` | TypeScript service for the schema `edge` |
+| `RUST_OMNIPLEX_URL` | `http://localhost:3006` | omnihedron for the schema `omniplex` |
+| `TS_OMNIPLEX_URL` | `http://localhost:3005` | TypeScript service for the schema `omniplex` |
+| `RUST_READ_ONLY_URL` | not set | omnihedron connected as a read-only role. The test that uses it skips when this is not set. |
+| `SCHEMA_NAME` | `app` | The schema the first pair of services is started for |
+| `CI` or `REQUIRE_SERVICES` | not set | When set, a missing service fails the tests instead of skipping them |
 
-## How comparison works
+### What CI runs
 
-The test infrastructure:
+`.github/workflows/integration-tests.yml` does this on every pull request and on every push to `main`:
 
-1. Sends the same GraphQL query to both Rust (`:3000`) and TypeScript (`:3001`)
-2. Strips implementation-specific fields: `cursor`, `startCursor`, `endCursor`, `queryNodeVersion`, `indexerNodeVersion`
-3. Recursively sorts arrays of objects by `id` for deterministic comparison
-4. Asserts the responses are identical
+1. Starts PostgreSQL and the three TypeScript services with `docker/docker-compose.ci.yml`.
+2. Builds the binary with `cargo build --release --bin omnihedron`.
+3. Starts four omnihedron instances on the host: `app` on `3000`, `edge` on `3002`, `app` as the role `parity_ro` on `3004`, and `omniplex` on `3006`. All run with `--unsafe`, like the TypeScript services.
+4. Runs `cargo test --tests`.
+5. Restarts the `app` instance without `--unsafe` and runs the query-limit test, which is marked `#[ignore]`: `cargo test --test test_limits -- --ignored`.
 
-## Rust-only tests
+## Parity tests
 
-Some tests only probe the Rust service (features not in TypeScript or implementation-specific behaviour):
+Each `tests/parity_*.rs` file covers one area. Each test names the behaviour it proves.
 
-- `test_count_only` — count-only fast-path (no row fetch)
-- `test_total_count_accuracy` — window function count matches actual row count
-- `test_numeric_aggregates` — aggregate values are strings
-- `test_blockheight` — historical queries with different block heights
-- `test_by_node_id` — dynamic nodeId lookup
-- `test_node_interface` — Node interface resolution
-- `test_stddev_variance_aggregates` — statistical aggregates
-- `test_bigint_serialization` — BigInt as JSON string
-- `test_bigfloat_serialization` — BigFloat as JSON string
+| File | What it compares |
+|---|---|
+| `parity_schema.rs` | The whole introspected schema: every type, field, argument, default value, input field, enum value and interface |
+| `parity_naming.rs` | Names of types, fields and relations, lookups, node ids |
+| `parity_values.rs` | Every scalar type as a row value, column types, `_metadata` |
+| `parity_connection.rs` | Ordering, cursors, page info, `distinct`, nested and many-to-many connections, historical values, search |
+| `parity_filters.rs` | Every filter operator, relation filters, rejected values |
+| `parity_aggregates.rs` | `aggregates`, `groupedAggregates`, `having`, aggregate types |
+| `parity_http.rs` | Status codes, headers, body formats, batches, persisted queries, CORS, hostile documents |
 
-## Test fixture
+### How answers are compared
 
-The fixture at `tests/fixtures/test_db.sql` (1.6MB) contains full schema DDL, metadata rows, and 20 rows per entity table.
+The comparison is strict (`assert_same` in `tests/common/mod.rs`):
 
-To regenerate after schema changes:
+- `data` must be identical. Row order, cursors and JSON types count: `"1"` is not `1`.
+- Errors must have the same `path`. Message text is not compared there, because the two GraphQL engines word validation errors differently.
+
+`parity_http.rs` also compares the HTTP status, the response headers that matter to a client, and the `extensions.code` of every error. It compares the message text of every error that Apollo Server itself writes.
+
+### Intended differences
+
+`parity_schema.rs` has a table named `ACCEPTED`. It lists every intended schema difference with its reason:
+
+| Difference | Reason |
+|---|---|
+| Introspection meta-types (`__Type`, `__Field`, …) | Each engine follows its own version of the GraphQL spec |
+| `_MetadatasEdge` exists only in TypeScript | Declared there, but no field can reach it |
+| `blockHeight` argument beside `timestamp` | Kept for existing omnihedron clients |
+| `count` on `…Aggregates` types | Kept for existing omnihedron clients |
+
+A schema difference that is not in the table fails the test. An entry that no longer matches anything fails the test too, so the table cannot go stale.
+
+### Adding a test
+
+Any change to what a client can see needs a parity test:
+
+1. Add the rows you need to the `edge_<area>.sql` fixture of the area.
+2. Write the test in `tests/parity_<area>.rs`. Send the same query to both services and require the same answer.
+3. If the difference is intended, add it to `ACCEPTED` in `tests/parity_schema.rs` with its reason.
+
+## Older integration tests
+
+The `tests/test_*.rs` files predate the parity tests. They run against the schema `app`.
+
+| File | What it covers |
+|---|---|
+| `test_basics.rs` | Health, metadata, introspection, batch queries, variables, node ids |
+| `test_pagination.rs` | Cursor, offset and `last` pagination |
+| `test_filters.rs` | Filter operators |
+| `test_ordering.rs` | Ordering by columns and by related records |
+| `test_aggregates.rs` | Aggregate functions |
+| `test_relations.rs` | Forward, backward and nested relations, relation filters |
+| `test_historical.rs` | Historical values |
+| `test_numeric.rs` | `numeric` columns |
+| `test_search.rs` | Full-text search |
+| `test_smart_tags.rs` | Smart tags on foreign keys |
+| `test_type_coverage.rs` | A column of every PostgreSQL type |
+| `test_limits.rs` | Page size limit (ignored by default, see "What CI runs") and batches |
+
+Some of these compare with the TypeScript service through `compare_responses`, which is looser: it sorts rows by `id` and ignores cursors. Others probe only omnihedron. Prefer a parity test for new work.
+
+## Unit tests
+
+Logic that needs no database is tested next to the code: the inflector, the cursor format, pagination rules, SQL builders, filter compilation, the request pipeline, the query limits and the command line.
+
+Two sets of unit tests compare with output recorded from the real TypeScript stack:
+
+| Fixture | Recorded from | Tested by |
+|---|---|---|
+| `tests/fixtures/inflection_*.tsv` | The inflection libraries of `@subql/query`, through `inflection_generate.js` | `src/schema/inflector/tests.rs` |
+| `tests/fixtures/cli_ts_cases.json` | What yargs makes of each command line in the TypeScript service | `src/config.rs` |
+
+## Regenerating the `app` fixture
 
 ```bash
 bash scripts/create_fixture.sh
 ```
 
-This requires the full database to be running.
+This overwrites `tests/fixtures/test_db.sql` with a dump of the database it connects to: the full schema, all metadata rows, and up to 20 rows per entity table.
 
-## Known divergences from PostGraphile
-
-| Area | PostGraphile | Omnihedron |
-|---|---|---|
-| `aggregates { count }` | Not present on entity aggregates | Present as `count: BigInt!` |
-
-The `test_aggregates` test uses `distinctCount { id }` instead of `count` so the query is valid on both services.
+The `test_*` tables near the end of the file (`test_authors`, `test_books`, …) were added by hand. Keep them when you regenerate the file.

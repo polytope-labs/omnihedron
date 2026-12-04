@@ -3,39 +3,188 @@ title: Configuration
 description: CLI flags, environment variables, and database settings
 ---
 
-All CLI flags accept environment variables with the `OMNIHEDRON_` prefix.
+omnihedron takes the same command line and environment as the TypeScript `@subql/query` service. It also has a few flags of its own.
 
 ## CLI flags
 
 | Flag | Env var | Default | Description |
 |---|---|---|---|
-| `--name` / `-n` | `OMNIHEDRON_NAME` | required | PostgreSQL schema name |
-| `--port` / `-p` | `OMNIHEDRON_PORT` | `3000` | HTTP port |
-| `--playground` | `OMNIHEDRON_PLAYGROUND` | off | Enable GraphiQL UI |
-| `--subscription` | `OMNIHEDRON_SUBSCRIPTION` | off | Enable WebSocket subscriptions |
-| `--aggregate` | `OMNIHEDRON_AGGREGATE` | on | Enable aggregation queries |
-| `--unsafe-mode` | `OMNIHEDRON_UNSAFE` | off | Disable all query limits |
-| `--query-limit` | `OMNIHEDRON_QUERY_LIMIT` | `100` | Max records per query |
-| `--query-batch-limit` | `OMNIHEDRON_QUERY_BATCH_LIMIT` | — | Max queries in a single batch request |
-| `--query-depth-limit` | `OMNIHEDRON_QUERY_DEPTH_LIMIT` | — | Max query nesting depth |
-| `--query-alias-limit` | `OMNIHEDRON_QUERY_ALIAS_LIMIT` | — | Max field aliases per query |
-| `--query-complexity` | `OMNIHEDRON_QUERY_COMPLEXITY` | — | Max query complexity score |
-| `--query-timeout` | `OMNIHEDRON_QUERY_TIMEOUT` | `10000` | Query timeout in ms |
-| `--max-connection` | `OMNIHEDRON_MAX_CONNECTION` | `10` | PostgreSQL pool size |
-| `--disable-hot-schema` | `OMNIHEDRON_DISABLE_HOT_SCHEMA` | off | Disable schema hot reload |
-| `--sl-keep-alive-interval` | `OMNIHEDRON_SL_KEEP_ALIVE_INTERVAL` | `180000` | Schema listener keep-alive interval in ms |
-| `--metrics` | `OMNIHEDRON_METRICS` | on | Enable Prometheus metrics endpoint at `/metrics` |
-| `--shutdown-timeout` | `OMNIHEDRON_SHUTDOWN_TIMEOUT` | `30` | Graceful shutdown timeout in seconds |
-| `--dictionary-optimisation` | `OMNIHEDRON_DICTIONARY_OPTIMISATION` | off | Enable dictionary optimisation for distinct queries |
-| `--query-explain` | `OMNIHEDRON_QUERY_EXPLAIN` | off | Log SQL EXPLAIN output |
-| `--indexer` | `OMNIHEDRON_INDEXER` | — | Metadata HTTP fallback URL |
+| `--name` / `-n` | `OMNIHEDRON_NAME` | required | Project name: the PostgreSQL schema, or a name in `public.subqueries` |
+| `--port` / `-p` | `OMNIHEDRON_PORT` | first free port from 3000 to 3010 | HTTP port |
+| `--playground` | `OMNIHEDRON_PLAYGROUND` | off | Serve the GraphiQL page to browsers |
+| `--subscription` | `OMNIHEDRON_SUBSCRIPTION` | off | Enable WebSocket subscriptions on `/` and `/ws`. See [WebSockets](#websockets). |
+| `--aggregate` | `OMNIHEDRON_AGGREGATE` | on | Enable the aggregate functions (`sum`, `min`, `average`, …) |
+| `--unsafe` | `OMNIHEDRON_UNSAFE` | off | Remove the default page size. Alias: `--unsafe-mode`. |
+| `--query-limit` | `OMNIHEDRON_QUERY_LIMIT` | `100` | Largest page a connection returns |
+| `--query-batch-limit` | `OMNIHEDRON_QUERY_BATCH_LIMIT` | `50` | Most operations in one batch request. `0` means the default. |
+| `--query-depth-limit` | `OMNIHEDRON_QUERY_DEPTH_LIMIT` | — | Deepest field nesting |
+| `--query-alias-limit` | `OMNIHEDRON_QUERY_ALIAS_LIMIT` | — | Most aliased fields in one document |
+| `--query-complexity` | `OMNIHEDRON_QUERY_COMPLEXITY` | — | Highest complexity score |
+| `--query-timeout` | `OMNIHEDRON_QUERY_TIMEOUT` | `10000` | Statement timeout in ms, at least 1. A request has three times this to finish altogether. |
+| `--max-connection` | `OMNIHEDRON_MAX_CONNECTION` | `10` | PostgreSQL pool size, at least 1 |
+| `--disable-hot-schema` | `OMNIHEDRON_DISABLE_HOT_SCHEMA` | off | Do not reload the schema when the indexer changes it |
+| `--sl-keep-alive-interval` | `OMNIHEDRON_SL_KEEP_ALIVE_INTERVAL` | `180000` | Keep-alive interval of the schema listener, in ms |
+| `--metrics` | `OMNIHEDRON_METRICS` | on | Serve Prometheus metrics at `/metrics` |
+| `--metrics-address` | `OMNIHEDRON_METRICS_ADDRESS` | — | Serve `/metrics` on this address (`127.0.0.1:9090`, `0.0.0.0:9100`), and nothing else there, instead of on the public port. Without it `/metrics` is on the public port, as it always was. Ignored with `--metrics=false`. `/health` stays on the public port, where load balancers and the container's health check ask for it. |
+| `--shutdown-timeout` | `OMNIHEDRON_SHUTDOWN_TIMEOUT` | `30` | Seconds to wait for running requests on shutdown, then 5 more for responses being written. The process exits after that. Open WebSockets are closed with a close frame at once, and count in the wait until they are gone. |
+| `--dictionary-optimisation` | `OMNIHEDRON_DICTIONARY_OPTIMISATION` | off | Treat any `orderBy` as unique, so no primary key is added to the `ORDER BY`, as the TypeScript service does. Cursors skip or repeat rows unless every column you order by is unique and `NOT NULL`. |
+| `--no-historical` | `OMNIHEDRON_NO_HISTORICAL` | off | Skip the `_block_range` condition and the historical argument |
+| `--query-explain` | `OMNIHEDRON_QUERY_EXPLAIN` | off | Log every GraphQL query (written escaped, on one line) and every SQL statement at info level |
+| `--indexer` | `OMNIHEDRON_INDEXER` | — | Indexer URL, used for `_metadata` when the schema has no metadata table |
 | `--pg-ca` | `OMNIHEDRON_PG_CA` | — | Path to PostgreSQL CA certificate |
 | `--pg-key` | `OMNIHEDRON_PG_KEY` | — | Path to PostgreSQL client key |
 | `--pg-cert` | `OMNIHEDRON_PG_CERT` | — | Path to PostgreSQL client certificate |
-| `--log-level` | `OMNIHEDRON_LOG_LEVEL` | `info` | `fatal\|error\|warn\|info\|debug\|trace` |
+| `--log-level` | `OMNIHEDRON_LOG_LEVEL` | `info` | `fatal\|error\|warn\|info\|debug\|trace\|silent` |
 | `--output-fmt` | `OMNIHEDRON_OUTPUT_FMT` | `colored` | `json\|colored` |
-| `--log-path` | `OMNIHEDRON_LOG_PATH` | — | Path to log file |
-| `--log-rotate` | `OMNIHEDRON_LOG_ROTATE` | off | Enable log file rotation |
+| `--log-path` | `OMNIHEDRON_LOG_PATH` | — | Write the log to this file instead of stdout |
+| `--log-rotate` | `OMNIHEDRON_LOG_ROTATE` | off | Rotate the log file daily or at 1 GiB, and keep seven files |
+
+`--metrics`, `--metrics-address`, `--shutdown-timeout`, `--no-historical` and the `--unsafe-mode` alias exist only in omnihedron. Every other flag is also a flag of the TypeScript service.
+
+### What `--unsafe` does
+
+- Without it, a connection queried with neither `first` nor `last` returns at most `--query-limit` rows.
+- With it, such a connection of the query returns every row. A connection under a parent row (nested or many-to-many) still has `--query-limit` as its page size, because every parent has one and the rows of all of them are held at once; `pageInfo.hasNextPage` says there are more.
+- An explicit `first` or `last` is capped at `--query-limit` in both modes.
+- The depth, alias and complexity limits apply in both modes, when they are set. So does the batch limit, which has a default.
+
+### Fixed limits
+
+These bound the cost of one request. They apply in `--unsafe` mode too. Each is far above anything a client application sends, so none has a flag. A request over a limit of its document (nesting, depth, selections, argument values) is refused with the message shown, before anything runs. The others take effect when they are reached, and the last column says how.
+
+| Limit | Value | Message |
+|---|---|---|
+| Nesting of `{`, `[` and `(` in the query text | 128 | `Syntax Error: Query nesting exceeds the maximum depth of 128.` |
+| Depth of selections, spreads included | 64 | ``The recursion depth of the query cannot be greater than `64` `` |
+| Selections in a document once fragments are inlined (a spread and an inline fragment count too) | 20,000 | `Query expands to more than 20000 selections once fragments are inlined.` |
+| Values in the arguments of a document once fragments are inlined and variables substituted. A variable counts as every value in it, at each place that refers to it. | 100,000 | `The arguments of the query expand to more than 100000 values once fragments are inlined and variables are substituted.` |
+| Conditions in one `filter` (every key of every object in it) | 5,000 | `The filter has more than 5000 conditions.` |
+| Values one `filter` binds (each item of an `in` list counts) | 10,000 | `The filter binds more than 10000 values.` |
+| Places one `filter` refers to related rows (`some`, `none`, `every`, `…Exists`, `aggregates`) | 100 | `The filter refers to related rows in more than 100 places.` |
+| Values in `orderBy`. A value that repeats an earlier one is dropped. | 32 | `orderBy takes at most 32 values, and this one has 33.` |
+| Values in `groupBy`. Each is a key of its own, repeats included. | 32 | `groupBy takes at most 32 values, and this one has 33.` |
+| Groups one `groupedAggregates` returns. A client counts the groups it reads, so a list is never cut: past the bound the field fails. The groups are read with one more than the bound, not counted first. | 100,000 (a client application counts one group for each filled order, about 1,500 on its largest chain on 2026-12-04) | `groupedAggregates would return more than 100000 groups, which is the most it returns. Narrow the rows with `filter`, group by fewer values, or keep the groups that matter with `having`.` |
+| Characters in a full-text `search` | 500 | `The search is longer than 500 characters.` |
+| Nesting of groups, `(…)` and `[…]`, in a full-text `search` | 16 | `The search nests groups more than 16 deep.` |
+| Time a request may take, whatever it waits for: a pool connection, a statement, or several statements one after the other | 3 × `--query-timeout` (30 s by default) | HTTP 500, ``The request did not finish within 30000 ms, 3 times --query-timeout, and was cancelled.`` The operations of a batch share it. |
+| Statements one request runs. A nested connection runs one for each parent row, so the timeout of a statement does not bound their sum. | 10,000 (the heaviest client document runs about 530) | The field that asks for the 10,001st fails with `The request ran more than 10000 statements.` The fields before it answer. The operations of a batch share it. |
+| Values in the arguments of the fields a request resolves, those of a field counted once for every row it is read under. The arguments of a nested field are held once for each parent row while the fields wait for their statements. | 500,000 (all the fields under one row of a client document hold 8) | The field that passes it fails with `The arguments of the request hold more than 500000 values, those of a field counted once for every row it is read under.` The fields before it answer. |
+| Errors of fields one response lists. A field that fails under every row of a list fails once for each row. | 1,000 | The rest are counted in a last error: `2000 more errors are not listed: a response lists the first 1000.` Every failed field is `null` all the same. |
+| GraphQL requests in flight at once. A request waits for a pool connection and then holds it, so this is 50 for each connection of the pool. A request is counted once its body has arrived, so a client that is slow to send one holds no place. `GET /health` and `GET /metrics` are not counted; every other method of them is GraphQL. | 50 × `--max-connection` (500 by default) | HTTP 503 with `Retry-After: 1`, ``The server has 500 requests in flight, the most it takes. Try again shortly.`` The client application sends a few requests a minute, a batch at the most. |
+| Time for the body of a request to arrive, once its header has | 30 s | HTTP 408, `The request body did not arrive within 30 s.` |
+| Time to read the database and build the schema again after a change (hot reload), the wait for a pool connection included | 60 s | The schema in use stays. `/health` says it is stale, since when and after how many attempts (the log has `The schema was not rebuilt within 60 s`), and the rebuild is tried again after 1 s, 2 s, 4 s, … up to a minute, or as soon as another change is announced. |
+| Bytes read of a compressed request body (`Content-Encoding: gzip` or `deflate`), before it is inflated | 101,376 (the 100 kB limit and 1 kB) | HTTP 413, `request entity too large` |
+| Errors reported for the variables of one operation | 50 | `Too many errors processing variables, error limit reached. Execution aborted.` is the 51st. |
+| Characters of a value that a variable error quotes | 200 | The value ends in `…`. |
+
+Time bounds on a connection close it, so they have no message either:
+
+- A client has 75 s to send the header of a request. The time starts when the connection waits for one, so it also closes a connection that is idle after a response. It is longer than the 60 s that load balancers keep an idle connection, which then close their side first.
+- A response that makes no progress for 30 s, because the client reads nothing, closes the connection.
+
+Connections are HTTP/1.1, as with the TypeScript service. HTTP/2 without TLS (h2c), which 1.0.16 answered too, is not served: a reverse proxy in front speaks HTTP/1.1 to its upstream unless it is told otherwise.
+
+Six more bounds have no message, because nothing is refused:
+
+- A burst of `schema_updated` notifications is one rebuild, made when 0.5 s have passed without a new one (and at the latest 5 s after the first).
+- `LISTEN` and the keep-alive statement of the schema listener, and of the connection that delivers subscription events, have 10 s each; a connection that does not answer is opened again, 5 s later.
+- The operations of a batch run at most four at a time, and at most half the pool at a time, so one batch cannot hold every connection.
+- A request takes its pool connection when its first statement runs. A request that is refused, or that asks nothing of the database (`{ __typename }`), never waits for one.
+- A pool connection keeps at most 1,000 prepared statements, about twice what every document the client applications send prepares on one connection. When it has more, it drops them all, and PostgreSQL deallocates them; the next request prepares again what it needs. A statement longer than 8 kB is not kept: it is prepared for the request that sent it and closed with it. The longest statement of the client applications is under 1 kB.
+- The persisted-query store holds at most 16 MiB of queries. When it is full the query used longest ago is dropped, and the client that sent it registers it again.
+
+### WebSockets
+
+With `--subscription`, `/` and `/ws` upgrade to WebSockets that speak `graphql-transport-ws` and `graphql-ws`. A socket runs any operation, queries included, as the TypeScript service's does, and each one is checked as an HTTP request is, by the same code: the fixed limits above, `--query-depth-limit`, `--query-alias-limit`, `--query-complexity`, the introspection block of `NODE_ENV=production` and the check of variables. A query has the deadline and the bound on statements of a request. The TypeScript service applies none of them to a socket.
+
+What a client can make the service hold over sockets is bounded too, and applies in `--unsafe` mode as well. A socket that passes a bound is closed with a close frame whose code and reason say why.
+
+| Bound | Value | What happens |
+|---|---|---|
+| Size of a message | 100 kB, as a request body | The socket is closed, code 1009. |
+| Operations on one socket (queries running and subscriptions live) | 20 | The operation is answered with ``The socket has 20 operations running, the most it takes. Complete one before you start another.`` The socket stays, until the client goes on: 20 refusals in a row, with no operation completed between them, close it with code 4429. |
+| Queries on sockets, with the requests in flight over HTTP. A query on a socket holds its document and its place in the queue for a pool connection as a request does, so it is counted on the same bound (a subscription is not). | 50 × `--max-connection` (500 by default) | The operation is answered with ``The server has 500 requests in flight, the most it takes. Try again shortly.`` |
+| Time for a socket to say `connection_init`. The pings are answered by the connection, not by the client, so a client that never speaks would otherwise stay. | 10 s | The socket is closed, code 4408. |
+| Sockets open at once. They are counted beside the requests in flight, not among them: a socket that waits for events holds no pool connection. | 50 × `--max-connection` (500 by default) | The upgrade is answered HTTP 503 with `Retry-After: 1`, ``The server has 500 WebSockets open, the most it takes. Try again shortly.`` |
+| Silence from the client. The server pings every 30 s, and a client that is there answers, whatever it says itself, so a quiet subscription is not closed. | 90 s | The socket is closed, code 4408. |
+| Events a subscriber may fall behind by. A subscriber that is not read as fast as events come would otherwise make the service hold them. | 1,024 | The socket is closed, code 1013, so that the client connects again and reads what it needs with a query. What was sent to it before is delivered first. |
+| Statements of subscriptions that run at once | Half of `--max-connection`, at least 1 | They wait, so that a burst of events leaves the other half of the pool to requests. |
+| Statements one event may run (`_entity` and what is under it) | 1,000 | The field fails with `The event ran more than 1000 statements.` |
+| Time one event may take for what it asks of the database, counted from its first statement and including the wait for a connection and for the gate | 3 × `--query-timeout`, as a request | The statements of the event that are left are not run: the field fails with `The event did not finish within 30000 ms and was cancelled.` The next event has its own time. |
+| Values in the `id` and `mutation` lists of a subscription. Each event is looked up in them, for as long as the socket lasts. | 1,000 | The subscription is refused with ``` `id` takes at most 1000 values, and this one has 1001. ``` |
+
+A socket is also closed when the server shuts down (code 1001, at once), and when the schema is reloaded (code 1012): it was given the schema that was current when it connected, and a client that connects again gets the new one. The database is read again when the indexer announces a change, and when the connection of the schema listener is lost and opened again; the schema is swapped, and the sockets closed, only when what was read differs from what the schema in use was built from. Clients of `graphql-ws` connect again by themselves after both codes.
+
+An event is parsed once, whoever subscribes to it, and the row of `_entity` is read once for it, however many subscribers select it. `_entity` has the columns the schema shows, as a query has, and a table the schema hides has no subscription. What a client writes never names a channel: the channel of a subscription is derived from the schema's name and the table's when the schema is built.
+
+The connection that receives events is opened again 5 s after it is lost, and listens to every channel again. What was notified in between is lost, as with any `LISTEN`, so a subscription that was listening is ended with ``The service lost the connection that delivers events …`` and the client subscribes again. The TypeScript service keeps such a subscription and says nothing.
+
+### How the command line is read
+
+The command line is read the way yargs reads it in the TypeScript service.
+
+| Spelling | Result |
+|---|---|
+| `--flag`, `--flag=true`, `--flag true` | on |
+| `--flag=false`, `--flag false`, `--no-flag` | off |
+| `--flag=1`, `--flag=yes`, `--flag=TRUE` | off. Only the exact text `true` is true. |
+| `--queryLimit 50` | same as `--query-limit 50` |
+| an unknown option or a stray word | ignored |
+| the same option twice | the last one wins |
+
+## Environment variables
+
+### Where a setting comes from
+
+Each flag can be set in three ways. The first one found wins.
+
+1. The command line.
+2. `SUBQL_QUERY_<FLAG>`, as the TypeScript service reads it. `--query-limit` is `SUBQL_QUERY_QUERY_LIMIT`.
+3. `OMNIHEDRON_<FLAG>`, as listed in the table above.
+
+A boolean in a `SUBQL_QUERY_*` variable is true only when its value is exactly `true`. A boolean in an `OMNIHEDRON_*` variable also accepts `1`, `yes`, `on` and their opposites.
+
+### Plain variables
+
+These four variables have no prefix. The TypeScript service reads them, and so does omnihedron.
+
+| Variable | Effect |
+|---|---|
+| `PORT` | The port to listen on. It wins over `--port`. A value that is not a number is ignored. |
+| `NAME` | Replaces the value of `--name`. `--name` must still be given. |
+| `PLAYGROUND` | Turns the playground on. An empty value, `false`, `0`, `no` or `off` (any letter case) leaves it off. |
+| `NODE_ENV` | `production` turns introspection off: a query that selects `__schema` or `__type` is refused. |
+
+### Database
+
+| Variable | Falls back to | Default | Description |
+|---|---|---|---|
+| `DB_HOST` | `PGHOST` | `localhost` | PostgreSQL host |
+| `DB_PORT` | `PGPORT` | `5432` | PostgreSQL port |
+| `DB_USER` | `PGUSER`, then `USER` | `postgres` | Database user |
+| `DB_PASS` | `PGPASSWORD` | empty | Database password |
+| `DB_DATABASE` | `PGDATABASE` | the user name | Database name |
+| `DB_HOST_READ` | | — | Read replica host |
+
+When `DB_HOST_READ` is set and subscriptions are off, queries go to the replica. With `--subscription`, every connection goes to `DB_HOST`. The schema listener always connects to `DB_HOST`, and so does the reading of the schema, at start-up and on every reload: a replica may not have replayed the change that was announced yet. When the replica is used, both hosts must answer when the service starts, and `/health` counts the tables of the schema on `DB_HOST`, where the schema was read.
+
+### Database sessions
+
+Every connection omnihedron opens is set up the same way:
+
+| Setting | Value | Why |
+|---|---|---|
+| `default_transaction_read_only` | `on` | The service only reads. It cannot write whatever the database user may do. `LISTEN` works in a read-only session. |
+| `IntervalStyle` | `postgres` | The `Interval` fields read this style. In any other an interval is read as all zeros. |
+| `DateStyle` | `ISO` | `groupedAggregates` keys are the text of the database. The order of day and month, which only decides how a date that is not ISO is read, is the one the server sets, not one a role or database sets. |
+| `bytea_output` | `hex` | The value of a `bytea` column. |
+| `extra_float_digits` | `1` | The digits of a `Float`. PostgreSQL's default since 12. |
+| `statement_timeout` | `--query-timeout` | Only on the connections that run requests. |
+| connect timeout | 10 s | A connection that does not open in that time is given up. |
+
+`TimeZone` is not set: it is the server's, or the role's, as in the TypeScript service. `timestamptz` values and the day that `…_TRUNCATED_TO_DAY` cuts follow it.
+
+Omnihedron does not require TLS. With `--pg-ca` or without it, a connection tries TLS first and falls back to plain text when the server does not offer it; without `--pg-ca` the server's certificate is not checked. Require it where the network needs it: `hostssl` in `pg_hba.conf`, or a proxy.
 
 ## Subcommands
 
@@ -52,26 +201,16 @@ omnihedron healthcheck --port 3000
 | Flag | Env var | Default | Description |
 |---|---|---|---|
 | `--url` | `OMNIHEDRON_HEALTHCHECK_URL` | `http://127.0.0.1:<port>/health` | Full URL to probe (overrides `--port`) |
-| `--port` / `-p` | `OMNIHEDRON_PORT` | `3000` | Port the local server listens on |
+| `--port` / `-p` | `PORT`, `SUBQL_QUERY_PORT`, `OMNIHEDRON_PORT` | `3000` | Port the local server listens on, chosen the way the server chooses it |
 | `--timeout` | `OMNIHEDRON_HEALTHCHECK_TIMEOUT` | `3` | Request timeout in seconds |
 
-`OMNIHEDRON_PORT` is used here because the container's `HEALTHCHECK` process inherits its
-environment but not its `command:` arguments.
+The container's `HEALTHCHECK` process inherits its environment but not its `command:`
+arguments. The subcommand reads the port from the same variables as the server, in the same
+order: `PORT`, then `--port`, then `SUBQL_QUERY_PORT`, then `OMNIHEDRON_PORT`, else 3000.
 
 Exit codes: `0` when `/health` returns 2xx; `1` when the probe fails (non-2xx, including
 `503` when the database is down or the server is shutting down, timeout, connection error);
 `2` on invalid arguments. Docker treats any non-zero exit as unhealthy.
-
-## Database environment variables
-
-| Variable | Description |
-|---|---|
-| `DB_HOST` | PostgreSQL host |
-| `DB_PORT` | PostgreSQL port |
-| `DB_USER` | Database user |
-| `DB_PASS` | Database password |
-| `DB_DATABASE` | Database name |
-| `DB_HOST_READ` | Read replica host (optional) |
 
 ## Runtime tuning
 
@@ -81,7 +220,7 @@ Exit codes: `0` when `/health` returns 2xx; `1` when the probe fails (non-2xx, i
 TOKIO_WORKER_THREADS=8
 ```
 
-Tokio defaults to one thread per CPU core. On a 128-core machine that's 256MB of idle thread stacks (128 cores × 2MB). For a PostgreSQL-bound service with a pool of 10 connections, **8–16 threads** is optimal.
+Tokio starts one worker thread per CPU core by default. Each thread has its own stack, so a many-core machine uses more memory than the service needs. For a PostgreSQL-bound service with a pool of 10 connections, **8–16 threads** is optimal.
 
 ### Logging
 
@@ -89,6 +228,8 @@ Tokio defaults to one thread per CPU core. On a 128-core machine that's 256MB of
 # Use RUST_LOG for fine-grained control
 RUST_LOG=omnihedron=debug,tokio_postgres=warn
 ```
+
+`RUST_LOG` wins over `--log-level`.
 
 ## Example
 
@@ -100,6 +241,5 @@ omnihedron \
   --query-limit 200 \
   --query-timeout 15000 \
   --log-level debug \
-  --aggregate \
   --playground
 ```

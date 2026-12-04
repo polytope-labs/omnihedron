@@ -4,6 +4,8 @@ A high-performance Rust reimplementation of [`@subql/query`](https://github.com/
 
 The original TypeScript service uses [PostGraphile](https://www.graphile.org/postgraphile/) to auto-generate a full GraphQL API from a live PostgreSQL schema at runtime. This port replicates that behaviour entirely in Rust, producing an identical external API while handling high concurrent load across all CPU cores.
 
+It is a drop-in replacement: the same command line, the same environment variables, the same schema, the same answers. See the [migration guide](docs/content/docs/migration.mdx) for the short list of differences, and for upgrading from omnihedron 1.x.
+
 ---
 
 ## Why Rust?
@@ -86,7 +88,7 @@ TypeScript's memory grows significantly under load due to V8 heap expansion — 
 
 ### About thread count and memory
 
-Tokio defaults to one worker thread per CPU core. On a machine with many cores, this inflates RSS from thread stacks (each thread allocates up to 2 MB of stack as it runs deep call chains). This is controlled with the `TOKIO_WORKER_THREADS` environment variable:
+Tokio defaults to one worker thread per CPU core. On a machine with many cores, this inflates RSS from thread stacks (each worker thread has its own stack, of up to 8 MiB, and uses more of it as it runs deep call chains). This is controlled with the `TOKIO_WORKER_THREADS` environment variable:
 
 | Thread count | Idle RSS | Peak RSS (c=500) |
 |---|---|---|
@@ -99,7 +101,9 @@ For a PostgreSQL-bound service with a pool of 10 connections, 8–16 worker thre
 
 ## API Compatibility
 
-The Rust service generates an identical GraphQL schema to the TypeScript/PostGraphile service. This is verified at every CI run by an integration test that introspects both live services and asserts the full type set matches.
+The Rust service answers like the TypeScript/PostGraphile service: the same schema, the same rows in the same order, the same cursors, the same errors.
+
+This is checked on every CI run. The `tests/parity_*.rs` tests send the same request to both live services and require the same answer. `tests/parity_schema.rs` introspects both and compares every type, field, argument, default value and enum value. An intended difference must be listed there with its reason.
 
 For every table in the PostgreSQL schema, the service generates:
 
@@ -107,22 +111,26 @@ For every table in the PostgreSQL schema, the service generates:
 type Query {
   # Connection query (list + pagination + filtering)
   {entities}(
-    first: Int, last: Int,
-    after: Cursor, before: Cursor,
-    offset: Int,
-    orderBy: [{Entity}OrderBy!],
+    first: Int, last: Int, offset: Int,
+    before: Cursor, after: Cursor,
+    blockHeight: String = "9223372036854775807",   # historical tables only
+    orderBy: [{Entities}OrderBy!],
     orderByNull: NullOrder,
     filter: {Entity}Filter,
-    distinct: [{Entity}DistinctEnum!],
-    blockHeight: String          # historical tables only
-  ): {Entity}Connection!
+    distinct: [{table}_distinct_enum] = null
+  ): {Entities}Connection
 
   # Single record by primary key
-  {entity}(id: ID!): {Entity}
+  {entity}(id: String!): {Entity}
+
+  # Single record by nodeId
+  {entity}ByNodeId(nodeId: ID!): {Entity}
 }
 ```
 
-With full connection/pagination types (`{Entity}Connection`, `{Entity}Edge`, `PageInfo`), filter input types (per-column operators: `equalTo`, `in`, `like`, `isNull`, logical `and`/`or`/`not`, relation filters), ordering, aggregates, and subscriptions — matching PostGraphile's naming conventions exactly.
+With full connection/pagination types (`{Entities}Connection`, `{Entities}Edge`, `PageInfo`), filter input types (per-column operators: `equalTo`, `in`, `like`, `isNull`, logical `and`/`or`/`not`, relation filters), ordering, aggregates, full-text search and subscriptions — matching PostGraphile's naming conventions exactly.
+
+The [API reference](docs/content/docs/api-reference.mdx) has an example of every kind of query.
 
 ---
 
@@ -136,9 +144,11 @@ PostgreSQL introspection (information_schema + pg_catalog)
          │
          ▼
    axum HTTP server  (Tokio, all CPU cores)
-    ├── POST /graphql   (queries + batches)
-    ├── GET  /graphql   (WebSocket subscriptions)
-    └── GET  /health
+    ├── POST /          (queries + batches)
+    ├── GET  /?query=   (queries)
+    ├── WS   / and /ws  (subscriptions)
+    ├── GET  /health
+    └── GET  /metrics
          │
          ▼
    Hot reload listener  (LISTEN/NOTIFY on schema channel)
@@ -160,11 +170,13 @@ PostgreSQL introspection (information_schema + pg_catalog)
 
 **Dynamic schema** — `async-graphql`'s `dynamic` module builds the entire GraphQL schema at runtime from PostgreSQL introspection. No code generation, no compile-time schema.
 
+**Ports of the TypeScript stack** — each part of the API is a port of the plugin the TypeScript service uses for it: PostGraphile's connection and cursor SQL, `postgraphile-plugin-connection-filter`, `@graphile/pg-aggregates`, the simplify inflector, SubQuery's own plugins, and the request pipeline of Apollo Server.
+
 **Schema hot reload** — a dedicated PostgreSQL connection `LISTEN`s on the SubQuery schema channel. When a `schema_updated` notification arrives, introspection reruns and the schema is atomically swapped behind an `Arc<RwLock<Schema>>`. In-flight requests are unaffected.
 
 **SQL safety** — all user-supplied values use parameterized `$N` placeholders. Column and table names come from introspection and are never interpolated from user input.
 
-**Name inflection** — replicates PostGraphile's `formatInsideUnderscores` behaviour exactly: leading underscores are preserved, consecutive uppercase runs are normalised (e.g. `cumulative_volume_u_s_ds` → `CumulativeVolumeUsds`), Latin irregular plurals handled (`metadata` → `Metadatum`/`Metadata`).
+**Name inflection** — a port of the `pluralize` package, lodash `camelCase` and PostGraphile's inflectors: leading underscores are preserved, single-letter runs become acronyms (`cumulative_volume_u_s_ds` → `CumulativeVolumeUSD`), irregular plurals are handled (`metadata` → `Metadatum`, `people` → `Person`).
 
 ---
 
@@ -172,7 +184,7 @@ PostgreSQL introspection (information_schema + pg_catalog)
 
 ### Prerequisites
 
-- Rust 1.85+ (`rustup update stable`)
+- Rust: the toolchain pinned in `rust-toolchain.toml`
 - PostgreSQL 14+
 - A running SubQuery indexer database
 
@@ -200,15 +212,31 @@ DB_PASS=postgres
 DB_DATABASE=indexer
 ```
 
-### Docker
-
-Helper scripts in `scripts/` manage the full Docker lifecycle:
+GraphQL is then served on `http://localhost:3000/`:
 
 ```bash
-# First-time setup: start PostgreSQL and load fixture data
+curl -X POST http://localhost:3000/ \
+  -H "Content-Type: application/json" \
+  -d '{"query": "{ _metadata { lastProcessedHeight } }"}'
+```
+
+### Docker
+
+The image is published as `polytopelabs/omnihedron`. Each release has two tags: its version and `latest`.
+
+```bash
+docker run --rm -p 3000:3000 \
+  -e DB_HOST=<postgres_host> -e DB_USER=postgres -e DB_PASS=postgres -e DB_DATABASE=indexer \
+  polytopelabs/omnihedron:latest --name <schema_name> --port 3000
+```
+
+For development, helper scripts in `scripts/` manage a local stack: PostgreSQL with the test fixtures, and omnihedron next to the TypeScript service for comparison.
+
+```bash
+# First-time setup: start PostgreSQL (port 5433) and load the fixtures
 bash scripts/setup_db.sh
 
-# Build the Rust binary + Docker image and start both services
+# Build the Rust binary + Docker image and start the services
 bash scripts/start_services.sh
 
 # Stop query services (leave PostgreSQL running)
@@ -218,9 +246,13 @@ bash scripts/stop_services.sh
 bash scripts/stop_services.sh --with-db
 ```
 
-Services after startup:
-- Rust service → `http://localhost:3000/graphql`
-- TypeScript service → `http://localhost:3001/graphql`
+The fixtures create three schemas. Each is served by one omnihedron and one TypeScript service:
+
+| Schema | omnihedron | TypeScript |
+|---|---|---|
+| `app` | `http://localhost:3000` | `http://localhost:3001` |
+| `edge` | `http://localhost:3002` | `http://localhost:3003` |
+| `omniplex` | `http://localhost:3006` | `http://localhost:3005` |
 
 #### Health check
 
@@ -245,12 +277,13 @@ check with `["CMD", "omnihedron", "healthcheck"]`.
 | Flag | Env var | Default | Description |
 |---|---|---|---|
 | `--url` | `OMNIHEDRON_HEALTHCHECK_URL` | `http://127.0.0.1:<port>/health` | Full URL to probe (overrides `--port`) |
-| `--port` / `-p` | `OMNIHEDRON_PORT` | `3000` | Port the local server listens on |
+| `--port` / `-p` | `PORT`, `SUBQL_QUERY_PORT`, `OMNIHEDRON_PORT` | `3000` | Port the local server listens on, chosen the way the server chooses it |
 | `--timeout` | `OMNIHEDRON_HEALTHCHECK_TIMEOUT` | `3` | Request timeout in seconds |
 
-The check inherits the container's environment but not its `command:` arguments. If the
-server port is set only via `--port` in `command:`, set `OMNIHEDRON_PORT` on the container
-instead (or pass `--port` in the healthcheck test).
+The check inherits the container's environment but not its `command:` arguments. It reads
+the port from the same variables as the server, in the same order, so a port set through
+`PORT`, `SUBQL_QUERY_PORT` or `OMNIHEDRON_PORT` needs nothing more. If the port is set only
+via `--port` in `command:`, pass the same `--port` in the healthcheck test.
 
 Exit codes: `0` when `/health` returns 2xx; `1` when the probe fails (non-2xx, including
 `503` when the database is down or the server is shutting down, timeout, connection error);
@@ -260,28 +293,50 @@ Exit codes: `0` when `/health` returns 2xx; `1` when the probe fails (non-2xx, i
 
 ## Configuration
 
-All flags also accept environment variables with the `OMNIHEDRON_` prefix.
+omnihedron takes the command line of `@subql/query`, in every spelling yargs accepts (`--no-flag`, `--flag=false`, `--queryLimit`). An unknown flag is ignored.
+
+Each flag can be set on the command line, by `SUBQL_QUERY_<FLAG>` as in the TypeScript service, or by `OMNIHEDRON_<FLAG>`. The first one found wins, in that order.
 
 | Flag | Env var | Default | Description |
 |---|---|---|---|
-| `--name` / `-n` | `OMNIHEDRON_NAME` | required | PostgreSQL schema name |
-| `--port` / `-p` | `OMNIHEDRON_PORT` | `3000` | HTTP port |
+| `--name` / `-n` | `OMNIHEDRON_NAME` | required | Project name: the PostgreSQL schema, or a name in `public.subqueries` |
+| `--port` / `-p` | `OMNIHEDRON_PORT` | first free port from 3000 to 3010 | HTTP port |
 | `--playground` | `OMNIHEDRON_PLAYGROUND` | off | Enable GraphiQL UI |
 | `--subscription` | `OMNIHEDRON_SUBSCRIPTION` | off | Enable WebSocket subscriptions |
-| `--aggregate` | `OMNIHEDRON_AGGREGATE` | on | Enable aggregation queries |
-| `--unsafe-mode` | `OMNIHEDRON_UNSAFE` | off | Disable all query limits |
-| `--query-limit` | `OMNIHEDRON_QUERY_LIMIT` | `100` | Max records per query |
-| `--query-batch-limit` | `OMNIHEDRON_QUERY_BATCH_LIMIT` | unlimited | Max queries per batch |
-| `--query-depth-limit` | `OMNIHEDRON_QUERY_DEPTH_LIMIT` | unlimited | Max query AST depth |
+| `--aggregate` | `OMNIHEDRON_AGGREGATE` | on | Enable the aggregate functions |
+| `--unsafe` | `OMNIHEDRON_UNSAFE` | off | Remove the default page size. Alias: `--unsafe-mode`. |
+| `--query-limit` | `OMNIHEDRON_QUERY_LIMIT` | `100` | Largest page a connection returns |
+| `--query-batch-limit` | `OMNIHEDRON_QUERY_BATCH_LIMIT` | `50` | Max queries per batch |
+| `--query-depth-limit` | `OMNIHEDRON_QUERY_DEPTH_LIMIT` | unlimited | Max field nesting depth |
 | `--query-alias-limit` | `OMNIHEDRON_QUERY_ALIAS_LIMIT` | unlimited | Max field aliases |
 | `--query-complexity` | `OMNIHEDRON_QUERY_COMPLEXITY` | unlimited | Max query complexity score |
-| `--query-timeout` | `OMNIHEDRON_QUERY_TIMEOUT` | `10000` | Query timeout (ms) |
+| `--query-timeout` | `OMNIHEDRON_QUERY_TIMEOUT` | `10000` | Statement timeout (ms); a request has three times this |
 | `--max-connection` | `OMNIHEDRON_MAX_CONNECTION` | `10` | PostgreSQL pool size |
 | `--indexer` | `OMNIHEDRON_INDEXER` | none | Indexer API URL for metadata fallback |
+| `--dictionary-optimisation` | `OMNIHEDRON_DICTIONARY_OPTIMISATION` | off | Treat any `orderBy` as unique |
+| `--query-explain` | `OMNIHEDRON_QUERY_EXPLAIN` | off | Log every GraphQL query and SQL statement |
 | `--disable-hot-schema` | `OMNIHEDRON_DISABLE_HOT_SCHEMA` | off | Disable schema hot reload |
-| `--log-level` | `OMNIHEDRON_LOG_LEVEL` | `info` | `fatal\|error\|warn\|info\|debug\|trace` |
+| `--sl-keep-alive-interval` | `OMNIHEDRON_SL_KEEP_ALIVE_INTERVAL` | `180000` | Schema listener keep-alive (ms) |
+| `--metrics` | `OMNIHEDRON_METRICS` | on | Serve Prometheus metrics at `/metrics` |
+| `--shutdown-timeout` | `OMNIHEDRON_SHUTDOWN_TIMEOUT` | `30` | Seconds to wait for running requests on shutdown |
+| `--no-historical` | `OMNIHEDRON_NO_HISTORICAL` | off | Skip the `_block_range` condition |
+| `--log-level` | `OMNIHEDRON_LOG_LEVEL` | `info` | `fatal\|error\|warn\|info\|debug\|trace\|silent` |
 | `--output-fmt` | `OMNIHEDRON_OUTPUT_FMT` | `colored` | `json\|colored` |
-| `--pg-ca` / `--pg-key` / `--pg-cert` | | none | PostgreSQL TLS certificates |
+| `--log-path` / `--log-rotate` | `OMNIHEDRON_LOG_PATH` / `OMNIHEDRON_LOG_ROTATE` | none / off | Log to a file instead of stdout, with rotation |
+| `--pg-ca` / `--pg-key` / `--pg-cert` | `OMNIHEDRON_PG_CA` / `_KEY` / `_CERT` | none | PostgreSQL TLS certificates |
+
+The plain variables the TypeScript service reads work too:
+
+| Variable | Effect |
+|---|---|
+| `PORT` | The port to listen on. It wins over `--port`. |
+| `NAME` | Replaces the value of `--name` |
+| `PLAYGROUND` | Turns the playground on. An empty value, `false`, `0`, `no` or `off` leaves it off. |
+| `NODE_ENV` | `production` turns introspection off |
+
+Database variables: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_DATABASE`, and `DB_HOST_READ` for a read replica. Without `DB_DATABASE` the database name is the user name.
+
+See [Configuration](docs/content/docs/configuration.mdx) for details.
 
 ---
 
@@ -289,27 +344,35 @@ All flags also accept environment variables with the `OMNIHEDRON_` prefix.
 
 ```bash
 # Unit tests only
-cargo test --lib
+cargo test --bin omnihedron
 
-# Full integration tests (requires both services running via docker compose)
-docker compose -f docker/docker-compose.yml up -d
+# Everything: sets up the database, starts the services, runs the tests, stops the services
+bash scripts/run_integration_tests.sh
+
+# Or step by step
+bash scripts/setup_db.sh        # PostgreSQL on :5433, fixtures loaded by tests/fixtures/load.sh
+bash scripts/start_services.sh  # app: Rust :3000 / TS :3001, edge: :3002 / :3003, omniplex: :3006 / :3005
 cargo test
 ```
 
-62 integration tests across 8 files (`tests/test_basics.rs`, `tests/test_pagination.rs`, `tests/test_filters.rs`, `tests/test_ordering.rs`, `tests/test_aggregates.rs`, `tests/test_relations.rs`, `tests/test_historical.rs`, `tests/test_limits.rs`) verify the Rust service against the same live PostgreSQL database:
+The integration tests send the same request to omnihedron and to the TypeScript service and require the same answer. They skip when the services are not reachable, unless `CI` or `REQUIRE_SERVICES` is set.
 
-- Full schema compatibility (`test_introspection_types` — 716 types matched)
-- Entity list queries and field correctness
-- Cursor-based pagination (after/before, offset, last)
-- Filter operators (equalTo, in, like, ilike, range, logical and/or/not, enum filters)
-- Multi-field ordering and distinct
-- Aggregations (sum, count, min, max, stddev, variance)
-- Relation queries (forward, backward, nested)
-- Historical block height queries
-- `_metadata` query
-- GraphQL variables
-- Batch queries
-- Health endpoint
+Three schemas are served, each by one omnihedron and one TypeScript service:
+
+| Schema | Fixtures | What it is |
+|---|---|---|
+| `app` | `tests/fixtures/test_db.sql`, `type_coverage.sql` | A dump of a real multi-chain SubQuery database, with timestamp history |
+| `edge` | `tests/fixtures/edge*.sql` | Single-chain layout with block-height history and edge-case rows |
+| `omniplex` | `tests/fixtures/omniplex.sql` | The layout production runs on: Omniplex's tables with real rows, and the queries the client applications send |
+
+The tests:
+
+- `tests/parity_schema.rs` — the whole introspected schema of both services. An intended difference must be listed in its `ACCEPTED` table with a reason.
+- `tests/parity_naming.rs`, `parity_values.rs`, `parity_connection.rs`, `parity_filters.rs`, `parity_aggregates.rs`, `parity_http.rs` — one file per area. `data` must be identical, including row order and cursors.
+- `tests/parity_omniplex.rs` — every query the client applications send, on the Omniplex layout, and what that layout has that a SubQuery database does not.
+- `tests/test_*.rs` — older tests of single features against the schema `app`.
+
+The URLs come from `RUST_SERVICE_URL`, `TS_SERVICE_URL`, `RUST_EDGE_URL`, `TS_EDGE_URL`, `RUST_OMNIPLEX_URL` and `TS_OMNIPLEX_URL`. See [Testing](docs/content/docs/testing.mdx).
 
 ### Running benchmarks
 
@@ -319,6 +382,6 @@ cargo build --release --bin bench
 # Single service
 ./target/release/bench --url http://localhost:3000 --concurrency 100 --requests 1000
 
-# Compare both (requires docker compose -f docker/docker-compose.yml up)
+# Compare both (requires the services from scripts/start_services.sh)
 bash scripts/bench_compare.sh
 ```

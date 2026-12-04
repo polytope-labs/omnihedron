@@ -1,12 +1,19 @@
 ---
 title: Migration from @subql/query
-description: How to switch from the TypeScript query service to omnihedron
+description: How to switch from the TypeScript query service to omnihedron, and how to upgrade from omnihedron 1.x
 ---
 
 
 ## 1. Overview
 
-**omnihedron** is a high-performance Rust reimplementation of [`@subql/query`](https://github.com/subquery/subql/tree/main/packages/query), the GraphQL query service for SubQuery Network indexers. The TypeScript original uses PostGraphile to auto-generate a GraphQL API from a live PostgreSQL schema. omnihedron replicates that behaviour entirely in Rust, producing an identical external API.
+**omnihedron** is a Rust reimplementation of [`@subql/query`](https://github.com/subquery/subql/tree/main/packages/query), the GraphQL query service for SubQuery Network indexers. The TypeScript original uses PostGraphile to generate a GraphQL API from a live PostgreSQL schema.
+
+omnihedron is a drop-in replacement. It accepts the same command line and environment, builds the same schema, and gives the same answer to the same request. A client cannot tell the two services apart, except for the short lists in [Differences](#5-differences).
+
+This page has two audiences:
+
+- You run the TypeScript service and want to switch. Read sections 2 to 5.
+- You run omnihedron 1.x and want to upgrade to 2.0. Read [Upgrading from omnihedron 1.x](#6-upgrading-from-omnihedron-1x).
 
 ### Why migrate?
 
@@ -17,18 +24,22 @@ description: How to switch from the TypeScript query service to omnihedron
 - **No GC pauses or JIT deoptimisations**
 - Native multi-core dispatch via Tokio
 
-### What stays identical
+### What is the same
 
-- The generated **GraphQL schema** is the same (verified by CI introspection tests comparing 716+ types)
-- **Query syntax** — all existing queries, filters, ordering, pagination, aggregates work unchanged
-- **Database compatibility** — connects to the same PostgreSQL database with the same schema
-- **Cursor format** — base64-encoded JSON, fully compatible
-- **nodeId format** — base64-encoded `["TypeName", pkValue]`, fully compatible
-- **Environment variables** for database connection (`DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_DATABASE`)
+| Area | Detail |
+|---|---|
+| Schema | Every type, field, argument, default value and enum value, apart from the [differences](#5-differences) below. CI compares the whole introspected schema of both services. |
+| Queries | Filters, ordering, pagination, aggregates, relations, search and `_metadata` return the same data in the same order. |
+| Cursors | Same format. A cursor from one service works on the other. |
+| Node ids | Same format. A `nodeId` from one service works on the other. |
+| Errors | Same HTTP status, same `extensions.code`, same `path`, same `data`. |
+| HTTP | Same paths, methods, headers, batching, persisted queries and body limits. |
+| Command line | Every `@subql/query` flag, in every spelling yargs accepts. |
+| Environment | `DB_*`, `SUBQL_QUERY_*`, `PORT`, `NAME`, `PLAYGROUND`, `NODE_ENV`. |
 
 ---
 
-## 2. Quick start — drop-in replacement
+## 2. Quick start
 
 ### Step 1: Stop the TypeScript service
 
@@ -50,14 +61,14 @@ docker pull polytopelabs/omnihedron:latest
 cargo build --release
 ```
 
-### Step 3: Start omnihedron with equivalent flags
+### Step 3: Start omnihedron with the same arguments
 
 ```bash
 # TypeScript command:
 #   subql-query --name my_project --port 3000 --unsafe
 
-# Rust equivalent:
-omnihedron --name my_project --port 3000 --unsafe-mode
+# omnihedron takes the same arguments:
+omnihedron --name my_project --port 3000 --unsafe
 ```
 
 ### Step 4: Verify
@@ -72,269 +83,135 @@ curl -X POST http://localhost:3000 \
   -d '{"query": "{ _metadata { lastProcessedHeight } }"}'
 ```
 
-No client-side changes are needed. The GraphQL schema, endpoints, and response format are identical.
+No client change is needed.
 
 ---
 
-## 3. CLI flag mapping
+## 3. Command line
 
-| @subql/query flag | omnihedron flag | omnihedron env var | Notes |
-|---|---|---|---|
-| `--name` / `-n` | `--name` / `-n` | `OMNIHEDRON_NAME` | Identical — PostgreSQL schema name |
-| `--port` | `--port` / `-p` | `OMNIHEDRON_PORT` | Identical |
-| `--playground` | `--playground` | `OMNIHEDRON_PLAYGROUND` | Identical — enables GraphiQL |
-| `--unsafe` | `--unsafe-mode` | `OMNIHEDRON_UNSAFE` | **Renamed** — disables all query limits |
-| `--subscription` | `--subscription` | `OMNIHEDRON_SUBSCRIPTION` | Identical — enables WebSocket subscriptions |
-| `--aggregate` | `--aggregate` | `OMNIHEDRON_AGGREGATE` | Identical — enables aggregation queries (default: on) |
-| `--query-limit` | `--query-limit` | `OMNIHEDRON_QUERY_LIMIT` | Identical — max records per query (default: 100) |
-| `--query-batch-limit` | `--query-batch-limit` | `OMNIHEDRON_QUERY_BATCH_LIMIT` | Identical — max queries per batch request |
-| `--query-depth-limit` | `--query-depth-limit` | `OMNIHEDRON_QUERY_DEPTH_LIMIT` | Identical — max query nesting depth |
-| `--query-alias-limit` | `--query-alias-limit` | `OMNIHEDRON_QUERY_ALIAS_LIMIT` | Identical — max field aliases per query |
-| `--query-complexity` | `--query-complexity` | `OMNIHEDRON_QUERY_COMPLEXITY` | Identical — max query complexity score |
-| `--query-timeout` | `--query-timeout` | `OMNIHEDRON_QUERY_TIMEOUT` | Identical — timeout in ms (default: 10000). Enforced via PostgreSQL `statement_timeout` |
-| `--max-connection` | `--max-connection` | `OMNIHEDRON_MAX_CONNECTION` | Identical — PostgreSQL connection pool size (default: 10) |
-| `--indexer` | `--indexer` | `OMNIHEDRON_INDEXER` | Identical — indexer URL for metadata fallback |
-| `--dictionary-optimisation` | `--dictionary-optimisation` | `OMNIHEDRON_DICTIONARY_OPTIMISATION` | Identical |
-| `--log-level` | `--log-level` | `OMNIHEDRON_LOG_LEVEL` | Identical — `fatal\|error\|warn\|info\|debug\|trace` |
-| `--output-fmt` | `--output-fmt` | `OMNIHEDRON_OUTPUT_FMT` | Identical — `json\|colored` |
-| N/A | `--metrics` | `OMNIHEDRON_METRICS` | **New** — enable Prometheus `/metrics` endpoint |
-| N/A | `--query-explain` | `OMNIHEDRON_QUERY_EXPLAIN` | **New** — log SQL EXPLAIN for each query |
-| N/A | `--disable-hot-schema` | `OMNIHEDRON_DISABLE_HOT_SCHEMA` | **New** — disable schema hot reload via LISTEN/NOTIFY |
-| N/A | `--sl-keep-alive-interval` | `OMNIHEDRON_SL_KEEP_ALIVE_INTERVAL` | **New** — schema listener keep-alive interval in ms (default: 180000) |
-| N/A | `--pg-ca` | `OMNIHEDRON_PG_CA` | **New** — path to PostgreSQL CA certificate |
-| N/A | `--pg-key` | `OMNIHEDRON_PG_KEY` | **New** — path to PostgreSQL client key |
-| N/A | `--pg-cert` | `OMNIHEDRON_PG_CERT` | **New** — path to PostgreSQL client certificate |
-| N/A | `--log-path` | `OMNIHEDRON_LOG_PATH` | **New** — path to log file |
-| N/A | `--log-rotate` | `OMNIHEDRON_LOG_ROTATE` | **New** — enable log file rotation |
+### Flags of @subql/query
 
----
+Every flag of the TypeScript service is accepted with the same name, the same default and the same meaning.
 
-## 4. Feature parity table
-
-| Feature | @subql/query | omnihedron | Notes |
-|---|---|---|---|
-| Connection queries (list + pagination) | Yes | Yes | Identical schema |
-| Single record by ID | Yes | Yes | |
-| Single record by nodeId | Yes | Yes | |
-| Node interface (`node(nodeId: ...)`) | Yes | Yes | |
-| Cursor-based pagination (`after`/`before`) | Yes | Yes | Same base64 JSON cursor format |
-| Offset pagination | Yes | Yes | |
-| `first`/`last` pagination | Yes | Yes | |
-| Filter operators (`equalTo`, `in`, `like`, `isNull`, etc.) | Yes | Yes | All operators supported |
-| Logical filters (`and`/`or`/`not`) | Yes | Yes | |
-| Relation filters (`some`/`none`/`every`, `Exists`) | Yes | Yes | |
-| Multi-column ordering | Yes | Yes | |
-| `NullOrder` (`NULLS_FIRST`/`NULLS_LAST`) | Yes | Yes | |
-| `DISTINCT ON` | Yes | Yes | |
-| Forward relation fields | Yes | Yes | Same PostGraphile inflector naming |
-| Backward relation fields | Yes | Yes | `{childPlural}By{FkCol}` naming |
-| One-to-one backward relations | Yes | Yes | Detected via unique FK constraint |
-| Aggregates (sum, min, max, avg, count) | Yes | Yes | See Known Divergences for `count` |
-| Grouped aggregates (`groupedAggregates`) | Yes | Yes | With time-truncation variants |
-| Statistical aggregates (stddev, variance) | Yes | Yes | |
-| Distinct count aggregates | Yes | Yes | |
-| Historical block height queries | Yes | Yes | `blockHeight` and `timestamp` modes |
-| `_metadata` / `_metadatas` queries | Yes | Yes | Multi-chain support |
-| Batch queries (JSON array POST) | Yes | Yes | |
-| GraphQL variables | Yes | Yes | |
-| GraphiQL playground | Yes | Yes | `--playground` flag |
-| WebSocket subscriptions | Yes | Yes | `--subscription` flag |
-| Schema hot reload (LISTEN/NOTIFY) | Yes | Yes | |
-| Query depth limiting | Yes | Yes | |
-| Query complexity limiting | Yes | Yes | Returns `query-complexity` response header |
-| Query alias limiting | Yes | Yes | |
-| Batch query limiting | Yes | Yes | |
-| Health endpoint | Yes | Yes | `/health` — includes DB pool status in omnihedron |
-| Fulltext search (`@fullText` directive) | No | Yes | **New** — `search_{table}` root query fields |
-| Prometheus metrics | No | Yes | **New** — `--metrics` enables `/metrics` |
-| SQL EXPLAIN logging | No | Yes | **New** — `--query-explain` |
-| Read replicas | No | Yes | **New** — `DB_HOST_READ` env var |
-| PostgreSQL TLS (mTLS) | No | Yes | **New** — `--pg-ca`, `--pg-key`, `--pg-cert` |
-| Log file output + rotation | No | Yes | **New** — `--log-path`, `--log-rotate` |
-| Selective column fetching | No | Yes | **New** — only fetches columns in the selection set |
-| Selective aggregate computation | No | Yes | **New** — only computes requested aggregate functions |
-| Count-only fast path | No | Yes | **New** — queries with only `totalCount` skip row fetching |
-| Forward-relation scalar ordering | Yes | Yes | `{ENTITY}_BY_{FK}__{COL}_ASC/DESC` enum values |
-| Response compression (gzip) | No | Yes | Automatic via `CompressionLayer` |
-| Cache-Control header | No | Yes | `public, max-age=5` |
-| Request tracing with request ID | No | Yes | UUID-prefixed spans in logs |
-
----
-
-## 5. Known divergences
-
-### 5.1 Aggregates: `count` field
-
-| | @subql/query (PostGraphile) | omnihedron |
+| Flag | Default | Meaning |
 |---|---|---|
-| `aggregates { count }` | `count` field does **not** exist on `{Entity}Aggregates` | `count: BigInt!` **is** present |
-| Getting a filtered count | Use `{ entities { totalCount } }` | Same — or use `aggregates { count }` |
+| `--name` / `-n` | required | Project name. It is the PostgreSQL schema name, or a name listed in `public.subqueries`. |
+| `--port` / `-p` | first free port from 3000 to 3010 | HTTP port |
+| `--playground` | off | Serve the GraphiQL page |
+| `--unsafe` | off | Remove the default page size (see below) |
+| `--subscription` | off | Enable WebSocket subscriptions |
+| `--aggregate` | on | Enable the aggregate functions (`sum`, `min`, `average`, …) |
+| `--query-limit` | `100` | Largest page a connection returns |
+| `--query-batch-limit` | `50` (none in the TypeScript service) | Most operations in one batch request |
+| `--query-depth-limit` | none | Deepest field nesting |
+| `--query-alias-limit` | none | Most aliased fields in one document |
+| `--query-complexity` | none | Highest complexity score |
+| `--query-timeout` | `10000` | Statement timeout in ms |
+| `--max-connection` | `10` | PostgreSQL pool size |
+| `--indexer` | none | Indexer URL, used for `_metadata` when the schema has no metadata table |
+| `--dictionary-optimisation` | off | Treat any `orderBy` as unique, so no primary key is added to the `ORDER BY`. Cursors skip or repeat rows unless every column you order by is unique and `NOT NULL`. |
+| `--query-explain` | off | Log every GraphQL query and every SQL statement |
+| `--disable-hot-schema` | off | Do not reload the schema when the indexer changes it |
+| `--sl-keep-alive-interval` | `180000` | Keep-alive interval of the schema listener, in ms |
+| `--pg-ca` / `--pg-key` / `--pg-cert` | none | TLS certificate files for PostgreSQL |
+| `--log-level` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+| `--output-fmt` | `colored` | `json` or `colored` |
+| `--log-path` | none | Write the log to this file instead of stdout |
+| `--log-rotate` | off | Rotate the log file daily or at 1 GiB, and keep seven files |
 
-**Impact:** Queries using `aggregates { count }` will work on omnihedron but fail on the TypeScript service. If you need to support both during migration, use `totalCount` on the connection instead.
+What `--unsafe` does:
 
-### 5.2 Aggregate helper types
+- Without it, a connection queried with neither `first` nor `last` returns at most `--query-limit` rows.
+- With it, such a root connection returns every row. A connection under a parent row (nested or many-to-many) still has `--query-limit` as its page size, and `pageInfo.hasNextPage` says there are more.
+- An explicit `first` or `last` is capped at `--query-limit` in both modes.
+- The depth, alias, complexity and batch limits apply in both modes. They are off until you set them.
 
-omnihedron does not generate certain PostGraphile aggregate helper types that are present in the TypeScript schema but unused by standard queries:
+### How the command line is read
 
-- `Having*` types
-- `*AggregatesFilter` types
-- `*AggregateFilter` types
-- `*ToMany*` filter helper types
+omnihedron reads the command line the way yargs does in the TypeScript service.
 
-These types exist in the PostGraphile schema for advanced pg-aggregates plugin features that are not used by SubQuery indexer consumers. If your client introspects the schema and caches type definitions, be aware the type set is slightly smaller.
+| Spelling | Result |
+|---|---|
+| `--flag`, `--flag=true`, `--flag true` | on |
+| `--flag=false`, `--flag false`, `--no-flag` | off |
+| `--flag=1`, `--flag=yes`, `--flag=TRUE` | off. Only the exact text `true` is true. |
+| `--queryLimit 50` | same as `--query-limit 50` |
+| `--query-limit=50`, `--query-limit 50` | both work |
+| `--bogus`, `-z`, stray words | ignored, not an error |
+| the same option twice | the last one wins |
+| `1e3`, `0x10`, `010` | numbers are read as JavaScript reads them: 1000, 16, 10 |
 
-### 5.3 Naming conventions
+### Flags only omnihedron has
 
-Both services use identical PostGraphile-compatible naming:
-
-- `snake_case` columns become `camelCase` fields
-- Table names are singularized for type names (`transfers` -> `Transfer`)
-- Leading underscores are preserved (`_global` -> `_Global`)
-- Consecutive uppercase runs are normalised (`cumulative_volume_u_s_ds` -> `CumulativeVolumeUsds`)
-- Latin neuter irregulars handled (`metadata` -> `Metadatum`)
-
-The inflection logic in omnihedron has been verified against PostGraphile's exact output for all 716+ types in the test database. No naming divergences are expected.
-
-### 5.4 Error message format
-
-Both services return standard GraphQL error responses (`{ "errors": [...] }`), but the error message text may differ:
-
-- **Query validation errors** (depth, complexity, alias limits) use omnihedron-specific wording
-- **Database errors** surface the PostgreSQL error message directly in both, but omnihedron may include different context
-- **Batch request errors** are returned per-item in the response array on both services
-
-### 5.5 Subscriptions
-
-Both services support WebSocket subscriptions via the `graphql-ws` protocol. omnihedron uses the `async-graphql-axum` WebSocket handler. Subscription behaviour is functionally equivalent but the underlying implementation differs (PostGraphile LISTEN/NOTIFY vs async-graphql's subscription engine).
-
-### 5.6 Query timeout enforcement
-
-- **@subql/query:** enforces timeout at the application layer (Node.js)
-- **omnihedron:** enforces timeout via PostgreSQL's `statement_timeout` set on every pool connection, letting the database kill long-running queries directly
-
-### 5.7 `first: 0` behaviour
-
-omnihedron treats `first: 0` as unset (matching JavaScript's truthiness semantics where `0` is falsy). This matches the TypeScript service behaviour.
-
----
-
-## 6. New features in omnihedron
-
-### 6.1 Query validation with response headers
-
-omnihedron returns query complexity information in response headers:
-
-```
-query-complexity: 42
-max-query-complexity: 1000
-```
-
-This allows clients to monitor how close their queries are to the complexity limit without hitting errors.
-
-### 6.2 Schema hot reload
-
-Enabled by default. A dedicated PostgreSQL connection listens on the SubQuery schema channel. When a `schema_updated` notification arrives, introspection reruns and the schema is atomically swapped. In-flight requests are unaffected.
-
-Disable with `--disable-hot-schema` if you prefer manual restarts. Configure the keep-alive interval with `--sl-keep-alive-interval` (default: 180,000 ms).
-
-### 6.3 Prometheus metrics
-
-Enable with `--metrics`. Exposes a `/metrics` endpoint with:
-
-- `omnihedron_http_requests_total` (counter) — labeled by method, path, status
-- `omnihedron_http_request_duration_seconds` (histogram) — labeled by method, path
-- GraphQL-level counters for queries and errors
-
-### 6.4 SQL EXPLAIN logging
-
-Enable with `--query-explain` to log the PostgreSQL `EXPLAIN` output for every query at trace level. Useful for identifying slow queries and missing indexes during migration testing.
-
-### 6.5 Fulltext search
-
-omnihedron supports SubQuery's `@fullText` directive. PostgreSQL functions created by the indexer (pattern: `search_{hash}(search text) RETURNS SETOF table`) are automatically detected and exposed as root query fields with the GraphQL name from the function comment (`@name search_{table}`).
-
-### 6.6 Read replicas
-
-Set the `DB_HOST_READ` environment variable to route read queries to a replica:
-
-```bash
-DB_HOST=primary.db.example.com
-DB_HOST_READ=replica.db.example.com
-```
-
-Subscription connections always use the primary host.
-
-### 6.7 PostgreSQL TLS (mTLS)
-
-```bash
-omnihedron --name my_project \
-  --pg-ca /path/to/ca.crt \
-  --pg-key /path/to/client.key \
-  --pg-cert /path/to/client.crt
-```
-
-### 6.8 Selective query optimisation
-
-omnihedron automatically optimises queries:
-
-- **Selective column fetching** — only columns referenced in the GraphQL selection set are included in the SQL `SELECT`
-- **Selective aggregate computation** — only requested aggregate functions (sum, min, max, etc.) are computed in SQL
-- **Count-only fast path** — queries requesting only `totalCount` (no `nodes`/`edges`) skip row fetching entirely
-- **Window function** — `COUNT(*) OVER()` fetches total count and rows in a single SQL round-trip
-
-### 6.9 Response compression and caching
-
-- Automatic gzip/deflate compression via Tower's `CompressionLayer`
-- `Cache-Control: public, max-age=5` header on all responses
+| Flag | Env var | Default | Meaning |
+|---|---|---|---|
+| `--unsafe-mode` | | off | Alias of `--unsafe` |
+| `--metrics` | `OMNIHEDRON_METRICS` | on | Serve Prometheus metrics at `/metrics` |
+| `--metrics-address` | `OMNIHEDRON_METRICS_ADDRESS` | | Serve `/metrics` on this address instead of the public port |
+| `--shutdown-timeout` | `OMNIHEDRON_SHUTDOWN_TIMEOUT` | `30` | Seconds to wait for running requests on shutdown |
+| `--no-historical` | `OMNIHEDRON_NO_HISTORICAL` | off | Skip the `_block_range` condition and the historical argument |
+| `healthcheck` (subcommand) | | | Probe `/health` and exit `0` or `1` |
 
 ---
 
-## 7. Environment variables mapping
+## 4. Environment variables
 
-### Database connection (identical)
+### Database connection
 
-| Variable | Default | Description |
+| Variable | Falls back to | Default |
 |---|---|---|
-| `DB_HOST` | `localhost` | PostgreSQL host |
-| `DB_PORT` | `5432` | PostgreSQL port |
-| `DB_USER` | `postgres` | PostgreSQL user |
-| `DB_PASS` | (empty) | PostgreSQL password |
-| `DB_DATABASE` | `postgres` | PostgreSQL database name |
-| `DB_HOST_READ` | (none) | **New** — Read replica host |
+| `DB_HOST` | `PGHOST` | `localhost` |
+| `DB_PORT` | `PGPORT` | `5432` |
+| `DB_USER` | `PGUSER`, then `USER` | `postgres` |
+| `DB_PASS` | `PGPASSWORD` | empty |
+| `DB_DATABASE` | `PGDATABASE` | the user name |
+| `DB_HOST_READ` | | none |
+
+`DB_HOST_READ` names a read replica. Queries go to it when subscriptions are off. With `--subscription`, every connection goes to `DB_HOST`. The schema is read on `DB_HOST` in any case.
 
 ### Application configuration
 
-| @subql/query env var | omnihedron env var | Notes |
+Each flag can be set in three ways. The first one found wins.
+
+1. The command line.
+2. `SUBQL_QUERY_<FLAG>`, as the TypeScript service reads it. `--query-limit` is `SUBQL_QUERY_QUERY_LIMIT`.
+3. `OMNIHEDRON_<FLAG>`. `--query-limit` is `OMNIHEDRON_QUERY_LIMIT`.
+
+A boolean in a `SUBQL_QUERY_*` variable is true only when its value is exactly `true`. A boolean in an `OMNIHEDRON_*` variable also accepts `1`, `yes`, `on` and their opposites.
+
+| Flag | TypeScript variable | omnihedron variable |
 |---|---|---|
-| `SUBQL_QUERY_NAME` | `OMNIHEDRON_NAME` | Schema name |
-| `SUBQL_QUERY_PORT` | `OMNIHEDRON_PORT` | HTTP port |
-| `SUBQL_QUERY_PLAYGROUND` | `OMNIHEDRON_PLAYGROUND` | GraphiQL toggle |
-| `SUBQL_QUERY_UNSAFE` | `OMNIHEDRON_UNSAFE` | Disable query limits |
-| `SUBQL_QUERY_SUBSCRIPTION` | `OMNIHEDRON_SUBSCRIPTION` | WebSocket subscriptions |
-| `SUBQL_QUERY_AGGREGATE` | `OMNIHEDRON_AGGREGATE` | Aggregation queries |
-| `SUBQL_QUERY_LIMIT` | `OMNIHEDRON_QUERY_LIMIT` | Max records per query |
-| `SUBQL_QUERY_BATCH_LIMIT` | `OMNIHEDRON_QUERY_BATCH_LIMIT` | Max batch size |
-| `SUBQL_QUERY_DEPTH_LIMIT` | `OMNIHEDRON_QUERY_DEPTH_LIMIT` | Max query depth |
-| `SUBQL_QUERY_ALIAS_LIMIT` | `OMNIHEDRON_QUERY_ALIAS_LIMIT` | Max aliases |
-| `SUBQL_QUERY_COMPLEXITY` | `OMNIHEDRON_QUERY_COMPLEXITY` | Max complexity |
-| `SUBQL_QUERY_TIMEOUT` | `OMNIHEDRON_QUERY_TIMEOUT` | Query timeout (ms) |
-| `SUBQL_QUERY_MAX_CONNECTION` | `OMNIHEDRON_MAX_CONNECTION` | Pool size |
-| `SUBQL_QUERY_INDEXER` | `OMNIHEDRON_INDEXER` | Indexer URL |
-| N/A | `OMNIHEDRON_METRICS` | Prometheus metrics |
-| N/A | `OMNIHEDRON_QUERY_EXPLAIN` | SQL EXPLAIN logging |
-| N/A | `OMNIHEDRON_DISABLE_HOT_SCHEMA` | Disable hot reload |
-| N/A | `OMNIHEDRON_PG_CA` | PostgreSQL CA cert path |
-| N/A | `OMNIHEDRON_PG_KEY` | PostgreSQL client key path |
-| N/A | `OMNIHEDRON_PG_CERT` | PostgreSQL client cert path |
-| N/A | `OMNIHEDRON_LOG_PATH` | Log file path |
-| N/A | `OMNIHEDRON_LOG_ROTATE` | Log rotation |
-| N/A | `OMNIHEDRON_OUTPUT_FMT` | Output format (`json`/`colored`) |
-| N/A | `OMNIHEDRON_LOG_LEVEL` | Log level |
-| N/A | `TOKIO_WORKER_THREADS` | Tokio worker thread count (see Performance tips) |
+| `--name` | `SUBQL_QUERY_NAME` | `OMNIHEDRON_NAME` |
+| `--port` | `SUBQL_QUERY_PORT` | `OMNIHEDRON_PORT` |
+| `--playground` | `SUBQL_QUERY_PLAYGROUND` | `OMNIHEDRON_PLAYGROUND` |
+| `--unsafe` | `SUBQL_QUERY_UNSAFE` | `OMNIHEDRON_UNSAFE` |
+| `--subscription` | `SUBQL_QUERY_SUBSCRIPTION` | `OMNIHEDRON_SUBSCRIPTION` |
+| `--aggregate` | `SUBQL_QUERY_AGGREGATE` | `OMNIHEDRON_AGGREGATE` |
+| `--query-limit` | `SUBQL_QUERY_QUERY_LIMIT` | `OMNIHEDRON_QUERY_LIMIT` |
+| `--query-batch-limit` | `SUBQL_QUERY_QUERY_BATCH_LIMIT` | `OMNIHEDRON_QUERY_BATCH_LIMIT` |
+| `--query-depth-limit` | `SUBQL_QUERY_QUERY_DEPTH_LIMIT` | `OMNIHEDRON_QUERY_DEPTH_LIMIT` |
+| `--query-alias-limit` | `SUBQL_QUERY_QUERY_ALIAS_LIMIT` | `OMNIHEDRON_QUERY_ALIAS_LIMIT` |
+| `--query-complexity` | `SUBQL_QUERY_QUERY_COMPLEXITY` | `OMNIHEDRON_QUERY_COMPLEXITY` |
+| `--query-timeout` | `SUBQL_QUERY_QUERY_TIMEOUT` | `OMNIHEDRON_QUERY_TIMEOUT` |
+| `--max-connection` | `SUBQL_QUERY_MAX_CONNECTION` | `OMNIHEDRON_MAX_CONNECTION` |
+| `--indexer` | `SUBQL_QUERY_INDEXER` | `OMNIHEDRON_INDEXER` |
 
-### Performance tip: Tokio worker threads
+The other flags follow the same pattern.
 
-Tokio defaults to one worker thread per CPU core. On many-core machines this inflates memory from thread stacks (128 cores x 2 MB = 256 MB idle). For a PostgreSQL-bound service with a pool of 10 connections, 8-16 worker threads is optimal:
+### Plain variables
+
+The TypeScript service also reads four variables without a prefix. omnihedron reads them too.
+
+| Variable | Effect |
+|---|---|
+| `PORT` | The port to listen on. It wins over `--port`. A value that is not a number is ignored. |
+| `NAME` | Replaces the value of `--name`. `--name` must still be given. |
+| `PLAYGROUND` | Turns the playground on. An empty value, `false`, `0`, `no` or `off` (any letter case) leaves it off. |
+| `NODE_ENV` | `production` turns introspection off: a query that selects `__schema` or `__type` is refused. |
+
+### Runtime tuning
+
+`TOKIO_WORKER_THREADS` sets the number of worker threads. Tokio starts one per CPU core by default. For a service bound by a pool of 10 PostgreSQL connections, 8 to 16 threads is enough:
 
 ```bash
 TOKIO_WORKER_THREADS=8
@@ -342,7 +219,225 @@ TOKIO_WORKER_THREADS=8
 
 ---
 
-## 8. Docker migration
+## 5. Differences
+
+### 5.1 Only in omnihedron
+
+These are additions. A client or deployment written for the TypeScript service never meets them.
+
+| Addition | Detail |
+|---|---|
+| `OMNIHEDRON_*` variables | A second way to set every flag |
+| `--unsafe-mode` | Alias of `--unsafe` |
+| `/health` | Database and schema status as JSON. The TypeScript service has no such endpoint. |
+| `/metrics` | Prometheus metrics, on by default |
+| `healthcheck` subcommand | Used by the Docker image's `HEALTHCHECK` |
+| `/ws` | Subscriptions are served on `/`, as in the TypeScript service, and also on `/ws` |
+| `blockHeight` beside `timestamp` | On a project with timestamp history the argument is `timestamp`, and `blockHeight` is accepted too |
+| `aggregates { count }` | A filtered row count next to the other aggregates |
+| `--no-historical`, `--shutdown-timeout`, `--metrics-address` | See the flag table above |
+
+omnihedron also serves databases written by [Omniplex](https://github.com/polytope-labs/hyperbridge/tree/main/omniplex), the indexer it runs behind in production. Omniplex writes SubQuery's tables, with three things of its own, which the TypeScript service does not read. SubQuery writes none of them, so they change nothing for a SubQuery database.
+
+| Addition | Detail |
+|---|---|
+| `_metadata(chainId:)` on Omniplex's tables | Omniplex names a chain's metadata table `_metadata_0x` plus the first 8 bytes of the Keccak-256 hash of the chain's name. When the table SubQuery would name does not exist and that one does, it is read. The TypeScript service fails there. |
+| `lastProcessedTimestamp` stored as text | SubQuery stores a number. Omniplex stores the same digits as a string, and they are served too. The TypeScript service answers `null` for a string. |
+| Second schema-reload channel | The schema is also rebuilt on a `schema_updated` notification sent to the channel name omnihedron 1.x used, which SubQuery never notifies. |
+
+### 5.2 Deliberately different
+
+Here the TypeScript service has a defect that omnihedron does not copy.
+
+| Case | TypeScript | omnihedron |
+|---|---|---|
+| A `bigint` or `numeric` in a cursor that a double cannot hold exactly (above 2^53, or with more than 17 significant digits) | Rounded, so the next page repeats or skips the rows whose values differ beyond the digits kept | The digits, as text. A value a double does hold is a number, as in the TypeScript cursor, and a cursor with numbers is accepted as input. |
+| A table without a primary key that has a unique constraint, or a unique index on one column, on `NOT NULL` columns | No order at all, and cursors that are row numbers: two pages are two statements and nothing orders them, so a walk over a table that changes repeats or skips rows | Ordered by that key, with the cursors of a primary key. A view, and a table with no such key, keep row-number cursors. |
+| A unique column that can hold `NULL`, in `orderBy` | Taken to identify a row, so no key is added to the order: the rows among the `NULL`s are in no fixed order, and a cursor on one of them skips the others | Identifies a row only when the database says `NOT NULL` (a `@notNull` tag does not count): otherwise the key is added, as for a column that is not unique |
+| A `NULL` in an `orderBy` column, and a cursor | The cursor is compared with `NULL`, which is never true: the page after a row whose value is `NULL` is empty, and the rows that come after the first `NULL` are left out of a walk | The `NULL`s are placed as the `ORDER BY` places them (last when ascending, first when descending, or as `orderByNull` says). Paging forwards or backwards visits every row exactly once. |
+| `last` with `orderByNull` over a column that holds `NULL`s | Reverses the order and keeps the `NULLS FIRST` or `NULLS LAST` as written, so `last: 2` returns the two rows before the `NULL`s, not the last two | The reverse of an order places the `NULL`s at the other end too: `last: 2` returns the last two rows |
+| A whole number from 2^53 to 2^64 in a `JSON` value | Rounded to a double | Exact digits. Above 2^64 it is a double here too. |
+| `sum`, `min`, `max` and `average` in `having`, and in the `aggregates` filter of a relation | Compared as the text they are cast to: `"10" > "9"` is false, so a sum of 10 is not above 9, and `equalTo: "9"` misses `9.00` | Compared as the numbers they are |
+| The `aggregates` filter of a relation, and `{relation}Exists` of a forward relation, on a table with history | Read every version of the related rows: the aggregates count each version, and a row that exists only in old versions exists | Read the related rows at the height, as every other relation filter does |
+| `AND: []`, `OR: []`, `{ sum: {} }` or an operator set to `null` in `having` | An error, `Array index 0 is undefined` (a TypeScript defect) | Each places no condition |
+| A backslash in `includes`, `startsWith` and `endsWith` (and their `not` and `Insensitive` forms) | Not escaped: `\%` is a percent sign, not a backslash and a wildcard, and a pattern that ends in one is a database error | Escaped: a backslash matches a backslash |
+| The order of the groups of `groupedAggregates` | The order in which PostgreSQL's hash aggregate produces them, which follows the plan and changes when the table grows or `work_mem` does | By the values grouped on, the smallest first, `NULL` last (omnihedron 1.x did the same). The groups are the same set. |
+| Groups in one `groupedAggregates` | No bound | At most 100,000: more is an error that names the bound, and never a list that is cut |
+| `_metadata` without a `chainId`, when the schema has several metadata tables | The first table PostgreSQL lists, in an order nothing promises | The first by name (`_metadata`, else the lowest `_metadata_…`), found once for each schema |
+| A connection without `first` or `last` that sits under a parent row (a nested or many-to-many connection), with `--unsafe` | No page size: every child row is returned | `--query-limit` is the page size. The list is cut without a word unless the query selects `pageInfo { hasNextPage }` on that connection. A connection of the query, a root or a search connection, has no default page size, as in the TypeScript service. |
+| An explicit `first` or `last` on a connection under a parent row, with `--unsafe` | Taken as given | Cut to `--query-limit`, as on every other connection. 1.0.16 did not cut it. |
+| A forward relation selected under `node(nodeId:)` or `{entity}ByNodeId`, on a historical table | `null` | The related row |
+| A full-text search field on a table without history | Gets a `blockHeight` argument and then fails in SQL | Has no such argument and works |
+| The plain variable `PLAYGROUND=false` | Turns the playground on, as any non-empty value does | Leaves it off |
+| `@singleForeignFieldName` on a one-to-one relation | Not read: PostGraphile only knows the spelling `@foreignSingleFieldName`, so the field is named after the table | Read as `@foreignSingleFieldName`: the field has the name the indexer gave it |
+| `_MetadatasEdge` type | Declared, but no field can reach it | Not in the schema |
+| Introspection meta-types (`__Type`, `__Field`, …) | GraphQL spec of graphql-js 15 | The newer spec of async-graphql |
+| `extensions.exception.stacktrace` on errors | Sent by default (Apollo Server's debug mode) | Never sent |
+| `_metadata { queryNodeVersion }` | Version of `@subql/query` | Version of omnihedron |
+| A value quoted in a variable error, such as `Variable "$f" got invalid value { … }` | The whole value, however large | The first 200 characters, then `…` |
+| A `filter`, `orderBy` or `groupBy` that is very large | No limit: PostgreSQL's own (65,535 parameters, 1,664 select-list entries), then an error | At most 5,000 conditions, 10,000 values and 100 relations in a `filter`, 32 values in `orderBy` and in `groupBy`, with an error that names the limit. An `orderBy` value that repeats an earlier one is dropped, so its cursor is the one of the shorter list. |
+| `--query-batch-limit` not given, or `0` | No limit | At most 50 operations in a batch. The operations run four at a time, not all at once. |
+| A request that runs for a long time | No limit on the request: `--query-timeout` bounds each statement | HTTP 500 after three times `--query-timeout`, and the work is cancelled |
+| Many requests at once | No bound: each waits for a pool connection | At most 50 for each pool connection (500 by default) are in flight; the next is answered HTTP 503 with `Retry-After: 1` |
+| A client that is slow to send a header or a body, or to read a response | Node's defaults | 75 s for the header of a request (also the idle time of a connection), 30 s for the body (HTTP 408), 30 s without progress writing a response |
+| A request that runs many statements (every nested connection runs one for each parent) | One statement for each root field | At most 10,000 statements, then the fields that ask for more fail with `The request ran more than 10000 statements.` The largest document a client application sends runs about 530. |
+| A large `filter` on a nested connection | One statement for the whole request | The arguments are held once for each parent row, so a request resolves at most 500,000 argument values, then the fields that ask for more fail with an error that names the limit |
+| Many fields that fail | Every error is listed | The first 1,000 are listed, and a last error counts the rest |
+| A compressed request body | Read as it arrives, bounded after inflating | Read up to 101,376 bytes, then HTTP 413 |
+| A database or role that sets `IntervalStyle`, `DateStyle`, `bytea_output` or `extra_float_digits` to something else than PostgreSQL's default | Reads values in that style: every `Interval` is zeros under `iso_8601`, and `groupBy` keys follow `DateStyle` | The connections pin PostgreSQL's default for each, so the API does not depend on the database's. `TimeZone` stays the server's, as in the TypeScript service. |
+| The database session | Writable when the database user can write | Read-only (`default_transaction_read_only`), with a connect timeout of 10 s |
+| A connection that does not take the session settings (`DB_HOST` is a pooler in transaction mode, which drops the `options` start-up parameter) | Works | The service refuses to start, with a message that says why and what to do |
+| `--query-timeout 0` (or an empty value), `--max-connection 0` | Accepted. PostgreSQL reads a statement timeout of 0 as no timeout, and a pool of no connections never answers. | Refused at startup: both must be at least 1 |
+| A full-text `search` that is very long or nests groups deeply | No limit (`pg-tsquery`) | At most 500 characters and 16 levels of `(…)` or `[…]`, with an error that names the limit |
+| `--query-depth-limit` and an operation named `IntrospectionQuery` | Skips every operation with that name, whatever it selects | Skips it only when it selects nothing but `__schema`, `__type` and `__typename` |
+| A column the schema hides: tagged `@omit`, or the internal `_id` and `_block_range` | Still offered in the aggregate types (`aggregates { max { secret } }`, `distinctCount { _id }`), in `having`, in `distinct` (an `@omit` column that does not start with `_`), in the `aggregates` filter of a relation and in the `orderBy` values that aggregate a related table's columns. A client can read the value of a hidden column: `aggregates { max { secret } }` under a filter on `id`, or the cursor of `orderBy: PARTS_MAX_SECRET_WEIGHT_ASC`. | Offered nowhere. A hidden column is in no type, field, argument or value of the schema. `tests/test_hidden.rs` checks the whole introspected schema. |
+| `@omit update, read` (a space after the comma) | Reads ` read`: hides nothing | Trims the words of the list: hides the column. A word that is not a permission is ignored, with a warning. |
+| `rowCountEstimate` | Every table of the schema: `_metadata_*`, tables tagged `@omit` and `@enum` included | The tables the schema exposes |
+| A table the database role cannot `SELECT` | In the schema, and every query on it fails with `permission denied` | Not in the schema, as in 1.0.16. A warning at start names the table. |
+| A function with a `@name search_…` comment | A volatile one is a mutation (this service has none). One with other arguments is a field with those arguments. One that returns the table of another schema is matched by the table's name alone. | A search field only when the function is stable, takes one `text` argument, returns a table of its own schema and does not omit `execute`. Any other is left out. |
+| A WebSocket (`--subscription`) | Runs any operation with none of the checks of the HTTP path: no depth, alias, complexity or introspection limit, no bound on the nesting or expansion of the document, no deadline, no bound on statements. A message may be 100 MiB, and a socket may hold any number of operations. | The same checks as an HTTP request, by the same code. At most 20 operations on a socket, 100 kB a message, 50 × `--max-connection` sockets, a query counted among the requests in flight, and a socket that says nothing for 90 s, or does not say `connection_init` in 10 s, is closed. See [WebSockets](/docs/configuration#websockets). |
+| A subscriber that does not read as fast as events come | The events queue in memory without a bound | A subscriber 1,024 events behind closes its socket, code 1013, and its client connects again |
+| The connection that delivers subscription events is lost and opened again | The subscriptions stay, and the events sent in between are lost without a word | A subscription that was listening is ended with an error that says so, and the client subscribes again. The socket stays. |
+| A schema reload with sockets open | The sockets keep the schema that was built when the server started, for ever, new sockets too | When the schema changed, the open sockets are closed, code 1012; a client that connects again gets the new schema |
+| `_entity` of the same event for several subscribers | Read once for each subscriber | Read once for the event, and the event is parsed once |
+| Subscriptions and the pool | Each subscriber's `_entity` takes a pool connection of its own, at once | At most half of `--max-connection` statements of subscriptions run at once |
+
+### 5.3 Known remaining differences
+
+| Case | TypeScript | omnihedron |
+|---|---|---|
+| Text of a validation or syntax error | graphql-js wording | async-graphql wording. Both answer HTTP 400 with the same `extensions.code`. |
+| A filter value of the wrong shape, such as `filter: {name: "Bob"}` | Rejected while validating: HTTP 400 | Rejected while executing: HTTP 200, the root field is `null`, same message |
+| A variable declared with another type than the argument it is used for, such as `$id: ID!` for a `String!` argument | Rejected while validating: HTTP 400 | Accepted: the type a variable is declared with is not compared with the type of the place it is used in. |
+| A NULL element inside an array of enums, intervals, points or ranges | Returned as `null` | Cannot be returned as `null`. This is a limit of async-graphql's dynamic schema. |
+| Several non-null sibling fields fail together | Reports the first | Reports each |
+| `ETag` and `304 Not Modified` | Supported by Express | Not supported |
+| `totalCount`, the page flags and the rows of a connection | One statement for each root field: the three agree | Separate statements, on one connection, each at its own moment. While the indexer writes between them they can disagree (a `totalCount` that counts a row the page does not hold). A snapshot (`REPEATABLE READ`) would fix that, but a statement that fails inside a transaction aborts it, so every statement of a request would need a savepoint to keep the answers of the other fields. |
+| Order of introspection output | | The order of fields in a type, and of values in an `orderBy` enum, can differ. The sets are the same. |
+
+Two behaviours of the TypeScript service that omnihedron shares, and keeps, so that the answers stay the same:
+
+- An empty `or` in a `filter` places no condition, so every row matches, as `and: []` does. A client that builds `or` from a list that can be empty must not send it empty.
+- `orderBy` by a related table's `sum`, `min`, `max` or `average` (`BOOKS_SUM_<COLUMN>_ASC`) orders by the text the aggregate is cast to, so a sum of 10 comes before a sum of 9. `having` and the `aggregates` filter compare numbers (section 5.2); the ordering does not.
+
+### 5.4 Not supported
+
+SubQuery never generates these. omnihedron logs a warning at startup when it meets one.
+
+| Feature | What happens |
+|---|---|
+| Composite foreign keys | The relation is skipped, with a warning |
+| Composite types (`CREATE TYPE … AS (…)`) | A column of such a type is not exposed. The reference makes an object type of it. |
+| Enum types whose name or labels are not GraphQL names (`in-progress`, `2xx`, `true`) | The enum is left out and its columns are read as text, with a warning. The reference does not start. |
+| Tables and columns whose names GraphQL cannot hold (`名前`), and a column that starts with a digit (`24h_volume`: its `orderBy` and `groupBy` values would start with `__`, which GraphQL reserves) | Left out, with a warning. A table with no column to show is left out too. The reference does not start. |
+| Two tables, or a table and an enum, that make one type name (`balance` and `balances` are both `Balance`, a table `nodes` is the `Node` interface, `cursors` is `Cursor`) | The first by name keeps the name, the later one is left out, with a warning that names both. Built-in types and enums come before tables. The reference does not start: `A type naming conflict has occurred`. In 1.0.16 the later one replaced the first's types, and `{ balances { nodes { x } } }` read one table through the fields of the other. |
+| A key column that is named like the historical argument (`blockHeight`, `timestamp`) | The lookup is left out, with a warning. In the reference the argument replaces the key's. |
+| A junction table with a column named `node` or `cursor`, or a tag `@foreignFieldName node` | The field that would repeat the name of an edge field is left out, with a warning. Before, the many-to-many edge type failed: a panic in 1.x. |
+| `@primaryKey`, `@unique` and `@foreignKey` comments that name a column or table that is not there, or that do not read as `(column) references table (column)` | Ignored, with a warning that names the table and the declaration. 1.x used a `@primaryKey` that names a missing column, and every query of the table failed. |
+| `@fieldName`, `@foreignFieldName`, `@foreignSingleFieldName` with a value that is not a GraphQL name | Ignored, with a warning: the relation has the name it has without the tag. The value is read without the spaces around it. |
+| The `@name` smart tag on a table or column | Ignored. Names are made from the database name. |
+| PostgreSQL domain types | Exposed as the type the domain is based on |
+
+---
+
+## 6. Upgrading from omnihedron 1.x
+
+Release 2.0.0 makes omnihedron answer exactly like the TypeScript service. Wherever the two disagreed, the TypeScript behaviour won. A client written against the TypeScript service needs no change. A client written against omnihedron 1.x may.
+
+Check each group below against your client and your deployment.
+
+### Pagination and ordering
+
+| Change | What to do |
+|---|---|
+| Cursors have PostGraphile's format. Cursors issued by 1.x are rejected. | Do not keep cursors across the upgrade. Restart paging from the first page. |
+| Without `orderBy`, rows come in primary key order. On a historical table that is the internal `_id`, not `id`. | Pass `orderBy` if you rely on an order. |
+| `orderBy` gains `PRIMARY_KEY_ASC` and `PRIMARY_KEY_DESC`. | No action. |
+| `orderBy` values for related tables have PostGraphile's names: `BOOKS_COUNT_ASC`, `BOOKS_SUM_<COLUMN>_ASC`, `TEST_BOOKS_BY_CREATOR_ID__COUNT_ASC`, `TEST_AUTHOR_BY_CREATOR_ID__NAME_ASC`. The 1.x-only spellings are gone. | Look the new value up by introspecting the `…OrderBy` enum. |
+| The `distinct` enum has no `_`-prefixed columns. The argument type is `[enum]` with default `null`. | Remove such values. |
+| An empty `after` or `before` means no cursor. | No action. |
+| A negative `first`, `last` or `offset` is an error. 1.x clamped it to zero. | Send non-negative values. |
+| `first: 0` and `last: 0` mean "not given". | No action. |
+| In unsafe mode, a connection of the query has no default page size, and a connection under a parent row has `--query-limit` as its page size. 1.x did the same for a root connection and a nested one. It gave a search connection `--query-limit` too, and it took an explicit `first` on a nested connection as given: that is now cut to `--query-limit`. | Pass `first` and page with `after` if a list under a parent has more rows than `--query-limit`. |
+| A cursor is valid only under the `orderBy` that made it. Under another ordering it matches no row, or the database rejects its values. | Keep `orderBy` the same while paging. |
+| `totalCount`, `aggregates` and `groupedAggregates` cover the whole filtered set. Cursors, `first`, `last`, `offset` and `distinct` do not change them. | No action. |
+
+### Schema shape
+
+| Change | What to do |
+|---|---|
+| Root connection fields are nullable. A failing root field is `null` and its siblings still answer. | Handle `null` on root fields. |
+| `nodes` is `[Entity]!`. `Edge.cursor` and `Edge.node` are nullable. | Regenerate typed clients. |
+| Table, column, relation and enum names follow PostGraphile's inflection exactly. Most names are unchanged. Irregular plurals, acronyms and digits can differ: `cumulative_volume_u_s_ds` is `cumulativeVolumeUSDs`. | Introspect the schema and compare names. |
+| A foreign key on a unique column gives a single-record field. The connection field stays, marked deprecated. | Prefer the single-record field. |
+| One-to-one fields have PostGraphile's names, such as `namingProfileByCreatorId`. A field named by `@singleForeignFieldName` keeps its name. `@foreignSingleFieldName` and `@foreignFieldName` now name a one-to-one field too; 1.x did not read them for it. | Rename the field in queries. |
+| Many-to-many fields, their connection types and edge types have PostGraphile's names. | Rename the field in queries. |
+| Single-row lookups take the real key columns as `String!` (or the column's type), not `ID!`. Every unique constraint has a lookup, such as `testAuthorProfileByAuthorId(authorId:)`. | Change variable types from `ID!` to `String!`. |
+| A `nodeId` is built from the primary key. On a historical table that is `_id`. | Do not keep node ids across the upgrade. |
+| The full-text search field takes every connection argument, and `search` is optional. The query string is parsed like `pg-tsquery`: `two \| three`, `book !three`, `thr:*`. | No action for plain words. |
+| The historical argument has the default `"9223372036854775807"`. It exists on nested, search and many-to-many connections and on single-row lookups. On a timestamp-history project it is named `timestamp`. | No action. `blockHeight` is still accepted. |
+| A malformed or unknown `nodeId` gives `null`, not an error. | No action. |
+
+### Values
+
+| Change | What to do |
+|---|---|
+| PostgreSQL renders every value, as PostGraphile asks it to. | Compare a sample of your own data. |
+| `timestamp` values keep their fractional seconds. `timestamptz` values are in the session time zone. | Parse both forms. |
+| `numeric` keeps every digit. `bytea` prints as `\x…`. Arrays keep their NULL elements. | No action. |
+| A whole-number `Float` prints as `5`, not `5.0`. A `NaN` or infinite `Float` is an error on that field. | No action. |
+| `_metadata` and `_metadatas` are ports of SubQuery's plugin. `_metadata` without `chainId` reads the first metadata table. An unknown `chainId` is an error. `_metadatas` has `totalCount` and `nodes` only. | Remove `edges` from `_metadatas` queries. |
+
+### Filters and aggregates
+
+| Change | What to do |
+|---|---|
+| The filter argument is a port of `postgraphile-plugin-connection-filter`. Operators per type are the same as in the TypeScript service. | Introspect the `…Filter` types. |
+| To-many relation filters are `relation: { some, every, none }`. Existence filters are `relationExists` (to-one) and `relationExist` (to-many). | Rewrite relation filters. |
+| `includes`, `startsWith` and `endsWith` take the text literally. `%` and `_` are not wildcards there. | Use `like` for patterns. |
+| `in` and `notIn` compare with the column's type. A single value counts as a list of one. | No action. |
+| `null` or an empty object `{}` inside a filter is an error. | Omit the field. |
+| `sum` is `BigInt!`, `BigFloat!` or `Float!` and is `"0"` over no rows. | Regenerate typed clients. |
+| `groupedAggregates` has `having`. `groupBy` values are named like `orderBy` columns. Group keys are PostgreSQL's text. | Compare a sample of your own data. |
+
+### Errors
+
+| Change | What to do |
+|---|---|
+| An error under a root field fails that root field. It is `null` and the error has the root field's `path`. | Read `errors[].path`. |
+| Database error messages are PostgreSQL's own text. The `db error: ` prefix is gone. | Do not match on the prefix. |
+| A request that fails validation answers HTTP 400 with `extensions.code` and no `data`. | Handle 400 as a GraphQL error response. |
+| A field that fails is `null` in `data`, and its error has a `path`. | No action. |
+| An `Int` outside the 32-bit range is rejected. | Send such numbers as `BigInt` strings. |
+
+### Command line, environment, HTTP
+
+| Change | What to do |
+|---|---|
+| The flag is `--unsafe`. `--unsafe-mode` still works. | No action. |
+| An unknown flag is ignored instead of being an error, with a warning in the log. | Read the first lines of the log: they name the flag, and the limits in effect. |
+| `PORT` is honoured and wins over `--port`. Without a port, the first free one from 3000 to 3010 is used. | Unset `PORT` if it is set for another reason. |
+| `NAME` replaces `--name`. | Unset `NAME` if it is set for another reason. |
+| `NODE_ENV=production` turns introspection off. | Unset it if clients introspect. |
+| The default database name is the user name, not `postgres`. | Set `DB_DATABASE`. |
+| Connections are HTTP/1.1. HTTP/2 without TLS (h2c), which 1.x also answered, is not served. | Check that a proxy in front speaks HTTP/1.1 to omnihedron. nginx and Caddy do unless they are told otherwise. |
+| The service refuses to start when a connection drops its session settings, which a pooler in transaction mode does. Sessions are read-only. | Point `DB_HOST` at PostgreSQL itself, or at a pooler in session mode that passes the `options` start-up parameter. |
+| `--query-timeout 0` and `--max-connection 0` are refused at start. | Give both a value of at least 1. |
+| GraphQL answers on every path, by `POST` and by `GET ?query=`. | No action. |
+| Responses have `Content-Type: application/json`. Keys in `data` follow the order of the query. | No action. |
+| The request body limit is 100 kB. A larger body answers HTTP 413. | Split very large requests. |
+| Persisted queries, form-encoded bodies, compressed bodies and `/.well-known/apollo/server-health` work as in Apollo Server. | No action. |
+| Subscriptions are served on `/` and on `/ws`. The payload type is `{Entity}Payload`. | Rename the type in typed clients. |
+| The notification channel names are SubQuery's, so hot reload and subscriptions react to a real indexer. | No action. |
+| The query limits are ports of the TypeScript plugins. They apply in unsafe mode too. | Review the limits you set. |
+| A batch over `--query-batch-limit` (50 when it is not given) answers HTTP 500 with code `BAD_USER_INPUT`. | Send fewer operations at a time. |
+| `--dictionary-optimisation` takes effect. | No action. |
+| `Cache-Control: max-age=5, public` is sent only for a single successful query. | No action. |
+| `--log-path` and `--log-rotate` take effect. The log goes to the file, not to stdout. | Read the file. |
+
+---
+
+## 7. Docker migration
 
 ### Before: @subql/query
 
@@ -373,21 +468,19 @@ services:
       DB_USER: postgres
       DB_PASS: postgres
       DB_DATABASE: indexer
-      OMNIHEDRON_LOG_LEVEL: info
       # Optional: limit worker threads on many-core machines
       # TOKIO_WORKER_THREADS: "8"
     ports:
       - "3000:3000"
-    command: ["--name", "my_project", "--port", "3000", "--unsafe-mode"]
+    command: ["--name", "my_project", "--port", "3000", "--unsafe"]
     restart: unless-stopped
 ```
 
-### Key changes in docker-compose.yml
+### What changes
 
-1. **Image:** `subquerynetwork/subql-query:latest` -> `polytopelabs/omnihedron:latest`
-2. **`--unsafe`** -> **`--unsafe-mode`** (the only renamed flag)
-3. **DB env vars** stay the same (`DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_DATABASE`)
-4. **Optional:** Add `OMNIHEDRON_LOG_LEVEL`, `OMNIHEDRON_METRICS`, `TOKIO_WORKER_THREADS`
+1. **Image:** `subquerynetwork/subql-query:latest` becomes `polytopelabs/omnihedron:latest`.
+2. **Command and environment:** unchanged.
+3. **Health check:** the image has a built-in `HEALTHCHECK` that runs `omnihedron healthcheck`. It reads the port from the environment as the server does (`PORT`, `SUBQL_QUERY_PORT`, `OMNIHEDRON_PORT`, else 3000). If the port is set only by `--port` in the container command, pass the same `--port` in the health check command. See [Docker](/docs/docker).
 
 ### Building from source with Docker
 
@@ -396,7 +489,7 @@ services:
   omnihedron:
     build:
       context: .
-      dockerfile: docker/Dockerfile
+      dockerfile: docker/Dockerfile.ci
     environment:
       DB_HOST: postgres
       DB_PORT: "5432"
@@ -405,14 +498,16 @@ services:
       DB_DATABASE: indexer
     ports:
       - "3000:3000"
-    command: ["--name", "my_project", "--port", "3000", "--unsafe-mode"]
+    command: ["--name", "my_project", "--port", "3000", "--unsafe"]
 ```
+
+`docker/Dockerfile.ci` compiles the binary inside the image. `docker/Dockerfile` copies a binary you built on the host.
 
 ---
 
-## 9. Testing the migration — side-by-side comparison
+## 8. Testing the migration
 
-The recommended approach is to run both services in parallel and compare responses before cutting over.
+Run both services against the same database and compare answers before you switch.
 
 ### Step 1: Run both services
 
@@ -450,14 +545,14 @@ services:
       DB_DATABASE: indexer
     ports:
       - "3000:3000"
-    command: ["--name", "my_project", "--port", "3000", "--unsafe-mode"]
+    command: ["--name", "my_project", "--port", "3000", "--unsafe"]
 ```
 
 ### Step 2: Compare responses
 
 ```bash
-# Query both services with the same request and diff the output
-QUERY='{"query": "{ transfers(first: 5, orderBy: [ID_ASC]) { nodes { id blockNumber } } }"}'
+# Send the same request to both services and diff the output
+QUERY='{"query": "{ transfers(first: 5) { nodes { id } pageInfo { endCursor hasNextPage } } }"}'
 
 TS_RESP=$(curl -s http://localhost:3001 -H "Content-Type: application/json" -d "$QUERY")
 RS_RESP=$(curl -s http://localhost:3000 -H "Content-Type: application/json" -d "$QUERY")
@@ -466,98 +561,106 @@ RS_RESP=$(curl -s http://localhost:3000 -H "Content-Type: application/json" -d "
 diff <(echo "$TS_RESP" | jq -S .) <(echo "$RS_RESP" | jq -S .)
 ```
 
+Replace `transfers` with one of your own entities.
+
 ### Step 3: Compare schema introspection
 
 ```bash
 INTROSPECTION='{"query": "{ __schema { types { name fields { name type { name kind ofType { name } } } } } }"}'
 
-TS_TYPES=$(curl -s http://localhost:3001 -H "Content-Type: application/json" -d "$INTROSPECTION" | jq -S '.data.__schema.types | sort_by(.name)')
-RS_TYPES=$(curl -s http://localhost:3000 -H "Content-Type: application/json" -d "$INTROSPECTION" | jq -S '.data.__schema.types | sort_by(.name)')
+FILTER='[.data.__schema.types[] | select(.name | startswith("__") | not) | .fields |= (. // [] | sort_by(.name))] | sort_by(.name)'
+
+TS_TYPES=$(curl -s http://localhost:3001 -H "Content-Type: application/json" -d "$INTROSPECTION" | jq -S "$FILTER")
+RS_TYPES=$(curl -s http://localhost:3000 -H "Content-Type: application/json" -d "$INTROSPECTION" | jq -S "$FILTER")
 
 diff <(echo "$TS_TYPES") <(echo "$RS_TYPES")
 ```
 
-Note: Some PostGraphile-internal types (e.g., `Having*`, `*AggregatesFilter`) will be absent from the omnihedron schema. Filter these from the diff if needed.
+The filter sorts the fields, because their order can differ. The diff shows only the intended differences from section 5:
 
-### Step 4: Run the omnihedron integration tests
+- `count` on `…Aggregates` types (omnihedron only).
+- `_MetadatasEdge` (TypeScript only).
 
-The project includes 62 integration tests that verify correctness:
+### Step 4: Run the parity tests
 
-```bash
-# Clone the omnihedron repo and run its test suite against your database
-git clone https://github.com/polytope-labs/omnihedron.git
-cd omnihedron
-cargo test
-```
+The repository has tests that send the same request to both services and require the same answer. See [Testing](/docs/testing).
 
 ---
 
-## 10. Troubleshooting
+## 9. Troubleshooting
 
-### "Unknown flag `--unsafe`"
+### The service listens on an unexpected port
 
-omnihedron renamed `--unsafe` to `--unsafe-mode`. Update your command or set `OMNIHEDRON_UNSAFE=true`.
+The `PORT` variable wins over `--port`. Without either, the first free port from 3000 to 3010 is used. The chosen port is in the `Server listening` log line.
 
-### Schema types are missing or different
+### "Unknown project name"
 
-1. Verify both services connect to the same PostgreSQL schema:
-   ```bash
-   curl http://localhost:3000/health | jq .
-   ```
-2. Check that the `--name` flag matches your PostgreSQL schema name exactly.
-3. If using hot reload, wait a few seconds for the schema to refresh, or restart omnihedron.
+`--name` must be the PostgreSQL schema name, or a name in `public.subqueries`. The plain `NAME` variable replaces `--name` when it is set.
 
-### Queries return fewer/more results than expected
+### Connecting to the wrong database
 
-- Check `--query-limit` (default: 100). If you were previously using `--unsafe` with no limit, set `--unsafe-mode` on omnihedron or specify an explicit `--query-limit`.
-- Ensure `first`/`last`/`offset` arguments in your queries match expectations. omnihedron clamps negative values to zero and treats `first: 0` as unset (same as TypeScript).
+Without `DB_DATABASE` and `PGDATABASE`, the database name is the user name. Set `DB_DATABASE`.
 
-### `aggregates { count }` works on omnihedron but fails on TypeScript
+### Introspection is refused
 
-This is expected. omnihedron adds a `count` field to `{Entity}Aggregates` that PostGraphile does not expose. If you need to work with both services, use `totalCount` on the connection instead.
+`NODE_ENV=production` turns introspection off, as in the TypeScript service. Unset it, or set another value.
+
+### A query returns fewer rows than expected
+
+- Without `--unsafe`, a connection queried with neither `first` nor `last` returns at most `--query-limit` rows (default 100). With it, so does a connection under a parent row.
+- An explicit `first` or `last` is capped at `--query-limit`, also with `--unsafe`. Raise `--query-limit` if you need larger pages.
+- `first: 0` means "not given".
+
+### A cursor is rejected
+
+Cursors issued by omnihedron 1.x are not valid. A cursor is also tied to its `orderBy`: under another ordering it matches no row.
+
+### `aggregates { count }` fails on TypeScript
+
+This is expected. `count` exists only in omnihedron. To work with both services, use `totalCount` on the connection.
 
 ### Connection pool exhaustion
 
-omnihedron defaults to a pool of 10 connections (`--max-connection 10`). Under very high load, increase this value. Also consider setting `TOKIO_WORKER_THREADS` to match your pool size (8-16 is optimal for most deployments).
+The pool has 10 connections by default (`--max-connection`). Under very high load, raise it. Each request holds one connection while it runs.
 
 ### High memory usage on many-core machines
 
-Tokio defaults to one worker thread per CPU core. Each thread allocates up to 2 MB of stack. On a 128-core machine, this alone accounts for ~256 MB of idle memory. Set `TOKIO_WORKER_THREADS=8` (or 16) to reduce this.
+Tokio starts one worker thread per CPU core. Set `TOKIO_WORKER_THREADS=8` (or 16) to reduce this.
 
 ### Query timeout errors
 
-omnihedron enforces timeouts via PostgreSQL's `statement_timeout` (default: 10,000 ms). If you see `canceling statement due to statement timeout` errors:
+Every pool connection has PostgreSQL's `statement_timeout` set to `--query-timeout` (default 10,000 ms), and a request has three times that to finish altogether. If you see `canceling statement due to statement timeout`, or `The request did not finish within …`:
 
 ```bash
 # Increase to 30 seconds
 omnihedron --name my_project --query-timeout 30000
 ```
 
-### WebSocket subscriptions not working
+### WebSocket subscriptions do not work
 
-Ensure `--subscription` is passed (it is off by default). The WebSocket endpoint is at `/ws`:
+Pass `--subscription`. It is off by default. Connect to `/` or to `/ws`:
 
 ```
-ws://localhost:3000/ws
+ws://localhost:3000/
 ```
 
 ### Log output is hard to read
 
-Switch to structured JSON logging for production:
+Switch to JSON logging:
 
 ```bash
-omnihedron --output-fmt json --log-level info
+omnihedron --name my_project --output-fmt json --log-level info
 ```
 
-Or write to a file with rotation:
+Or write to a file with rotation. The log then goes to the file and not to stdout:
 
 ```bash
-omnihedron --log-path /var/log/omnihedron.log --log-rotate
+omnihedron --name my_project --log-path /var/log/omnihedron.log --log-rotate
 ```
 
 ### PostgreSQL TLS connection errors
 
-If your database requires TLS, provide the certificate paths:
+If your database requires TLS, give the certificate paths:
 
 ```bash
 omnihedron --name my_project \
@@ -566,17 +669,12 @@ omnihedron --name my_project \
   --pg-cert /path/to/client.crt
 ```
 
-### Debugging query performance
+### Finding slow queries
 
-Enable SQL EXPLAIN logging to identify slow queries:
-
-```bash
-omnihedron --name my_project --query-explain --log-level trace
-```
-
-Enable Prometheus metrics for ongoing monitoring:
+`--query-explain` logs every GraphQL query and every SQL statement at info level:
 
 ```bash
-omnihedron --name my_project --metrics
-# Then scrape http://localhost:3000/metrics
+omnihedron --name my_project --query-explain
 ```
+
+Prometheus metrics are on by default at `/metrics`.

@@ -10,10 +10,28 @@ concurrency:
   group: integration-tests-${{ github.head_ref || github.sha }}
   cancel-in-progress: true
 
+# The tests send the same request to the TypeScript service and to omnihedron and require the
+# same answer. Three schemas are served, each by one TypeScript and one omnihedron instance:
+#   app      — tests/fixtures/test_db.sql   (SubQuery, multi-chain, timestamp history)  TS :3001  Rust :3000
+#   edge     — tests/fixtures/edge*.sql     (SubQuery, single-chain, edge-case rows)     TS :3003  Rust :3002
+#   omniplex — tests/fixtures/omniplex.sql  (Omniplex: the layout production runs on)    TS :3005  Rust :3006
+# One more omnihedron instance connects as a role that can only SELECT (:3004).
 env:
   RUST_SERVICE_URL: http://localhost:3000
   TS_SERVICE_URL: http://localhost:3001
+  RUST_EDGE_URL: http://localhost:3002
+  TS_EDGE_URL: http://localhost:3003
+  RUST_READ_ONLY_URL: http://localhost:3004
+  TS_OMNIPLEX_URL: http://localhost:3005
+  RUST_OMNIPLEX_URL: http://localhost:3006
   SCHEMA_NAME: app
+  # The database, for the tests that read it themselves. The steps that start omnihedron give
+  # each instance its own user.
+  DB_HOST: localhost
+  DB_PORT: "5433"
+  DB_USER: postgres
+  DB_PASS: postgres
+  DB_DATABASE: indexer
 
 jobs:
   integration-tests:
@@ -30,91 +48,64 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Start PostgreSQL and TypeScript service
-        run: docker compose -f docker/docker-compose.ci.yml up -d --wait subql-query-ts
+      - name: Start PostgreSQL and the TypeScript services
+        run: docker compose -f docker/docker-compose.ci.yml up -d --wait subql-query-ts subql-query-ts-edge subql-query-ts-omniplex
 
-      - name: Wait for TypeScript service
+      - name: Wait for the TypeScript services
         run: |
-          echo "Waiting for TypeScript service..."
-          for i in $(seq 1 60); do
-            if curl -sf --max-time 3 \
-                 -X POST \
-                 -H "Content-Type: application/json" \
-                 -d '{"query":"{ __typename }"}' \
-                 http://localhost:3001 > /dev/null 2>&1; then
-              echo "TypeScript service is ready."
-              break
-            fi
-            echo "  attempt $i/60..."
-            sleep 2
+          for url in "$TS_SERVICE_URL" "$TS_EDGE_URL" "$TS_OMNIPLEX_URL"; do
+            echo "Waiting for $url ..."
+            ready=0
+            for i in $(seq 1 90); do
+              if curl -sf --max-time 3 -X POST -H "Content-Type: application/json" \
+                   -d '{"query":"{ __typename }"}' "$url" > /dev/null 2>&1; then
+                ready=1; break
+              fi
+              sleep 2
+            done
+            if [ "$ready" != "1" ]; then echo "$url did not become ready"; exit 1; fi
           done
 
       - name: Build Rust binary
         run: cargo build --release --bin omnihedron
 
-      - name: Start Rust service
-        env:
-          DB_HOST: localhost
-          DB_PORT: "5433"
-          DB_USER: postgres
-          DB_PASS: postgres
-          DB_DATABASE: indexer
+      - name: Start omnihedron (app, edge, read-only role, omniplex)
         run: |
-          ./target/release/omnihedron \
-            --name app \
-            --port 3000 \
-            --unsafe-mode \
-            --playground \
-            &
-          echo $! > .omnihedron.pid
+          DB_USER=postgres  DB_PASS=postgres  ./target/release/omnihedron --name app  --port 3000 --unsafe --playground &
+          echo $! > .omnihedron-app.pid
+          DB_USER=postgres  DB_PASS=postgres  ./target/release/omnihedron --name edge --port 3002 --unsafe &
+          echo $! > .omnihedron-edge.pid
+          DB_USER=parity_ro DB_PASS=parity_ro ./target/release/omnihedron --name app  --port 3004 --unsafe &
+          echo $! > .omnihedron-ro.pid
+          DB_USER=postgres  DB_PASS=postgres  ./target/release/omnihedron --name omniplex --port 3006 --unsafe --query-limit 1000 &
+          echo $! > .omnihedron-omniplex.pid
 
-      - name: Wait for Rust service
+      - name: Wait for omnihedron
         run: |
-          echo "Waiting for Rust service..."
-          for i in $(seq 1 30); do
-            if curl -sf --max-time 3 http://localhost:3000/health > /dev/null 2>&1; then
-              echo "Rust service is ready."
-              break
-            fi
-            echo "  attempt $i/30..."
-            sleep 1
+          for port in 3000 3002 3004 3006; do
+            ready=0
+            for i in $(seq 1 30); do
+              if curl -sf --max-time 3 "http://localhost:$port/health" > /dev/null 2>&1; then ready=1; break; fi
+              sleep 1
+            done
+            if [ "$ready" != "1" ]; then echo "omnihedron on :$port did not become ready"; exit 1; fi
           done
 
-      - name: Run integration tests
+      - name: Run tests
         run: cargo test --tests -- --nocapture
 
-      # ── Query-limit tests (Rust without --unsafe-mode) ─────────────────────
-      - name: Stop Rust service (unsafe)
+      # ── Query-limit tests (the app instance without --unsafe) ──────────────
+      - name: Restart the app instance in safe mode
         run: |
-          if [ -f .omnihedron.pid ]; then
-            kill "$(cat .omnihedron.pid)" 2>/dev/null || true
-            sleep 1
-          fi
-
-      - name: Start Rust service (safe mode)
-        env:
-          DB_HOST: localhost
-          DB_PORT: "5433"
-          DB_USER: postgres
-          DB_PASS: postgres
-          DB_DATABASE: indexer
-        run: |
-          ./target/release/omnihedron \
-            --name app \
-            --port 3000 \
-            --playground \
-            &
-          echo $! > .omnihedron.pid
-
-      - name: Wait for Rust service (safe mode)
-        run: |
+          kill "$(cat .omnihedron-app.pid)" 2>/dev/null || true
+          sleep 1
+          DB_USER=postgres DB_PASS=postgres ./target/release/omnihedron --name app --port 3000 --playground &
+          echo $! > .omnihedron-app.pid
           for i in $(seq 1 30); do
-            if curl -sf --max-time 3 http://localhost:3000/health > /dev/null 2>&1; then
-              echo "Rust service (safe mode) is ready."
-              break
-            fi
+            if curl -sf --max-time 3 http://localhost:3000/health > /dev/null 2>&1; then exit 0; fi
             sleep 1
           done
+          echo "omnihedron (safe mode) did not become ready"; exit 1
 
       - name: Run query-limit tests
         run: cargo test --test test_limits -- --ignored --nocapture
@@ -122,17 +113,23 @@ jobs:
       - name: Show service logs on failure
         if: failure()
         run: |
-          echo "=== TypeScript service logs ==="
+          echo "=== TypeScript (app) ==="
           docker compose -f docker/docker-compose.ci.yml logs subql-query-ts || true
-          echo "=== PostgreSQL logs ==="
+          echo "=== TypeScript (edge) ==="
+          docker compose -f docker/docker-compose.ci.yml logs subql-query-ts-edge || true
+          echo "=== TypeScript (omniplex) ==="
+          docker compose -f docker/docker-compose.ci.yml logs subql-query-ts-omniplex || true
+          echo "=== Fixture loader ==="
+          docker compose -f docker/docker-compose.ci.yml logs db-fixture || true
+          echo "=== PostgreSQL ==="
           docker compose -f docker/docker-compose.ci.yml logs postgres || true
 
-      - name: Stop Rust service
+      - name: Stop omnihedron
         if: always()
         run: |
-          if [ -f .omnihedron.pid ]; then
-            kill "$(cat .omnihedron.pid)" 2>/dev/null || true
-          fi
+          for f in .omnihedron-app.pid .omnihedron-edge.pid .omnihedron-ro.pid .omnihedron-omniplex.pid; do
+            [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null || true
+          done
 
       - name: Tear down Docker services
         if: always()

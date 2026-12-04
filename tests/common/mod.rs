@@ -65,7 +65,102 @@ pub fn services_available() -> bool {
 		.map(|o| o.status.success())
 		.unwrap_or(false);
 
-	rust && ts
+	let ok = rust && ts;
+	// A missing service must fail the run in CI rather than turn every test into a
+	// silent pass. Locally the tests still skip, so `cargo test` works without Docker.
+	if !ok && services_required() {
+		panic!(
+			"services not reachable (rust={rust} at {}, ts={ts} at {}) and CI/REQUIRE_SERVICES is set",
+			rust_url(),
+			ts_url()
+		);
+	}
+	ok
+}
+
+/// `true` when a missing service must fail the tests instead of skipping them.
+pub fn services_required() -> bool {
+	std::env::var("CI").is_ok() || std::env::var("REQUIRE_SERVICES").is_ok()
+}
+
+// ---------------------------------------------------------------------------
+// Second service pair: the `edge` schema (tests/fixtures/edge.sql)
+// ---------------------------------------------------------------------------
+
+#[allow(dead_code)]
+pub fn edge_rust_url() -> String {
+	std::env::var("RUST_EDGE_URL").unwrap_or_else(|_| "http://localhost:3002".to_string())
+}
+
+#[allow(dead_code)]
+pub fn edge_ts_url() -> String {
+	std::env::var("TS_EDGE_URL").unwrap_or_else(|_| "http://localhost:3003".to_string())
+}
+
+fn answers_graphql(url: &str) -> bool {
+	std::process::Command::new("curl")
+		.args([
+			"-sf",
+			"--max-time",
+			"5",
+			"-X",
+			"POST",
+			"-H",
+			"Content-Type: application/json",
+			"-d",
+			r#"{"query":"{ __typename }"}"#,
+			url,
+		])
+		.output()
+		.map(|o| o.status.success())
+		.unwrap_or(false)
+}
+
+/// Returns true if both services of the `edge` pair are reachable. Fails instead of
+/// returning false when [`services_required`].
+#[allow(dead_code)]
+pub fn edge_services_available() -> bool {
+	let (rust, ts) = (answers_graphql(&edge_rust_url()), answers_graphql(&edge_ts_url()));
+	let ok = rust && ts;
+	if !ok && services_required() {
+		panic!(
+			"edge services not reachable (rust={rust} at {}, ts={ts} at {}) and CI/REQUIRE_SERVICES is set",
+			edge_rust_url(),
+			edge_ts_url()
+		);
+	}
+	ok
+}
+
+// ---------------------------------------------------------------------------
+// Third service pair: the `omniplex` schema (tests/fixtures/omniplex.sql), the layout
+// production runs on
+// ---------------------------------------------------------------------------
+
+#[allow(dead_code)]
+pub fn omniplex_rust_url() -> String {
+	std::env::var("RUST_OMNIPLEX_URL").unwrap_or_else(|_| "http://localhost:3006".to_string())
+}
+
+#[allow(dead_code)]
+pub fn omniplex_ts_url() -> String {
+	std::env::var("TS_OMNIPLEX_URL").unwrap_or_else(|_| "http://localhost:3005".to_string())
+}
+
+/// Returns true if both services of the `omniplex` pair are reachable. Fails instead of
+/// returning false when [`services_required`].
+#[allow(dead_code)]
+pub fn omniplex_services_available() -> bool {
+	let (rust, ts) = (answers_graphql(&omniplex_rust_url()), answers_graphql(&omniplex_ts_url()));
+	let ok = rust && ts;
+	if !ok && services_required() {
+		panic!(
+			"omniplex services not reachable (rust={rust} at {}, ts={ts} at {}) and CI/REQUIRE_SERVICES is set",
+			omniplex_rust_url(),
+			omniplex_ts_url()
+		);
+	}
+	ok
 }
 
 // ---------------------------------------------------------------------------
@@ -159,6 +254,25 @@ pub fn sort_nodes(val: &mut Value) {
 	}
 }
 
+/// Sort the groups of every `groupedAggregates` by their text. This service lists the groups in
+/// the order of their keys, where the TypeScript service lists them in the order of PostgreSQL's
+/// hash aggregate, which depends on the plan. The groups are compared as a set, and the order is
+/// asserted where it matters (`parity_aggregates.rs`).
+#[allow(dead_code)]
+pub fn sort_groups(val: &mut Value) {
+	match val {
+		Value::Object(map) =>
+			for (key, v) in map.iter_mut() {
+				if let (true, Value::Array(groups)) = (key == "groupedAggregates", &mut *v) {
+					groups.sort_by_cached_key(|group| group.to_string());
+				}
+				sort_groups(v);
+			},
+		Value::Array(items) => items.iter_mut().for_each(sort_groups),
+		_ => {},
+	}
+}
+
 /// Compare two GraphQL responses, stripping implementation-specific fields.
 pub fn compare_responses(query_name: &str, ts: &Value, rust: &Value) {
 	let ts_data = ts.get("data").cloned().unwrap_or(Value::Null);
@@ -180,6 +294,8 @@ pub fn compare_responses(query_name: &str, ts: &Value, rust: &Value) {
 
 	sort_nodes(&mut ts_clean);
 	sort_nodes(&mut rust_clean);
+	sort_groups(&mut ts_clean);
+	sort_groups(&mut rust_clean);
 
 	if ts_clean != rust_clean {
 		eprintln!("\n[DIFF] Query '{}' responses differ between TS and Rust:", query_name);
@@ -192,6 +308,65 @@ pub fn compare_responses(query_name: &str, ts: &Value, rust: &Value) {
 		"Query '{}': TS and Rust responses differ (see above)",
 		query_name
 	);
+}
+
+/// Strict comparison of two GraphQL responses.
+///
+/// Unlike [`compare_responses`] nothing is stripped, and the only thing sorted is the groups of
+/// `groupedAggregates` (see [`sort_groups`]): `data` must be identical, including row order,
+/// cursors and JSON types (`"1"` is not `1`). Errors are
+/// compared by presence and by `path`, not by message, because wording legitimately
+/// differs between the two GraphQL engines.
+#[allow(dead_code)]
+pub fn assert_same(name: &str, ts: &Value, rust: &Value) {
+	let mut ts_data = ts.get("data").cloned().unwrap_or(Value::Null);
+	let mut rust_data = rust.get("data").cloned().unwrap_or(Value::Null);
+	sort_groups(&mut ts_data);
+	sort_groups(&mut rust_data);
+	if ts_data != rust_data {
+		eprintln!("\n[DIFF] '{name}'");
+		eprintln!("  TS  : {}", serde_json::to_string(ts).unwrap());
+		eprintln!("  Rust: {}", serde_json::to_string(rust).unwrap());
+	}
+	assert_eq!(ts_data, rust_data, "'{name}': data differs between TS and Rust");
+
+	let paths = |resp: &Value| -> Vec<Value> {
+		resp.get("errors")
+			.and_then(|e| e.as_array())
+			.map(|errs| {
+				errs.iter().map(|e| e.get("path").cloned().unwrap_or(Value::Null)).collect()
+			})
+			.unwrap_or_default()
+	};
+	assert_eq!(
+		paths(ts),
+		paths(rust),
+		"'{name}': error paths differ.\n  TS  : {ts}\n  Rust: {rust}"
+	);
+}
+
+/// Send `gql` to both services and require identical answers (see [`assert_same`]).
+/// Returns the Rust response.
+#[allow(dead_code)]
+pub async fn assert_parity(ts: &TestClient, rust: &TestClient, name: &str, gql: &str) -> Value {
+	let (ts_resp, rust_resp) = (ts.query(gql).await, rust.query(gql).await);
+	assert_same(name, &ts_resp, &rust_resp);
+	rust_resp
+}
+
+/// [`assert_parity`] with variables.
+#[allow(dead_code)]
+pub async fn assert_parity_vars(
+	ts: &TestClient,
+	rust: &TestClient,
+	name: &str,
+	gql: &str,
+	vars: Value,
+) -> Value {
+	let (ts_resp, rust_resp) =
+		(ts.query_vars(gql, vars.clone()).await, rust.query_vars(gql, vars).await);
+	assert_same(name, &ts_resp, &rust_resp);
+	rust_resp
 }
 
 /// Returns true if a GraphQL response contains errors.

@@ -283,6 +283,11 @@ async fn test_introspection_types() {
 		if n.starts_with("__") {
 			return false;
 		}
+		// Declared by GetMetadataPlugin but reachable from no field (`_Metadatas` has no
+		// `edges`), so async-graphql leaves it out of the schema.
+		if *n == "_MetadatasEdge" {
+			return false;
+		}
 		// PostGraphile-specific aggregate helper types not in Rust schema
 		if n.contains("Having") {
 			return false;

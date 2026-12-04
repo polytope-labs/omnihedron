@@ -30,6 +30,7 @@
 //! - `omnihedron_stmt_cache_hits_request_total` (counter)
 //! - `omnihedron_stmt_cache_hits_connection_total` (counter)
 //! - `omnihedron_stmt_cache_misses_total` (counter)
+//! - `omnihedron_stmt_cache_evictions_total` (counter)
 //! - `omnihedron_graphql_response_size_bytes` (histogram)
 //! - `omnihedron_sql_queries_total` (counter, labels: type)
 //! - `omnihedron_sql_query_duration_seconds` (histogram, labels: type)
@@ -43,6 +44,10 @@
 //! - `omnihedron_tokio_alive_tasks` (gauge)
 //! - `omnihedron_tokio_num_workers` (gauge)
 //! - `omnihedron_tokio_global_queue_depth` (gauge)
+//! - `omnihedron_schema_stale` (gauge: 1 while a schema reload has failed and the schema in use is
+//!   older than the database)
+//! - `omnihedron_schema_reload_failures_total` (counter)
+//! - `omnihedron_schema_last_reload_timestamp_seconds` (gauge)
 
 use std::time::Duration;
 
@@ -87,6 +92,9 @@ pub const STMT_CACHE_HITS_CONNECTION: &str = "omnihedron_stmt_cache_hits_connect
 /// Prepared statement cache misses (true PG miss: statement sent to PostgreSQL for parse+plan).
 pub const STMT_CACHE_MISSES: &str = "omnihedron_stmt_cache_misses_total";
 
+/// Prepared statements forgotten, and closed on the server, because a connection's cache was full.
+pub const STMT_CACHE_EVICTIONS: &str = "omnihedron_stmt_cache_evictions_total";
+
 /// GraphQL response body size in bytes.
 pub const GRAPHQL_RESPONSE_SIZE_BYTES: &str = "omnihedron_graphql_response_size_bytes";
 
@@ -126,6 +134,21 @@ pub const TOKIO_NUM_WORKERS: &str = "omnihedron_tokio_num_workers";
 /// Depth of the Tokio global task queue.
 pub const TOKIO_GLOBAL_QUEUE_DEPTH: &str = "omnihedron_tokio_global_queue_depth";
 
+/// 1 while the last schema reload has failed, so that the schema in use is older than the
+/// database; 0 when it was built from the database as it is.
+pub const SCHEMA_STALE: &str = "omnihedron_schema_stale";
+
+/// 1 while the connection that hears of changes to the schema is open, 0 while it is not (it
+/// cannot be opened, or was lost). Absent with `--disable-hot-schema`.
+pub const SCHEMA_LISTENER_CONNECTED: &str = "omnihedron_schema_listener_connected";
+
+/// Schema reloads that failed.
+pub const SCHEMA_RELOAD_FAILURES_TOTAL: &str = "omnihedron_schema_reload_failures_total";
+
+/// When the schema in use was built, in seconds since the epoch.
+pub const SCHEMA_LAST_RELOAD_TIMESTAMP_SECONDS: &str =
+	"omnihedron_schema_last_reload_timestamp_seconds";
+
 /// How long a counter or histogram series may go without an update before it
 /// is dropped from the registry (and from `/metrics`).
 ///
@@ -157,8 +180,9 @@ pub fn init_recorder() -> PrometheusHandle {
 }
 
 /// Start a background task that periodically samples process memory and
-/// Tokio runtime metrics. Called once after the recorder is installed.
-pub fn start_runtime_sampler() {
+/// Tokio runtime metrics, and runs the recorder's upkeep. Called once after the recorder is
+/// installed.
+pub fn start_runtime_sampler(recorder: PrometheusHandle) {
 	let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
 
 	tokio::spawn(async move {
@@ -166,6 +190,11 @@ pub fn start_runtime_sampler() {
 		let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
 		loop {
 			interval.tick().await;
+
+			// The recorder keeps every sample of a histogram until upkeep folds it into a
+			// summary, as a scrape does. Without it nothing bounds the samples of a service that
+			// nobody scrapes: each statement and each request adds one for ever.
+			recorder.run_upkeep();
 
 			// Keep the always-present error counter from idling out.
 			metrics::counter!(GRAPHQL_ERRORS_TOTAL).increment(0);
@@ -247,6 +276,11 @@ pub fn record_stmt_cache_hit_connection() {
 /// (statement sent to PostgreSQL for parse+plan for the first time on this connection).
 pub fn record_stmt_cache_miss() {
 	metrics::counter!(STMT_CACHE_MISSES).increment(1);
+}
+
+/// Record the prepared statements a full cache forgot.
+pub fn record_stmt_cache_evictions(statements: usize) {
+	metrics::counter!(STMT_CACHE_EVICTIONS).increment(statements as u64);
 }
 
 /// Record GraphQL response body size.

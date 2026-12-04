@@ -1,0 +1,4681 @@
+[
+ {
+  "id": "base",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "name-eq",
+  "argv": [
+   "--name=app"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "name-short",
+  "argv": [
+   "-n",
+   "app"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "name-short-glued",
+  "argv": [
+   "-napp"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000,
+    "__unknown": [
+     "a"
+    ]
+   }
+  }
+ },
+ {
+  "id": "name-short-eq",
+  "argv": [
+   "-n=app"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "name-missing",
+  "argv": [],
+  "env": {},
+  "ts": {
+   "ok": false,
+   "message": "Missing required argument: name"
+  }
+ },
+ {
+  "id": "name-twice",
+  "argv": [
+   "--name",
+   "a",
+   "--name",
+   "b"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": [
+     "a",
+     "b"
+    ],
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "name-empty-eq",
+  "argv": [
+   "--name="
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "name-dash-value",
+  "argv": [
+   "--name",
+   "-x"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000,
+    "__unknown": [
+     "x"
+    ]
+   }
+  }
+ },
+ {
+  "id": "aggregate/bare",
+  "argv": [
+   "--name",
+   "app",
+   "--aggregate"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "aggregate/eq-true",
+  "argv": [
+   "--name",
+   "app",
+   "--aggregate=true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "aggregate/eq-false",
+  "argv": [
+   "--name",
+   "app",
+   "--aggregate=false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": false,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "aggregate/space-true",
+  "argv": [
+   "--name",
+   "app",
+   "--aggregate",
+   "true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "aggregate/space-false",
+  "argv": [
+   "--name",
+   "app",
+   "--aggregate",
+   "false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": false,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "aggregate/no",
+  "argv": [
+   "--name",
+   "app",
+   "--no-aggregate"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": false,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "aggregate/camel",
+  "argv": [
+   "--name",
+   "app",
+   "--aggregate"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "disable-hot-schema/bare",
+  "argv": [
+   "--name",
+   "app",
+   "--disable-hot-schema"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": true,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "disable-hot-schema/eq-true",
+  "argv": [
+   "--name",
+   "app",
+   "--disable-hot-schema=true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": true,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "disable-hot-schema/eq-false",
+  "argv": [
+   "--name",
+   "app",
+   "--disable-hot-schema=false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "disable-hot-schema/space-true",
+  "argv": [
+   "--name",
+   "app",
+   "--disable-hot-schema",
+   "true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": true,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "disable-hot-schema/space-false",
+  "argv": [
+   "--name",
+   "app",
+   "--disable-hot-schema",
+   "false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "disable-hot-schema/no",
+  "argv": [
+   "--name",
+   "app",
+   "--no-disable-hot-schema"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "disable-hot-schema/camel",
+  "argv": [
+   "--name",
+   "app",
+   "--disableHotSchema"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": true,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "dictionary-optimisation/bare",
+  "argv": [
+   "--name",
+   "app",
+   "--dictionary-optimisation"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": true,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "dictionary-optimisation/eq-true",
+  "argv": [
+   "--name",
+   "app",
+   "--dictionary-optimisation=true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": true,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "dictionary-optimisation/eq-false",
+  "argv": [
+   "--name",
+   "app",
+   "--dictionary-optimisation=false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "dictionary-optimisation/space-true",
+  "argv": [
+   "--name",
+   "app",
+   "--dictionary-optimisation",
+   "true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": true,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "dictionary-optimisation/space-false",
+  "argv": [
+   "--name",
+   "app",
+   "--dictionary-optimisation",
+   "false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "dictionary-optimisation/no",
+  "argv": [
+   "--name",
+   "app",
+   "--no-dictionary-optimisation"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "dictionary-optimisation/camel",
+  "argv": [
+   "--name",
+   "app",
+   "--dictionaryOptimisation"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": true,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-rotate/bare",
+  "argv": [
+   "--name",
+   "app",
+   "--log-rotate"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": true,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-rotate/eq-true",
+  "argv": [
+   "--name",
+   "app",
+   "--log-rotate=true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": true,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-rotate/eq-false",
+  "argv": [
+   "--name",
+   "app",
+   "--log-rotate=false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-rotate/space-true",
+  "argv": [
+   "--name",
+   "app",
+   "--log-rotate",
+   "true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": true,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-rotate/space-false",
+  "argv": [
+   "--name",
+   "app",
+   "--log-rotate",
+   "false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-rotate/no",
+  "argv": [
+   "--name",
+   "app",
+   "--no-log-rotate"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-rotate/camel",
+  "argv": [
+   "--name",
+   "app",
+   "--logRotate"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": true,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "playground/bare",
+  "argv": [
+   "--name",
+   "app",
+   "--playground"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "playground": true,
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "playground/eq-true",
+  "argv": [
+   "--name",
+   "app",
+   "--playground=true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "playground": true,
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "playground/eq-false",
+  "argv": [
+   "--name",
+   "app",
+   "--playground=false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "playground": false,
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "playground/space-true",
+  "argv": [
+   "--name",
+   "app",
+   "--playground",
+   "true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "playground": true,
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "playground/space-false",
+  "argv": [
+   "--name",
+   "app",
+   "--playground",
+   "false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "playground": false,
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "playground/no",
+  "argv": [
+   "--name",
+   "app",
+   "--no-playground"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "playground": false,
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "playground/camel",
+  "argv": [
+   "--name",
+   "app",
+   "--playground"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "playground": true,
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-explain/bare",
+  "argv": [
+   "--name",
+   "app",
+   "--query-explain"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "query-explain": true,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-explain/eq-true",
+  "argv": [
+   "--name",
+   "app",
+   "--query-explain=true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "query-explain": true,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-explain/eq-false",
+  "argv": [
+   "--name",
+   "app",
+   "--query-explain=false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "query-explain": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-explain/space-true",
+  "argv": [
+   "--name",
+   "app",
+   "--query-explain",
+   "true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "query-explain": true,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-explain/space-false",
+  "argv": [
+   "--name",
+   "app",
+   "--query-explain",
+   "false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "query-explain": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-explain/no",
+  "argv": [
+   "--name",
+   "app",
+   "--no-query-explain"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "query-explain": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-explain/camel",
+  "argv": [
+   "--name",
+   "app",
+   "--queryExplain"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "query-explain": true,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "unsafe/bare",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": true,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "unsafe/eq-true",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe=true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": true,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "unsafe/eq-false",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe=false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "unsafe/space-true",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe",
+   "true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": true,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "unsafe/space-false",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe",
+   "false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "unsafe/no",
+  "argv": [
+   "--name",
+   "app",
+   "--no-unsafe"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "unsafe/camel",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": true,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "subscription/bare",
+  "argv": [
+   "--name",
+   "app",
+   "--subscription"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": true,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "subscription/eq-true",
+  "argv": [
+   "--name",
+   "app",
+   "--subscription=true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": true,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "subscription/eq-false",
+  "argv": [
+   "--name",
+   "app",
+   "--subscription=false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "subscription/space-true",
+  "argv": [
+   "--name",
+   "app",
+   "--subscription",
+   "true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": true,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "subscription/space-false",
+  "argv": [
+   "--name",
+   "app",
+   "--subscription",
+   "false"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "subscription/no",
+  "argv": [
+   "--name",
+   "app",
+   "--no-subscription"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "subscription/camel",
+  "argv": [
+   "--name",
+   "app",
+   "--subscription"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": true,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "bool/eq-1",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe=1"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "bool/eq-0",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe=0"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "bool/eq-yes",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe=yes"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "bool/eq-TRUE",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe=TRUE"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "bool/eq-empty",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe="
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "bool/no-eq-true",
+  "argv": [
+   "--name",
+   "app",
+   "--no-unsafe=true"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000,
+    "__unknown": [
+     "noUnsafe"
+    ]
+   }
+  }
+ },
+ {
+  "id": "bool/twice",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe",
+   "--unsafe"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": true,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "bool/flag-then-no",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe",
+   "--no-unsafe"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "bool/no-then-flag",
+  "argv": [
+   "--name",
+   "app",
+   "--no-unsafe",
+   "--unsafe"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": true,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "bool/followed-by-positional",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe",
+   "extra"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": true,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000,
+    "_": [
+     "extra"
+    ]
+   }
+  }
+ },
+ {
+  "id": "bool/followed-by-flag",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe",
+   "--subscription"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": true,
+    "subscription": true,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "max-connection/space",
+  "argv": [
+   "--name",
+   "app",
+   "--max-connection",
+   "5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 5,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "max-connection/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--max-connection=5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 5,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "port/space",
+  "argv": [
+   "--name",
+   "app",
+   "--port",
+   "5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "port": 5,
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "port/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--port=5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "port": 5,
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-limit/space",
+  "argv": [
+   "--name",
+   "app",
+   "--query-limit",
+   "5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 5,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-limit/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--query-limit=5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 5,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-batch-limit/space",
+  "argv": [
+   "--name",
+   "app",
+   "--query-batch-limit",
+   "5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-batch-limit": 5,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-batch-limit/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--query-batch-limit=5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-batch-limit": 5,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-depth-limit/space",
+  "argv": [
+   "--name",
+   "app",
+   "--query-depth-limit",
+   "5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-depth-limit": 5,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-depth-limit/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--query-depth-limit=5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-depth-limit": 5,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-alias-limit/space",
+  "argv": [
+   "--name",
+   "app",
+   "--query-alias-limit",
+   "5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-alias-limit": 5,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-alias-limit/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--query-alias-limit=5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-alias-limit": 5,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-complexity/space",
+  "argv": [
+   "--name",
+   "app",
+   "--query-complexity",
+   "5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-complexity": 5,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-complexity/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--query-complexity=5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-complexity": 5,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-timeout/space",
+  "argv": [
+   "--name",
+   "app",
+   "--query-timeout",
+   "5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 5,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "query-timeout/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--query-timeout=5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 5,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "sl-keep-alive-interval/space",
+  "argv": [
+   "--name",
+   "app",
+   "--sl-keep-alive-interval",
+   "5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 5
+   }
+  }
+ },
+ {
+  "id": "sl-keep-alive-interval/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--sl-keep-alive-interval=5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 5
+   }
+  }
+ },
+ {
+  "id": "num/short-port",
+  "argv": [
+   "-n",
+   "app",
+   "-p",
+   "3001"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "port": 3001,
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "num/short-port-glued",
+  "argv": [
+   "-n",
+   "app",
+   "-p3001"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "port": 3001,
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "num/short-port-eq",
+  "argv": [
+   "-n",
+   "app",
+   "-p=3001"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "port": 3001,
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "num/nan",
+  "argv": [
+   "--name",
+   "app",
+   "--query-limit",
+   "abc"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": null,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "num/exp",
+  "argv": [
+   "--name",
+   "app",
+   "--query-limit",
+   "1e3"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 1000,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "num/hex",
+  "argv": [
+   "--name",
+   "app",
+   "--query-limit",
+   "0x10"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 16,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "num/octal-like",
+  "argv": [
+   "--name",
+   "app",
+   "--query-limit",
+   "010"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 10,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "num/float",
+  "argv": [
+   "--name",
+   "app",
+   "--query-limit",
+   "1.5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 1.5,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "num/negative",
+  "argv": [
+   "--name",
+   "app",
+   "--query-limit",
+   "-5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": -5,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "num/negative-eq",
+  "argv": [
+   "--name",
+   "app",
+   "--query-limit=-5"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": -5,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "num/empty",
+  "argv": [
+   "--name",
+   "app",
+   "--query-limit",
+   ""
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 0,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "num/zero",
+  "argv": [
+   "--name",
+   "app",
+   "--query-batch-limit",
+   "0"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-batch-limit": 0,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "num/port-big",
+  "argv": [
+   "--name",
+   "app",
+   "--port",
+   "99999"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "port": 99999,
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "num/twice",
+  "argv": [
+   "--name",
+   "app",
+   "--port",
+   "1",
+   "--port",
+   "2"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "port": [
+     1,
+     2
+    ],
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "num/missing-value",
+  "argv": [
+   "--name",
+   "app",
+   "--query-limit"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "indexer/space",
+  "argv": [
+   "--name",
+   "app",
+   "--indexer",
+   "x"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "indexer": "x",
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "indexer/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--indexer=x"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "indexer": "x",
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-level/space",
+  "argv": [
+   "--name",
+   "app",
+   "--log-level",
+   "x"
+  ],
+  "env": {},
+  "ts": {
+   "ok": false,
+   "message": "Invalid values:"
+  }
+ },
+ {
+  "id": "log-level/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--log-level=x"
+  ],
+  "env": {},
+  "ts": {
+   "ok": false,
+   "message": "Invalid values:"
+  }
+ },
+ {
+  "id": "log-path/space",
+  "argv": [
+   "--name",
+   "app",
+   "--log-path",
+   "x"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-path": "x",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-path/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--log-path=x"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-path": "x",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "output-fmt/space",
+  "argv": [
+   "--name",
+   "app",
+   "--output-fmt",
+   "x"
+  ],
+  "env": {},
+  "ts": {
+   "ok": false,
+   "message": "Invalid values:"
+  }
+ },
+ {
+  "id": "output-fmt/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--output-fmt=x"
+  ],
+  "env": {},
+  "ts": {
+   "ok": false,
+   "message": "Invalid values:"
+  }
+ },
+ {
+  "id": "pg-ca/space",
+  "argv": [
+   "--name",
+   "app",
+   "--pg-ca",
+   "x"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "pg-ca": "x",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "pg-ca/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--pg-ca=x"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "pg-ca": "x",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "pg-key/space",
+  "argv": [
+   "--name",
+   "app",
+   "--pg-key",
+   "x"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "pg-key": "x",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "pg-key/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--pg-key=x"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "pg-key": "x",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "pg-cert/space",
+  "argv": [
+   "--name",
+   "app",
+   "--pg-cert",
+   "x"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "pg-cert": "x",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "pg-cert/eq",
+  "argv": [
+   "--name",
+   "app",
+   "--pg-cert=x"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "pg-cert": "x",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-level/fatal",
+  "argv": [
+   "--name",
+   "app",
+   "--log-level",
+   "fatal"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "fatal",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-level/error",
+  "argv": [
+   "--name",
+   "app",
+   "--log-level",
+   "error"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "error",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-level/warn",
+  "argv": [
+   "--name",
+   "app",
+   "--log-level",
+   "warn"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "warn",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-level/info",
+  "argv": [
+   "--name",
+   "app",
+   "--log-level",
+   "info"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-level/debug",
+  "argv": [
+   "--name",
+   "app",
+   "--log-level",
+   "debug"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "debug",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-level/trace",
+  "argv": [
+   "--name",
+   "app",
+   "--log-level",
+   "trace"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "trace",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-level/silent",
+  "argv": [
+   "--name",
+   "app",
+   "--log-level",
+   "silent"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "silent",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "log-level/INFO",
+  "argv": [
+   "--name",
+   "app",
+   "--log-level",
+   "INFO"
+  ],
+  "env": {},
+  "ts": {
+   "ok": false,
+   "message": "Invalid values:"
+  }
+ },
+ {
+  "id": "log-level/verbose",
+  "argv": [
+   "--name",
+   "app",
+   "--log-level",
+   "verbose"
+  ],
+  "env": {},
+  "ts": {
+   "ok": false,
+   "message": "Invalid values:"
+  }
+ },
+ {
+  "id": "output-fmt/json",
+  "argv": [
+   "--name",
+   "app",
+   "--output-fmt",
+   "json"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "json",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "output-fmt/colored",
+  "argv": [
+   "--name",
+   "app",
+   "--output-fmt",
+   "colored"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "output-fmt/pretty",
+  "argv": [
+   "--name",
+   "app",
+   "--output-fmt",
+   "pretty"
+  ],
+  "env": {},
+  "ts": {
+   "ok": false,
+   "message": "Invalid values:"
+  }
+ },
+ {
+  "id": "output-fmt/JSON",
+  "argv": [
+   "--name",
+   "app",
+   "--output-fmt",
+   "JSON"
+  ],
+  "env": {},
+  "ts": {
+   "ok": false,
+   "message": "Invalid values:"
+  }
+ },
+ {
+  "id": "camel/queryLimit",
+  "argv": [
+   "--name",
+   "app",
+   "--queryLimit",
+   "7"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 7,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "camel/disableHotSchema",
+  "argv": [
+   "--name",
+   "app",
+   "--disableHotSchema"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": true,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "snake/query_limit",
+  "argv": [
+   "--name",
+   "app",
+   "--query_limit",
+   "7"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000,
+    "__unknown": [
+     "query_limit"
+    ]
+   }
+  }
+ },
+ {
+  "id": "upper/QUERY-LIMIT",
+  "argv": [
+   "--name",
+   "app",
+   "--QUERY-LIMIT",
+   "7"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "prefix/query-lim",
+  "argv": [
+   "--name",
+   "app",
+   "--query-lim",
+   "7"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000,
+    "__unknown": [
+     "queryLim"
+    ]
+   }
+  }
+ },
+ {
+  "id": "unknown/bogus",
+  "argv": [
+   "--name",
+   "app",
+   "--bogus"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000,
+    "__unknown": [
+     "bogus"
+    ]
+   }
+  }
+ },
+ {
+  "id": "unknown/bogus-eq",
+  "argv": [
+   "--name",
+   "app",
+   "--bogus=1"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000,
+    "__unknown": [
+     "bogus"
+    ]
+   }
+  }
+ },
+ {
+  "id": "unknown/short",
+  "argv": [
+   "--name",
+   "app",
+   "-z"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000,
+    "__unknown": [
+     "z"
+    ]
+   }
+  }
+ },
+ {
+  "id": "positional",
+  "argv": [
+   "--name",
+   "app",
+   "foo"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000,
+    "_": [
+     "foo"
+    ]
+   }
+  }
+ },
+ {
+  "id": "double-dash",
+  "argv": [
+   "--name",
+   "app",
+   "--",
+   "--unsafe"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000,
+    "_": [
+     "--unsafe"
+    ]
+   }
+  }
+ },
+ {
+  "id": "unsafe-mode-rust-spelling",
+  "argv": [
+   "--name",
+   "app",
+   "--unsafe-mode"
+  ],
+  "env": {},
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000,
+    "__unknown": [
+     "unsafeMode"
+    ]
+   }
+  }
+ },
+ {
+  "id": "env/name",
+  "argv": [],
+  "env": {
+   "SUBQL_QUERY_NAME": "envname"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "envname",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/name-overridden-by-flag",
+  "argv": [
+   "--name",
+   "flag"
+  ],
+  "env": {
+   "SUBQL_QUERY_NAME": "envname"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "flag",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/unsafe-true",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_UNSAFE": "true"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": true,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/unsafe-false",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_UNSAFE": "false"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/unsafe-1",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_UNSAFE": "1"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/unsafe-0",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_UNSAFE": "0"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/unsafe-empty",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_UNSAFE": ""
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/unsafe-TRUE",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_UNSAFE": "TRUE"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "unsafe": false,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/aggregate-false",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_AGGREGATE": "false"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": false,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/playground-false",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_PLAYGROUND": "false"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "playground": false,
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/subscription-true",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_SUBSCRIPTION": "true"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": true,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/disable-hot-schema",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_DISABLE_HOT_SCHEMA": "true"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": true,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/query-limit",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_QUERY_LIMIT": "5"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 5,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/query-limit-flag-wins",
+  "argv": [
+   "--name",
+   "app",
+   "--query-limit",
+   "9"
+  ],
+  "env": {
+   "SUBQL_QUERY_QUERY_LIMIT": "5"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 9,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/query-depth-limit",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_QUERY_DEPTH_LIMIT": "4"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-depth-limit": 4,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/query-batch-limit",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_QUERY_BATCH_LIMIT": "3"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-batch-limit": 3,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/query-complexity",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_QUERY_COMPLEXITY": "50"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-complexity": 50,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/query-alias-limit",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_QUERY_ALIAS_LIMIT": "6"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-alias-limit": 6,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/query-timeout",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_QUERY_TIMEOUT": "2000"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 2000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/max-connection",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_MAX_CONNECTION": "3"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 3,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/port",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_PORT": "3333"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "port": 3333,
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/log-level",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_LOG_LEVEL": "debug"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "debug",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/log-level-bad",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_LOG_LEVEL": "loud"
+  },
+  "ts": {
+   "ok": false,
+   "message": "Invalid values:"
+  }
+ },
+ {
+  "id": "env/indexer",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_INDEXER": "http://x"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "indexer": "http://x",
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/sl-keep-alive-interval",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_SL_KEEP_ALIVE_INTERVAL": "1000"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 1000
+   }
+  }
+ },
+ {
+  "id": "env/pg-ca",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_PG_CA": "/ca.pem"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "pg-ca": "/ca.pem",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/query-limit-nan",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_QUERY_LIMIT": "abc"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": null,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/hyphen-name",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "SUBQL_QUERY_QUERY-LIMIT": "5"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 5,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/lowercase",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "subql_query_query_limit": "5"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ },
+ {
+  "id": "env/plain-name",
+  "argv": [],
+  "env": {
+   "NAME": "plain"
+  },
+  "ts": {
+   "ok": false,
+   "message": "Missing required argument: name"
+  }
+ },
+ {
+  "id": "env/plain-port",
+  "argv": [
+   "--name",
+   "app"
+  ],
+  "env": {
+   "PORT": "4000"
+  },
+  "ts": {
+   "ok": true,
+   "values": {
+    "aggregate": true,
+    "disable-hot-schema": false,
+    "dictionary-optimisation": false,
+    "log-level": "info",
+    "log-rotate": false,
+    "max-connection": 10,
+    "name": "app",
+    "output-fmt": "colored",
+    "query-limit": 100,
+    "query-timeout": 10000,
+    "subscription": false,
+    "sl-keep-alive-interval": 180000
+   }
+  }
+ }
+]

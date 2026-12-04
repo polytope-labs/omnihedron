@@ -4,6 +4,8 @@
 
 **omnihedron** is a high-performance Rust rewrite of `@subql/query` (the GraphQL query service for SubQuery Network indexers). The TypeScript original uses PostGraphile to auto-generate a full GraphQL API from a live PostgreSQL schema at runtime. This port replicates that behaviour entirely in Rust, producing an identical external API while handling high concurrent load across all CPU cores.
 
+It is a drop-in replacement. It takes the same command line and environment, builds the same schema, and gives the same answer to the same request. That is the invariant every change must keep.
+
 GitHub: https://github.com/polytope-labs/omnihedron
 Docker Hub: `polytopelabs/omnihedron`
 
@@ -26,95 +28,104 @@ Docker Hub: `polytopelabs/omnihedron`
 ## Key architectural facts
 
 - **Dynamic schema** — `async-graphql`'s `dynamic` module builds the entire GraphQL schema at runtime from PostgreSQL introspection. No code generation, no compile-time schema.
+- **Every part is a port** — each area of the API is a port of the code the TypeScript service runs for it: PostGraphile's connection and cursor SQL, `postgraphile-plugin-connection-filter`, `@graphile/pg-aggregates`, the simplify inflector, SubQuery's own plugins, Apollo Server 3's request pipeline, yargs. When behaviour is unclear, read the TypeScript source and copy what it does.
+- **One definition per rule** — names come from `schema/inflector.rs`. `orderBy` values come from `schema/ordering.rs`. Filter operators come from `sql/filter/operators.rs`. Aggregates come from `sql/aggregates.rs`. Both the schema and the SQL are built from these, so they cannot disagree. A name is never parsed back into SQL.
+- **PostgreSQL renders values** — the `SELECT` list (`sql/values.rs`) asks PostgreSQL for the form the client receives (`::text`, `to_json`, `json_agg`), as PostGraphile does. Do not format values in Rust.
 - **Schema hot reload** — a dedicated PostgreSQL connection `LISTEN`s on the SubQuery schema channel. When a `schema_updated` notification arrives, introspection reruns and the schema is atomically swapped behind an `Arc<RwLock<Schema>>`. In-flight requests are unaffected.
 - **SQL safety** — all user-supplied values use parameterised `$N` placeholders. Column and table names come from introspection and are never interpolated from user input.
-- **PostGraphile compatibility** — naming conventions, cursor encoding (base64 JSON), `nodeId` field, `{entity}ByNodeId` root queries, `Node` interface all match PostGraphile exactly.
 
 ---
 
-## Implementation status
+## The parity rule
 
-### Done
-- PostgreSQL introspection (tables, columns, types, PKs, FKs, unique constraints, enums)
-- Full dynamic GraphQL schema generation per entity:
-  - Object types with all columns as fields
-  - `nodeId` computed field (base64(`["TypeName", pkValue]`)) on every entity
-  - `{entity}(id: ID!)` single-record root query
-  - `{entity}ByNodeId(nodeId: ID!)` root query
-  - `{entities}(first, last, after, before, offset, orderBy, orderByNull, filter, distinct, blockHeight)` connection root query
-  - `{Entity}Connection`, `{Entity}Edge`, `PageInfo` types
-  - `{Entity}Filter` input with per-column operators + logical `and`/`or`/`not`
-  - `{Entity}OrderBy` enum
-  - `{Entity}DistinctEnum`
-  - Enum scalar types with `EnumFilter`
-  - Forward relation fields (FK → single record of related type)
-  - Backward relation fields (reverse FK → `{Related}Connection` with full pagination)
-  - Aggregates types + `aggregates` field on connection (conditional on `--aggregate`)
-  - `_metadata(chainId)` query (multi-chain)
-  - `_metadatas` query (all chains, paginated)
-  - `node(nodeId: ID!)` root query (Node interface)
-  - `NullOrder` enum for `NULLS FIRST` / `NULLS LAST`
-  - `query` root field (PostGraphile compatibility alias)
-- Historical table support (`_block_range` detection, `blockHeight` argument)
-- Cursor-based and offset pagination
-- Filter SQL generation (all scalar filter operators)
-- Relation filters (`some`/`none`/`every` for list relations)
-- `distinct` parameter with `DISTINCT ON`
-- `orderBy` (multiple fields, `ID_ASC`/`ID_DESC`/etc.)
-- Batch query support (POST with JSON array)
-- GraphQL variables
-- `/health` endpoint
-- `cargo +nightly fmt` formatting enforced in CI
-- Selective `SELECT` — only columns referenced in the query are fetched (`filter_columns_by_request`). Uses `ctx.field().selection_set()` to iterate the direct children of the connection field, then drills into `nodes { … }` and `edges { node { … } }` to collect the entity field names. **Important:** the correct async-graphql 7.x API is `ctx.field().selection_set()` (not `ctx.look_ahead().field("nodes").selection_fields()` — `.selection_fields()` returns the matched node itself, not its children; use `.exists()` for boolean presence checks).
-- Count-only fast-path — queries with no `nodes`/`edges` selection skip the row fetch entirely. `has_node_selection` uses `ctx.look_ahead().field("nodes").exists()` which correctly traverses the current field's selection set in async-graphql 7.x dynamic schema.
-- Window function `COUNT(*) OVER()` — total count and rows fetched in a single SQL round-trip (non-DISTINCT queries)
-- `TextParam` wrapper in `json_to_pg_params` — sends all numeric and array JSON values as PostgreSQL text-format parameters (accepts any server type, uses `Format::Text`). This avoids OID mismatch errors when filtering on INT4/NUMERIC/JSONB columns with parameterised queries.
-- Hex enum type naming — `pg_enum_type_to_gql_name` replicates PostGraphile's `coerceToGraphQLName` + lodash `upperCamelCase` with digit→letter word boundaries (for SubQuery's blake2 10-char hash enum names)
-- `_MetadatasEdge` type registered with `cursor` + `node` fields; `_Metadatas` exposes `edges` field
-- Cursor-based pagination (`after`/`before`) with explicit `orderBy` — `parse_orderby` and `parse_distinct` accept both `List` and bare `Enum`/`String` values since async-graphql dynamic schema does not auto-coerce single enum values into lists for these args
-- Schema hot reload (LISTEN/NOTIFY with atomic schema swap). The listener sends its keep-alive on the LISTEN connection itself (it is that session `idle_session_timeout` would close), in the same loop that receives notifications, and rebuilds the schema after every reconnect because notifications sent while disconnected are lost.
-- `/health` schema staleness — compares the table count the live schema was built from with `count_tables`, which shares `list_tables` (and so the internal-table filter) with `introspect_schema`. Counting every table in the schema can never match on a multi-chain project.
-- Backward relation `filter`/`orderBy`/`orderByNull`/`distinct` args
-- Forward relation field naming (PostGraphile simplify inflector: strip `_id` from FK column)
-- Backward relation field naming (`{childPlural}By{FkCol}`)
-- Relation filters: `{relation}Exists` boolean, forward relation EXISTS subquery, backward `some`/`none`/`every`
-- `FilterContext` for relation-aware filter SQL — holds the filter metadata of every table (relations and array columns), keyed by table name. `build_filter_sql` switches to the related table's entry when it descends into a relation's sub-filter, so relation filters resolve at any nesting depth, on root and nested (backward relation) connections alike. An operator the builder does not know is an error, never a dropped condition.
-- Array-column filters — `{Scalar}ListFilter` matches PostGraphile field for field (`isNull`, whole-array comparisons, `contains`/`containedBy`/`overlaps`, `any…`). `ARRAY_OPERATORS` and `ARRAY_ANY_OPERATORS` in `src/sql/filter.rs` are the single definition both the schema and the SQL builder read. Operands are bound as text with no cast (a PostgreSQL array literal for whole-array operators), so PostgreSQL infers the column's type.
-- Many-to-many junction table detection and resolver
-- Aggregate orderBy enum values with correlated subqueries
-- Historical `timestamp` mode (reads `historicalStateEnabled` from metadata)
-- `_block_range @> MAX_INT64::bigint` (matches PostGraphile default, not `upper_inf`)
-- `_id ASC` tiebreaker in ORDER BY for historical tables
-- Cache-Control headers (`public, max-age=5`)
-- HTTP request tracing with request_id (UUID prefix)
-- `query-complexity` and `max-query-complexity` response headers
-- `--indexer` metadata HTTP fallback (fetches /meta + /health)
-- `DB_HOST_READ` read replica support
-- `--query-explain` SQL EXPLAIN logging
-- Backward relation one-to-one detection (unique FK → single record). A FK column counts as unique when a `UNIQUE` constraint **or** a bare `CREATE UNIQUE INDEX` covers it alone — `fetch_unique_constraints` reads both `information_schema.table_constraints` and `pg_index`, mirroring `@subql/x-graphile-build-pg`'s `PgIntrospectionPlugin` (which sets a column's `isUnique` from any live, non-exclusion, non-partial, single-column unique index). Partial and expression unique indexes do **not** count, matching the fork, which drops them before marking columns unique.
-- Schemas without SubQuery's history columns — `_id` and `_block_range` are independent, and
-  every query that names either one first checks that the table has it. `is_historical` tracks
-  only `_block_range`, so it must not stand in for the presence of `_id`: relation queries pick
-  their `ORDER BY` column from whether `_id` exists, and `node_id_column` in `schema/builder.rs`
-  is the one definition the `nodeId` field, `{entity}ByNodeId` and `node()` all read. Omniplex,
-  which replaces SubQuery in hyperbridge, writes the same app schema with neither column and
-  declares its relations as `@foreignKey` table comments.
-- BlockHeight in relation filter subqueries (_block_range @> in EXISTS)
-- Fulltext search sanitization (`sanitize_tsquery`)
-- Forward-relation scalar ordering (`pg-order-by-related` parity): enum `{SINGULAR_TABLE}_BY_{FK_COL}__{TARGET_COL}_ASC/DESC`, generates correlated subqueries in ORDER BY
-- Metadata default chain caching
-- `first+last` and `offset+last` argument rejection
-- Negative first/last/offset clamping
-- `first:0` treated as unset (matches TS JS-truthiness)
-- DISTINCT ON columns prepended to ORDER BY
-- Selective aggregate computation (only requested aggregates in SQL)
-- Apache 2.0 license headers on all files
-- Trimmed tokio features (macros, rt-multi-thread, net, sync, time)
-- RUST_LOG env filter support
-- GitHub Release with auto-generated changelog
+Any change to what a client can see must be proved against the TypeScript service with a `tests/parity_*.rs` test: send the same request to both services and require the same answer. An intended difference must be added to `ACCEPTED` in `tests/parity_schema.rs` with its reason.
 
-### Notes
-- Query timeout is enforced via PostgreSQL `statement_timeout` set on every pool connection (`src/db/pool.rs`: `.options(&format!("-c statement_timeout={}", cfg.query_timeout))`). The DB kills any query exceeding the limit.
+---
+
+## How a request flows
+
+1. `server.rs` — every path is GraphQL (`POST`, `GET ?query=`, WebSocket on `/` and `/ws`), except `GET /health` and `GET /metrics`.
+2. `pipeline/request.rs` — parses the body or query string as Express's body parsers do (100 kB limit, form-encoded and compressed bodies).
+3. `pipeline/apollo.rs` — Apollo's `runHttpQuery`: methods, batches, persisted queries, the status and envelope of each outcome, the `query-complexity` and `cache-control` headers.
+4. `validation/guard.rs` — hard bounds on nesting and fragment expansion, before anything recursive sees the document.
+5. `pipeline/ext.rs` — an engine extension. After validation it applies the limits (complexity, depth, aliases), then the errors graphql-js finds at execution. It gives every resolver error its `path`, and turns the error of a nullable field into `null`.
+6. `resolvers/*` — run SQL through one pooled connection per request (`db::RequestClient`).
+7. `pipeline/shape.rs` — orders `data` like the query, and moves an error PostGraphile would have found while planning a root field up to that root field.
+
+A request that never ran answers HTTP 400 without `data`. A request with a failed field answers HTTP 200 with `data` and `errors`.
+
+---
+
+## What is implemented
+
+### Schema
+
+- PostgreSQL introspection from `pg_catalog` (tables, views, columns, primary keys, unique constraints, unique indexes, foreign keys, enums, search functions, smart tags). It works for a role that can only `SELECT`.
+- Per table: object type, `nodeId`, connection and edge types, filter input, `orderBy` / `distinct` / `groupBy` enums, aggregate types.
+- Root fields per table: `{entities}` connection (nullable), one lookup per primary key and unique constraint with the real key columns as arguments, `{entity}ByNodeId`.
+- `node(nodeId:)`, `query`, `nodeId` on `Query` (the root is a `Node`).
+- Forward relations, backward relations (connection), one-to-one backward relations (single record plus a deprecated connection), many-to-many relations through a junction table.
+- `_metadata(chainId)` and `_metadatas`: ports of `GetMetadataPlugin`.
+- Full-text search fields: a connection whose rows come from the search function. The `search` argument is parsed by a port of `pg-tsquery` (`sql/search.rs`).
+- Subscriptions (`--subscription`): one field per table, payload `{Entity}Payload { id mutation_type _entity }`.
+- Enum types with their filter types. Hash-named enum types go through `pg_enum_type_to_gql_name` (`869e90c211` → `_869E90C211`).
+
+### Connections
+
+`resolvers/connection.rs` is the one engine behind root, nested, many-to-many and search connections. `sql/builder.rs` writes its statements.
+
+- Arguments: `first`, `last`, `offset`, `before`, `after`, the historical argument, `orderBy`, `orderByNull`, `filter`, `distinct`.
+- Rules (`sql/pagination.rs`, a port of `PgConnectionArgFirstLastBeforeAfter.ts`): `0` and `""` mean "not given"; negative values reach PostgreSQL and fail there; `first` with `last`, and `last` with `offset`, are errors.
+- Page size: without `first`/`last` the page is `--query-limit`, unless `--unsafe`. An explicit `first`/`last` is clamped to `--query-limit` in both modes.
+- Default order: the primary key (`_id` on a historical table). The primary key is appended to any order that is not unique.
+- Statements run only for what is selected: rows, `COUNT(*)`, and an `EXISTS` for each page-info flag. `totalCount` and the aggregates ignore cursors, pagination and `distinct`.
+- Only the columns behind the selected fields are read (`select_list` in `resolvers/connection.rs`), plus key columns.
+
+### Filters
+
+`sql/filter.rs` compiles the `filter` argument. `sql/filter/operators.rs` is the operator table: per column type, which operators exist, their SQL, and how the operand is typed. `schema/filters.rs` registers the input types from the same table.
+
+- `FilterContext` holds the filter metadata of every table, keyed by table name. `build_filter_sql` switches to the related table's entry when it descends into a relation, so relation filters work at any depth.
+- `build_filter_sql_at` takes the request's historical value, so related rows are read at the same height.
+- `null` and `{}` inside a filter are errors. An operator the builder does not know is an error, never a dropped condition.
+- `includes` / `startsWith` / `endsWith` escape `%` and `_`.
+
+### Aggregates
+
+`sql/aggregates.rs` holds the aggregate specs as data. `schema/aggregates.rs` registers the types from them and `resolvers/aggregates.rs` builds SQL from them. Only the selected aggregates are computed. `aggregates { count }` is omnihedron-only.
+
+### Historical tables
+
+- A table with `_block_range` is historical. `--no-historical` turns that off.
+- The argument is `timestamp` when the default metadata table has `historicalStateEnabled = "timestamp"`, else `blockHeight` (`resolvers::metadata::historical_arg_name`, the single definition; startup and hot reload both call it). On timestamp projects `blockHeight` is accepted too.
+- The value goes to PostgreSQL as `$n::bigint` untouched (`sql/height.rs`). The default is `9223372036854775807`.
+- An entity remembers the height it was read at (`_block_height` on the row), and the relations below it read at the same height.
+- `_id` and `_block_range` are independent, and every query that names either one first checks that the table has it. Omniplex, which replaces SubQuery in hyperbridge, writes the same app schema with neither column and declares its relations as `@foreignKey` table comments.
+
+### Relations
+
+- A foreign key is one-to-one when a single-column unique index covers it: a primary key, a `UNIQUE` constraint, or a bare `CREATE UNIQUE INDEX`. Partial and expression indexes do not count. The relation *filter* looks at constraints only, as the filter plugin does.
+- Forward relation lookups are batched by a `DataLoader` (`resolvers/dataloader.rs`).
+- Composite foreign keys are skipped with a warning.
+
+### Operations
+
+- Hot reload (`hot_reload/listener.rs`): the listener sends its keep-alive on the LISTEN connection itself (it is that session `idle_session_timeout` would close), in the same loop that receives notifications. It rebuilds the schema after every reconnect, because notifications sent while disconnected are lost.
+- Channel names are SubQuery's `hashName`: a 64-bit BLAKE2b hash with `0x` (`db/hash.rs`). The metadata table names use the same hash.
+- Subscriptions share one LISTEN connection (`db/notifier.rs`).
+- `/health` compares the table count the live schema was built from with `count_tables`, which shares `list_tables` (and so the internal-table filter) with `introspect_schema`.
+- Query timeout: PostgreSQL `statement_timeout`, set on every pool connection (`src/db/pool.rs`).
+- `DB_HOST_READ` is used for queries only when subscriptions are off.
+- `--query-explain` logs each GraphQL query and each SQL statement at info level. It does not run `EXPLAIN`.
+- Prometheus metrics (`metrics.rs`), a three-tier prepared statement cache (`db/stmt_cache.rs`), graceful shutdown with `--shutdown-timeout`.
+
+### Things to know about async-graphql 7.x
+
+- Children of the current field: `ctx.field().selection_set()`. Presence of a child: `ctx.look_ahead().field("nodes").exists()`. `.selection_fields()` returns the matched node itself, not its children.
+- A dynamic schema does not coerce a single enum value into a list for the resolver, so `enum_names` in `resolvers/connection.rs` accepts both a list and a bare value.
+- A list of enums or objects cannot hold a `null` item: `resolve_list` passes the item to the type's resolver. This is why a NULL element inside an array of enums, intervals, points or ranges cannot be returned as `null`.
+- A resolver error has no `path` and drops the key from `data`. `sql::values::null_on_error` and the pipeline extension restore both.
+- `TextParam` in `sql/values.rs` sends every parameter in text format and accepts any server type. PostgreSQL then converts it to the type of the column, which avoids OID mismatch errors.
 
 ---
 
@@ -122,258 +133,308 @@ Docker Hub: `polytopelabs/omnihedron`
 
 ```
 src/
-  main.rs                  # Entry point, CLI, server startup
-  config.rs                # Config struct (clap + OMNIHEDRON_* env vars)
-  db/                      # Pool setup, schema discovery
+  main.rs                  # Entry point, port selection, logging setup, server startup
+  config.rs                # Config struct (clap), healthcheck subcommand, DbConfig
+  yargs.rs                 # Rewrites the command line the way yargs reads it; SUBQL_QUERY_* env
+  server.rs                # axum router, /health, /metrics, WebSocket upgrade
+  healthcheck.rs           # `omnihedron healthcheck`
+  logging.rs               # Log file with rotation (--log-path, --log-rotate)
+  metrics.rs               # Prometheus metrics
+  db/
+    pool.rs                # Pool setup, TLS, statement_timeout
+    schema_discovery.rs    # --name → PostgreSQL schema
+    hash.rs                # SubQuery's hashName / blake2AsHex: channel and metadata table names
+    notifier.rs            # One LISTEN connection for all subscribers
+    stmt_cache.rs          # Prepared statement cache
   introspection/
-    model.rs               # TableInfo, ColumnInfo, ForeignKey structs
-    queries.rs             # PostgreSQL information_schema queries
-    types.rs               # PG type → GraphQL scalar type mapping
+    model.rs               # TableInfo, ColumnInfo, ForeignKey, smart tags, row lookups
+    queries.rs             # pg_catalog queries
+    types.rs               # PG type → GraphQL type mapping
+  pipeline/
+    request.rs             # Body and query-string parsing, as Express does it
+    apollo.rs              # Apollo's runHttpQuery: status, envelope, batches, persisted queries
+    ext.rs                 # Engine extension: limits, error paths, nullable-field errors
+    shape.rs               # Field order and root-field errors, as graphql-js produces them
+  validation/
+    guard.rs               # Hard bounds on nesting and fragment expansion
+    complexity.rs          # --query-complexity (port of QueryComplexityPlugin)
+    depth.rs               # --query-depth-limit (port of QueryDepthLimitPlugin)
+    aliases.rs             # --query-alias-limit (port of QueryAliasLimitPlugin)
+    literals.rs            # Int literals outside 32 bits
+    variables.rs           # Port of graphql-js getVariableValues
   schema/
     builder.rs             # Core: introspection → async-graphql dynamic schema
-    inflector.rs           # snake_case↔camelCase, singularize/pluralize
-    filters.rs             # Filter input type generation
-    aggregates.rs          # Aggregate type generation
-    cursor.rs              # Cursor + nodeId encode/decode (base64 JSON)
-    metadata.rs            # _metadata/_metadatas schema registration
+    inflector.rs           # Every GraphQL name (ports of pluralize, lodash, graphile inflectors)
+    inflector/tests.rs     # Compares the inflector with names from the real libraries
+    ordering.rs            # The values of the orderBy and distinct enums, with their SQL
+    filters.rs             # Filter input type registration
+    aggregates.rs          # Aggregate type registration
+    cursor.rs              # Cursor and nodeId encode/decode
+    metadata.rs            # _Metadata / _Metadatas types
+    subscriptions.rs       # Subscription fields and payload types
+    value_types.rs         # reg* scalars and range objects
   resolvers/
-    connection.rs          # List query SQL + pagination
-    single.rs              # Single record by PK / nodeId
-    relations.rs           # Forward/backward relation resolution
-    aggregates.rs          # Aggregate query execution
-    metadata.rs            # _metadata resolver
-  sql/                     # Dynamic SQL construction helpers
-  validation/              # Query validation: complexity, depth, alias, batch limits
+    connection.rs          # The connection engine (root, nested, many-to-many, search)
+    single.rs              # Lookup by key, by nodeId, node()
+    relations.rs           # Forward, backward and many-to-many relations
+    dataloader.rs          # Batches forward relation lookups
+    aggregates.rs          # aggregates and groupedAggregates
+    metadata.rs            # _metadata, _metadatas, historical argument name
+    search.rs              # Full-text search fields
+  sql/
+    builder.rs             # The statements of a connection: rows, count, page-info flags
+    ordering.rs            # ORDER BY terms and cursor prefix
+    pagination.rs          # first/last/offset/after/before rules, cursor conditions
+    filter.rs              # filter argument → WHERE
+    filter/operators.rs    # The operator table, per column type
+    aggregates.rs          # The aggregate specs, groupBy values, having
+    height.rs              # The historical value of a request
+    search.rs              # Port of pg-tsquery
+    values.rs              # SELECT lists, row decoding, query parameters
   hot_reload/              # LISTEN/NOTIFY schema reload with atomic schema swap
-  server.rs                # axum router
+  bin/bench.rs             # Load generator
 docker/
   Dockerfile               # Copies pre-built binary; build on host first
-  docker-compose.yml       # Dev stack (uses tests/fixtures/test_db.sql)
-  docker-compose.ci.yml    # CI stack (uses tests/fixtures/test_db.sql)
+  Dockerfile.ci            # Multi-stage build; the published image is built from it
+  docker-compose.yml       # Dev stack: postgres, fixture loader, both pairs of services
+  docker-compose.ci.yml    # CI stack: postgres, fixture loader, the two TypeScript services
 scripts/
-  setup_db.sh              # Start postgres + load fixture data (one-time)
-  start_services.sh        # Build binary + start Rust + TypeScript services
+  setup_db.sh              # Start postgres + load fixtures (tests/fixtures/load.sh), write .env.test
+  start_services.sh        # Build binary + image, start both pairs of services
   stop_services.sh         # Stop services (--with-db to also stop postgres)
-  create_fixture.sh        # Regenerate tests/fixtures/test_db.sql from live DB
+  run_integration_tests.sh # setup, start, cargo test --tests, stop
+  create_fixture.sh        # Regenerate tests/fixtures/test_db.sql from a live DB
   bench_compare.sh         # Throughput benchmarks vs TypeScript
 tests/
-  common/mod.rs            # Shared test infrastructure
-  test_basics.rs           # 12 tests (health, metadata, introspection, etc.)
-  test_pagination.rs       # 8 tests (cursor, offset, last pagination)
-  test_filters.rs          # 14 tests (including enum filter)
-  test_ordering.rs         # 7 tests (multi-column, non-id, forward-relation scalar ordering)
-  test_aggregates.rs       # 7 tests (sum, count, min, max, stddev, variance)
-  test_relations.rs        # 19 tests (forward, backward, nested, non-history relations)
-  test_historical.rs       # 3 tests (block height queries)
-  test_limits.rs           # 2 tests (1 ignored)
-  fixtures/test_db.sql     # Minimal 1.6MB SQL fixture
+  common/mod.rs            # Service URLs, TestClient, assert_same (strict), compare_responses (loose)
+  parity_schema.rs         # Whole introspected schema of both services; ACCEPTED table
+  parity_naming.rs         # Names, lookups, node ids
+  parity_values.rs         # Scalar rendering, column types, _metadata
+  parity_connection.rs     # Ordering, cursors, page info, distinct, nested, many-to-many, search
+  parity_filters.rs        # Filter operators and relation filters
+  parity_aggregates.rs     # aggregates, groupedAggregates, having
+  parity_http.rs           # Status codes, headers, body formats, batches, hostile documents
+  test_*.rs                # Older feature tests against the schema `app`
+  fixtures/
+    load.sh                # Loads every fixture; used by CI, the dev compose file and setup_db.sh
+    test_db.sql            # Schema `app`: dump of a real multi-chain database + hand-written test_* tables
+    type_coverage.sql      # Schema `app`: one table with a column of every PostgreSQL type
+    edge.sql, edge_*.sql   # Schema `edge`: single-chain layout, edge-case rows, one file per parity area
+    omniplex.sql           # Schema `omniplex`: the layout production runs on (Omniplex's tables, real rows)
+    omniplex_client_queries.json  # Every query the client applications send, with the shapes of each call site
+    inflection_*.tsv       # Names generated by the real libraries (inflection_generate.js)
+    cli_ts_cases.json      # What yargs makes of each command line in the TypeScript service
 ```
 
 ---
 
 ## Configuration
 
-All CLI flags accept env vars with the `OMNIHEDRON_` prefix.
+The command line is read as yargs reads it in the TypeScript service (`src/yargs.rs`): `--no-flag`, `--flag=false`, camelCase spellings, unknown options ignored, a boolean true only for the exact value `true`.
+
+Each flag can come from the command line, then `SUBQL_QUERY_<FLAG>`, then `OMNIHEDRON_<FLAG>`.
 
 | Flag | Env var | Default | Description |
 |---|---|---|---|
-| `--name` / `-n` | `OMNIHEDRON_NAME` | required | PostgreSQL schema name |
-| `--port` / `-p` | `OMNIHEDRON_PORT` | 3000 | HTTP port |
+| `--name` / `-n` | `OMNIHEDRON_NAME` | required | Project name: PostgreSQL schema, or a name in `public.subqueries` |
+| `--port` / `-p` | `OMNIHEDRON_PORT` | first free port 3000–3010 | HTTP port |
 | `--playground` | `OMNIHEDRON_PLAYGROUND` | off | Enable GraphiQL UI |
 | `--subscription` | `OMNIHEDRON_SUBSCRIPTION` | off | Enable WebSocket subscriptions |
-| `--aggregate` | `OMNIHEDRON_AGGREGATE` | on | Enable aggregation queries |
-| `--unsafe-mode` | `OMNIHEDRON_UNSAFE` | off | Disable all query limits |
-| `--query-limit` | `OMNIHEDRON_QUERY_LIMIT` | 100 | Max records per query |
-| `--query-timeout` | `OMNIHEDRON_QUERY_TIMEOUT` | 10000 | Query timeout ms (not enforced yet) |
+| `--aggregate` | `OMNIHEDRON_AGGREGATE` | on | Enable the aggregate functions |
+| `--unsafe` (alias `--unsafe-mode`) | `OMNIHEDRON_UNSAFE` | off | Remove the default page size |
+| `--query-limit` | `OMNIHEDRON_QUERY_LIMIT` | 100 | Largest page a connection returns |
+| `--query-batch-limit` | `OMNIHEDRON_QUERY_BATCH_LIMIT` | — | Max operations per batch |
+| `--query-depth-limit` | `OMNIHEDRON_QUERY_DEPTH_LIMIT` | — | Max field nesting depth |
+| `--query-alias-limit` | `OMNIHEDRON_QUERY_ALIAS_LIMIT` | — | Max aliased fields |
+| `--query-complexity` | `OMNIHEDRON_QUERY_COMPLEXITY` | — | Max complexity score |
+| `--query-timeout` | `OMNIHEDRON_QUERY_TIMEOUT` | 10000 | Statement timeout ms |
 | `--max-connection` | `OMNIHEDRON_MAX_CONNECTION` | 10 | PostgreSQL pool size |
+| `--indexer` | `OMNIHEDRON_INDEXER` | — | Indexer URL for metadata fallback |
+| `--dictionary-optimisation` | `OMNIHEDRON_DICTIONARY_OPTIMISATION` | off | Treat any `orderBy` as unique |
+| `--no-historical` | `OMNIHEDRON_NO_HISTORICAL` | off | Skip `_block_range` filtering |
+| `--query-explain` | `OMNIHEDRON_QUERY_EXPLAIN` | off | Log GraphQL queries and SQL statements |
+| `--metrics` | `OMNIHEDRON_METRICS` | on | Prometheus `/metrics` |
+| `--shutdown-timeout` | `OMNIHEDRON_SHUTDOWN_TIMEOUT` | 30 | Graceful shutdown timeout, seconds |
 | `--disable-hot-schema` | `OMNIHEDRON_DISABLE_HOT_SCHEMA` | off | Disable schema hot reload |
-| `--log-level` | `OMNIHEDRON_LOG_LEVEL` | info | fatal\|error\|warn\|info\|debug\|trace |
+| `--sl-keep-alive-interval` | `OMNIHEDRON_SL_KEEP_ALIVE_INTERVAL` | 180000 | Schema listener keep-alive ms |
+| `--pg-ca` / `--pg-key` / `--pg-cert` | `OMNIHEDRON_PG_CA` / `_KEY` / `_CERT` | — | PostgreSQL TLS files |
+| `--log-level` | `OMNIHEDRON_LOG_LEVEL` | info | fatal\|error\|warn\|info\|debug\|trace\|silent |
 | `--output-fmt` | `OMNIHEDRON_OUTPUT_FMT` | colored | json\|colored |
+| `--log-path` | `OMNIHEDRON_LOG_PATH` | — | Log to this file instead of stdout |
+| `--log-rotate` | `OMNIHEDRON_LOG_ROTATE` | off | Rotate the log file |
 
-Database env vars: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_DATABASE`
+Plain variables, read as the TypeScript service reads them: `PORT` (wins over `--port`), `NAME` (replaces `--name`), `PLAYGROUND` (turns the playground on, unless empty, `false`, `0`, `no` or `off`), `NODE_ENV=production` (introspection off).
 
-Memory tip: set `TOKIO_WORKER_THREADS=8` on many-core machines — Tokio defaults to one thread per CPU core, inflating RSS from idle thread stacks (128 cores × 2MB = 256MB idle). For a PostgreSQL-bound service with a pool of 10 connections, 8–16 threads is optimal.
+Database env vars: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASS`, `DB_DATABASE`, `DB_HOST_READ`. Each falls back to libpq's `PG*` variable. The default database name is the user name.
+
+`--unsafe` does not disable the depth, alias, complexity and batch limits. It only removes the default page size.
+
+Memory tip: set `TOKIO_WORKER_THREADS=8` on many-core machines — Tokio defaults to one thread per CPU core, and each worker thread has its own stack (up to 8 MiB, `WORKER_STACK` in `main.rs`). For a PostgreSQL-bound service with a pool of 10 connections, 8–16 threads is optimal.
 
 ---
 
-## PostgreSQL type → GraphQL scalar mapping
+## PostgreSQL type → GraphQL type mapping
 
-| PostgreSQL type | GraphQL scalar |
+`src/introspection/types.rs`, a port of PostGraphile's `PgTypesPlugin`.
+
+| PostgreSQL type | GraphQL type |
 |---|---|
 | `text`, `varchar`, `char`, `name`, `citext` | `String` |
 | `int2`, `int4` | `Int` |
 | `int8` | `BigInt` (serialised as JSON **string** to preserve precision) |
-| `numeric`, `decimal` | `BigFloat` (serialised as JSON **string**) |
-| `float4`, `float8` | `Float` |
+| `numeric` | `BigFloat` (serialised as JSON **string**) |
+| `float4`, `float8`, `money` | `Float` |
 | `bool` | `Boolean` |
-| `timestamp`, `timestamptz` | `Datetime` (RFC3339 string) |
-| `date` | `Date` (ISO date string) |
+| `timestamp`, `timestamptz` | `Datetime` |
+| `date` | `Date` |
+| `time`, `timetz` | `Time` |
+| `interval` | `Interval` (object) |
 | `json`, `jsonb` | `JSON` |
-| `uuid` | `String` |
-| `bytea` | `String` (hex-encoded) |
-| enum types | Custom scalar with `EnumFilter` |
-| arrays | `JSON` |
-| unknown | `String` (fallback) |
-
-`BigInt`, `BigFloat`, `Cursor`, `Date`, `Datetime`, `JSON` are registered as custom scalars.
+| `uuid` | `UUID` |
+| `bit`, `varbit` | `BitString` |
+| `inet` | `InternetAddress` |
+| `point` | `Point` (object) |
+| range types | `IntRange`, `BigIntRange`, `BigFloatRange`, `DatetimeRange`, `DateRange` (objects) |
+| `oid` | `BigFloat` |
+| `regclass`, `regtype`, … | `RegClass`, `RegType`, … |
+| enum types | GraphQL enum with its own filter type |
+| arrays | list of the element type |
+| everything else (`bytea`, `cidr`, `macaddr`, `tsvector`, …) | `String` |
 
 ---
 
 ## Naming conventions (PostGraphile-compatible)
 
-All naming logic lives in `src/schema/inflector.rs`. Must match PostGraphile's `formatInsideUnderscores` exactly.
+All naming logic lives in `src/schema/inflector.rs`. It is a port of the `pluralize` npm package, lodash `camelCase`, graphile-build's `formatInsideUnderscores` / `constantCase`, and the simplify inflector. The unit tests compare it with names generated by the real libraries (`tests/fixtures/inflection_*.tsv`).
 
-**snake_case → camelCase:** leading underscores preserved; consecutive uppercase runs normalised (e.g. `cumulative_volume_u_s_ds` → `cumulativeVolumeUsds`).
+**Table → names** (table `transfers`):
+- type `Transfer`, connection field `transfers`, lookup `transfer`, `transferByNodeId`
+- `TransfersConnection`, `TransfersEdge`, `TransfersOrderBy`, `TransfersGroupBy` (plural)
+- `TransferFilter`, `TransferAggregates`, `TransferPayload` (singular)
+- distinct enum `transfers_distinct_enum` (the table name, as it is)
 
-**snake_case → PascalCase:** same rules, initial char uppercased.
+**Non-obvious cases:**
+- `cumulative_volume_u_s_ds` → type `CumulativeVolumeUSD`, field `cumulativeVolumeUSDs`, connection type `CumulativeVolumeUsdsConnection`
+- `metadata` → type `Metadatum`, fields `metadata` / `metadatum`
+- `media` → type `Media`, fields `medias` / `media` (the connection field always differs from the lookup)
+- `order_v2s` → `OrderV2`, `orderV2s`
+- column `chainId` → `orderBy` value `CHAIN_ID_ASC`, `distinct` value `CHAINID`
 
-**Pluralisation rules (non-obvious cases):**
-- Latin neuter: `metadatum` → `metadata`, `*_metadatum` → `*_metadata`
-- Vowel-before-S: `responses` → `response` (not `respons`)
-- Digit suffix: `V2` → `V2s` (lowercase `s`, not `V2S`)
-- Consecutive uppercase: `CumulativeVolumeUSDS` → `CumulativeVolumeUsds`
-- Last uppercase in PascalCase determines where `s`/`S` suffix goes
+**Relations:**
+- Forward: the FK column without `_id` / `_uuid` / … (`creator_id` → `creator`), else `{parent}By{Column}`.
+- Backward: `{children}By{FkColumn}` (`testCollectionsByOwnerId`). When the column is named after the parent table, just `{children}`. `author_id` / `editor_id` / `reviewer_id` give `authored…` / `edited…` / `reviewed…`. `parent_id` / `child_id` give `child…` / `parent…`.
+- One-to-one backward: the singular of the above (`namingProfileByCreatorId`).
+- Tags: `@fieldName`, `@foreignFieldName`, `@foreignSingleFieldName` override. `@singleForeignFieldName` (the spelling SubQuery and Omniplex write) is read as `@foreignSingleFieldName`; PostGraphile ignores it, so such fields are named differently there (see `ACCEPTED` in `tests/parity_schema.rs`).
+- Many-to-many: `{others}By{Junction}{Key}And{OtherKey}`.
 
-**Enum type names (PostgreSQL → GraphQL):** `pg_enum_type_to_gql_name` in `inflector.rs` replicates PostGraphile's exact chain: prepend `_` if name starts with a digit (`coerceToGraphQLName`), then apply lodash-style `upperCamelCase` with digit→letter transitions as word boundaries. This correctly handles SubQuery's blake2 10-char hex hash names (e.g. `869e90c211` → `_869E90C211`). Note: this logic is **separate** from `to_camel_case` — the digit→letter split only applies to the enum fallback path, not to regular column/table name inflection.
-
-**Table → field names:**
-- `transfers` → type `Transfer`, connection query `transfers`, single `transfer`
-- OrderBy enum: `COLUMN_NAME_ASC` / `COLUMN_NAME_DESC`
-- Filter: `{Entity}Filter`
-- Connection: `{Entity}Connection`
-- Edge: `{Entity}Edge`
-- Backward relation: `{relatedEntities}By{FkColumn}` (e.g., `transfersByAccountId`)
+**Enum type names:** `@enumName` if present. Otherwise `pg_enum_type_to_gql_name`: prepend `_` if the name starts with a digit, then `upperCamelCase` with digit→letter word boundaries (`869e90c211` → `_869E90C211`).
 
 ---
 
 ## Cursor & nodeId format
 
-Both use base64-encoded JSON, matching PostGraphile exactly.
+`src/schema/cursor.rs`. Both are base64-encoded JSON, as in PostGraphile, and are interchangeable with the TypeScript service's.
 
-**Cursor:** `base64({"id": "<pk_value>"})` — encodes only the primary key. Cursor-based pagination works for `id`-ordered queries. Multi-column ordering (ordering by non-PK columns) may return duplicate rows at page boundaries since the cursor only includes `id`; this is a known limitation but sufficient for the primary use case.
+**Cursor:** `base64(["<orderBy name>", ..., [<value of each ORDER BY expression>]])`.
+- No `orderBy`: `["primary_key_asc",["<pk>"]]`.
+- `orderBy: [NAME_DESC]`: `["name_desc",["Henry","<pk>"]]` — the primary key is appended unless the order is unique.
+- A set without a unique order (search results, a view without a key): `["natural", <row number>]`.
+- A cursor is only valid under the ordering that made it: the cursor condition compares the names first.
+- Numbers above 2^53 are written as strings, so they keep their digits. TypeScript rounds them.
+- Decoding is as lenient as Node's `Buffer.from(text, "base64")`.
 
-**nodeId:** `base64(["TypeName", pkValue])` — e.g., `base64(["Transfer", "abc123"])`.
-`{entity}ByNodeId` queries decode this and look up `WHERE t.id = $1`.
+**nodeId:** `base64(["<table name, pluralised>", ...primary key values])` — e.g. `["test_authors","1111…"]` (the `_id` of a historical table) or `["test_orders","test-order-1"]`. A `bigint` key is a JSON number while it is a safe integer. A malformed or unknown nodeId resolves to `null`, not an error. The root `Query` has the nodeId `query`.
 
 ---
 
 ## SQL patterns
 
-**List query (connection resolver):**
+**Connection** (`sql/builder.rs`), one statement per selected part:
 ```sql
-SELECT t."id", t."col1", ..., COUNT(*) OVER() AS __total_count
+-- rows (nodes / edges / cursors)
+SELECT [DISTINCT ON (t."col")] t."id", ... [, json_build_array('name_desc', json_build_array(t."name", t."_id"))::text AS "__cursor"]
 FROM "{schema}"."{table}" AS t
-[WHERE upper_inf(t._block_range)]      -- historical tables, no blockHeight arg
-[WHERE t._block_range @> $N::bigint]   -- historical tables, with blockHeight arg
-[WHERE {filter_clauses}]
-[ORDER BY t.id ASC]                    -- default; replaced by orderBy arg
-LIMIT $N OFFSET $N
--- Only columns referenced in nodes/edges selection are fetched (ctx.field().selection_set() drill-down).
--- COUNT(*) OVER() fetches total count in one round-trip (omitted for DISTINCT queries).
--- If query has no nodes/edges selection, row fetch is skipped entirely (count-only fast-path).
-```
+WHERE t._block_range @> $1::bigint [AND {filter}] [AND {cursor conditions}]
+ORDER BY {orderBy terms}, t."_id" ASC
+[LIMIT n] [OFFSET n]
 
-**Distinct:**
+-- totalCount (no cursors, no pagination, no distinct)
+SELECT COUNT(*) FROM "{schema}"."{table}" AS t WHERE t._block_range @> $1::bigint [AND {filter}]
+
+-- hasNextPage / hasPreviousPage, when not already known
+SELECT EXISTS (SELECT 1 FROM ... OFFSET n)
+```
+A `last` request reads in reverse order and reverses the rows back.
+
+**Lookup:**
 ```sql
-SELECT DISTINCT ON (t.{col}) t.* FROM ...
-ORDER BY t.{col} {dir}                 -- must match DISTINCT ON column
+SELECT {all columns} FROM "{schema}"."{table}" AS t
+WHERE t."id" = $1::text::{type} [AND t._block_range @> $2::text::bigint ORDER BY lower(t._block_range) DESC] LIMIT 1
 ```
 
-**Forward relation:**
+**Forward relation** (batched by the dataloader):
 ```sql
-SELECT * FROM "{schema}"."{related_table}" AS t
-WHERE t.id = $1 LIMIT 1
+SELECT {columns} FROM "{schema}"."{related_table}" AS t
+WHERE t."id" IN ($1, $2, ...) [AND t._block_range @> $N::bigint]
 ```
 
-**Backward relation (connection):**
-```sql
-SELECT * FROM "{schema}"."{child_table}" AS t
-WHERE t.{fk_column} = $1
-[filter / order / limit]
-```
+**Backward relation:** the connection engine with the fixed condition `t."{fk_column}" = $N`.
 
-**Aggregate context:** the connection resolver embeds `_agg_ctx` in a sidecar JSON field containing `{schema, table, where_clause, params}` so the aggregate resolver can reuse the same filter without re-parsing.
+**Many-to-many:** the connection engine with `t."id" IN (SELECT j."{far_key}" FROM {junction} j WHERE j."{near_key}" = $N)`.
+
+**Aggregates:** the connection value carries `_agg_ctx` (`schema`, `table`, `from`, `where_clause`, `params`), a WHERE without cursors and pagination. `resolvers/aggregates.rs` runs one `SELECT … FROM … WHERE … [GROUP BY …] [HAVING …]` over it.
 
 ---
 
 ## Multi-chain `_metadata`
 
-SubQuery multi-chain projects store metadata in per-chain tables named `_metadata_<genesisHash>` (e.g., `_metadata_0x718cc0c53ec26c63`). The `_metadata(chainId: String)` query maps `chainId` to the correct table by reading the `chain` key from each `_metadata_*` table at schema build time.
+A multi-chain project has one metadata table per chain, named `_metadata_0x<hash>`, where the hash is the 64-bit BLAKE2b hash of the chain id (`db::hash::blake2_as_hex_64`): the genesis hash on Substrate chains, the chain id on EVM chains. `_metadata(chainId:)` computes that name. Without `chainId` it reads the first metadata table PostgreSQL lists, which is also the table the historical argument name is read from.
 
-The global `_global` table exists but is typically empty.
-
----
-
-## Integration tests
-
-Tests are split across 8 files in `tests/` with shared infrastructure in `tests/common/mod.rs`. They compare Rust vs TypeScript service responses.
-
-**What's tested (63 tests total, 62 + 1 ignored):**
-
-**Rust + TS comparison tests (both services must be running):**
-- `test_health` — `/health` returns 2xx; TypeScript `/graphql` responds to `{ __typename }`
-- `test_metadata` — `_metadata(chainId: "11155111")` returns matching data from both services
-- `test_metadatas` — `_metadatas` query returns all chain metadata edges; TS/Rust compared
-- `test_introspection_types` — full schema type set matches; excludes PostGraphile aggregate helper types: `__*`, `Having*`, `*AggregatesFilter`, `*GroupBy`, `*DistinctCountAggregates`, `*AggregateFilter`, `*ToMany*`
-- `test_first_entity_list` — first connection field discovered via introspection; `first: 5` returns matching nodes
-- `test_pagination` — page 1 → page 2 cursor, verifies no overlap between pages
-- `test_order_by` — `orderBy: ID_ASC` returns lexicographically sorted results on both services
-- `test_filter_null` — `filter: { id: { isNull: false } }` returns matching results
-- `test_aggregates` — aggregates field responds without error (values not strictly compared)
-- `test_batch_query` — POST with JSON array of 2 queries returns array of 2 results
-- `test_query_with_variables` — GraphQL variable `$count: Int!` correctly applied
-- `test_single_record` — `assetTeleported(id: "0x2c5edd...")` returns exact record on both services
-- `test_offset_pagination` — `offset: 5, first: 5` skips first 5 rows; verifies no overlap
-- `test_last_pagination` — `last: 3` returns last 3 rows with `hasPreviousPage: true`; no overlap with `first: 3`
-- `test_orderby_multi_column` — `[BLOCK_NUMBER_ASC, ID_ASC]` multi-field ordering; verifies ascending order
-- `test_filter_equalto` — `filter: { chain: { equalTo: "KUSAMA-4009" } }` returns 20 matching rows
-- `test_filter_comparison` — `filter: { blockNumber: { greaterThan: 2156000 } }` on INT4 column; exercises `TextParam` fix
-- `test_filter_in` — `filter: { id: { in: [...] } }` returns exactly 3 named fixture rows
-- `test_filter_string_ops` — `filter: { id: { startsWith: "0x2c5edd" } }` returns 1 row; LIKE operator
-- `test_filter_logical` — `and`/`or` logical filter operators combining chain and blockNumber conditions
-- `test_filter_not_equal` — `notEqualTo: "POLKADOT"` matches all 20 rows
-- `test_filter_not_in` — `notIn: [3 ids]` from 20 rows leaves exactly 17
-- `test_filter_contains` — `contains: "2c5edd"` matches exactly 1 row
-- `test_filter_ends_with` — `endsWith: "8ec6"` matches exactly 1 row
-- `test_filter_ilike` — `ilike: "kusama%"` matches all 20 rows (case-insensitive)
-- `test_filter_range` — `greaterThanOrEqualTo`/`lessThanOrEqualTo` on block_number; full range → 20 rows, min value → 1 row
-- `test_filter_not` — logical `not: { chain: { equalTo: "POLKADOT" } }` matches all 20 rows
-- `test_orderby_non_id` — `orderBy: BLOCK_NUMBER_ASC` returns ascending block number order on both services
-- `test_orderby_related_scalar` — `orderBy: TEST_AUTHOR_BY_CREATOR_ID__NAME_ASC/DESC` orders books by related author name via correlated subquery
-- `test_distinct` — `distinct: [CHAIN]` collapses 20 same-chain rows to 1; both services return chain="KUSAMA-4009"
-- `test_enum_field` — `orders { nodes { status } }` returns valid enum values (PLACED/FILLED/REDEEMED/REFUNDED)
-
-**Rust-only tests (probe only the Rust service):**
-- `test_count_only` — query with only `totalCount` (no `nodes`/`edges`) returns valid count
-- `test_total_count_accuracy` — `totalCount` with `first: 1000` equals actual `nodes.length` (verifies window function COUNT)
-- `test_numeric_aggregates` — `sum`/`min`/`max`/`average` on `blockNumber` and `amount` columns; all results are strings
-- `test_blockheight` — `blockHeight: "9999999999999"` returns all 20 rows; `blockHeight: "1729590000000"` returns exactly 1 row (Rust-only feature, TS rejects blockHeight)
-- `test_by_node_id` — fetches `nodeId` dynamically then looks up via `assetTeleportedByNodeId(nodeId: ...)`, verifies correct entity returned
-- `test_node_interface` — `node(nodeId: "...")` with inline fragment `... on AssetTeleported { id }`, verifies entity resolved via Node interface
-- `test_stddev_variance_aggregates` — `stddevSample`/`stddevPopulation`/`varianceSample`/`variancePopulation` on `blockNumber`; all returned as parseable non-negative f64 strings
-- `test_bigint_serialization` — `amount` field (int8/BigInt) serialised as JSON string `"9950040000"` not a JSON number
-- `test_bigfloat_serialization` — `orders.blockTimestamp` (numeric/BigFloat) serialised as a JSON string parseable as f64
-
-**Test infrastructure:**
-- `sort_nodes()` — recursively sorts arrays of objects by `id` field for deterministic comparison
-- Stripped before comparison: `cursor`, `startCursor`, `endCursor`, `queryNodeVersion`, `indexerNodeVersion` (implementation-specific)
-- Tests skip (with `eprintln!("SKIP:")`) if services not reachable — they don't fail CI when services are down
-
-**Fixture:** `tests/fixtures/test_db.sql` (1.6MB) — full schema DDL + all `_metadata_*` rows + 20 rows per entity table. Regenerate with `bash scripts/create_fixture.sh` when the real schema changes (requires the full DB running).
+`queryNodeVersion` is omnihedron's own version.
 
 ---
 
-## Known divergences from PostGraphile
+## Tests
 
-These are intentional or accepted differences from the TypeScript `@subql/query` behaviour.
+See `docs/content/docs/testing.mdx` for the full description.
 
-| Area | PostGraphile behaviour | omnihedron behaviour |
-|---|---|---|
-| `aggregates { count }` | `count` does **not** exist on `{Entity}Aggregates` — PostGraphile's pg-aggregates plugin omits it | `count: BigInt!` **is** present on `{Entity}Aggregates`. Use `aggregates { count }` to get a filtered row count alongside other aggregate fields. |
-| Counting entities | Use `connection { totalCount }` | Same — `{ assetTeleporteds { totalCount } }` works on both and hits the count-only fast-path (no rows fetched). |
-| `@singleForeignFieldName` | Ignored. pg-simplify-inflector's `singleRelationByKeysBackwards` reads `@foreignSingleFieldName` and `@foreignFieldName` only, so a one-to-one backward field falls back to inflection (`testOrderDispatchByOrderId`, `authoredTestAuthorProfile`). | Honoured — the tag names the single-record field (`dispatch`, `profile`). The *shape* of the field (single record vs connection) matches; only its name differs. Tests that compare the two services alias the field to a common key. |
+- **Unit tests** — in `src/**`. `cargo test --bin omnihedron`. There is no library target, so `cargo test --lib` does not work.
+- **Parity tests** — `tests/parity_*.rs`. Each sends the same request to both services and compares with `assert_same`: `data` identical (row order, cursors, JSON types), errors with the same `path`. `parity_http.rs` also compares status, headers and codes.
+- **Older tests** — `tests/test_*.rs`, against the schema `app`. Some compare through the looser `compare_responses` (sorts by `id`, strips cursors); some probe omnihedron only.
 
-**Consequence for tests:** `test_aggregates` uses `distinctCount { id }` instead of `count` so the query is valid on both services. If you add a Rust-only aggregates test, `aggregates { count }` is safe to use.
+Three schemas, one database, loaded by `tests/fixtures/load.sh`:
+
+| Schema | Fixtures | Rust | TypeScript |
+|---|---|---|---|
+| `app` | `test_db.sql`, `type_coverage.sql` — multi-chain, timestamp history | :3000 | :3001 |
+| `edge` | `edge.sql`, `edge_*.sql` — single-chain, block-height history, edge-case rows | :3002 | :3003 |
+| `omniplex` | `omniplex.sql` — **the layout production runs on**: Omniplex's tables (no history columns, relations in table comments, one keccak-named metadata table per chain), real rows | :3006 | :3005 |
+
+Production is omnihedron over an Omniplex database, and nothing else. `tests/parity_omniplex.rs` runs every query of the client applications (`omniplex_client_queries.json`) on that layout against the TypeScript service. A change must keep it green; when a client application gains a query, add it to the JSON file.
+
+One more omnihedron instance (CI only, :3004) connects as the `SELECT`-only role `parity_ro`.
+
+Environment: `RUST_SERVICE_URL`, `TS_SERVICE_URL`, `RUST_EDGE_URL`, `TS_EDGE_URL`, `RUST_OMNIPLEX_URL`, `TS_OMNIPLEX_URL`, `RUST_READ_ONLY_URL` (optional), `SCHEMA_NAME`. Tests skip when the services are not reachable, unless `CI` or `REQUIRE_SERVICES` is set: then a missing service fails them.
+
+`test_limits::test_query_limit` is `#[ignore]`d: it needs omnihedron **without** `--unsafe`. CI restarts the `app` instance in safe mode and runs it with `--ignored`.
+
+Never send a `GET /?query=…` carrying a mutation or a subscription to the TypeScript service: it crashes that process.
+
+---
+
+## Differences from the TypeScript service
+
+The full lists are in `docs/content/docs/migration.mdx`. Keep them in step with the code.
+
+**Kept on purpose** (omnihedron has it, TypeScript does not): `OMNIHEDRON_*` variables and the `--unsafe-mode` alias; `/ws`, `/health`, `/metrics`, the `healthcheck` subcommand; `blockHeight` beside `timestamp` on timestamp projects; `aggregates { count }`. For Omniplex databases (built against 1.x): `_metadata(chainId:)` also reads the table Omniplex names after the chain (`_metadata_` + `db::hash::keccak_as_hex_64`) when SubQuery's does not exist, `lastProcessedTimestamp` is read when stored as text, and the schema listener also listens on the 1.x channel name (`db::hash::schema_channel_1x`).
+
+**Deliberately different** (a TypeScript defect that is not copied): numbers above 2^53 in cursors and JSON keep their digits; a forward relation under `node(nodeId:)` / `…ByNodeId` on a historical table returns the row; search on a table without history has no historical argument and works; the plain `PLAYGROUND` variable is off for `false`, `0`, `no`, `off`; `_MetadatasEdge` is not in the schema; errors carry no `extensions.exception` stack trace. `@singleForeignFieldName` (the spelling SubQuery and Omniplex write) names a one-to-one field, where TypeScript names it after the table.
+
+**Known remaining differences:** the wording of validation errors is async-graphql's; a filter literal of the wrong shape fails while executing (HTTP 200) instead of while validating (HTTP 400); a NULL element inside an array of enums, intervals, points or ranges cannot be `null`; no `ETag` / 304; the order of fields and enum values in introspection can differ.
+
+**Not supported** (a warning is logged): composite foreign keys, `@name` on a table or column, domain types as their own scalars.
+
+**Consequence for tests:** a query that must be valid on both services cannot use `aggregates { count }`. Use `distinctCount { id }` or `totalCount`.
 
 ---
 
@@ -382,8 +443,9 @@ These are intentional or accepted differences from the TypeScript `@subql/query`
 | Workflow | Trigger | What it does |
 |---|---|---|
 | `fmt.yml` | PR to main | `cargo +nightly fmt --all -- --check` |
-| `integration-tests.yml` | PR to main | `docker/docker-compose.ci.yml` up → build Rust → run tests |
-| `docker-publish.yml` | Push `v*` tag | Build binary → push `polytopelabs/omnihedron` with semver + SHA tags |
+| `integration-tests.yml` | PR to main, push to main | `docker/docker-compose.ci.yml` up (postgres, fixtures, three TypeScript services) → build Rust → start omnihedron for `app`, `edge`, `omniplex` and the read-only role → `cargo test --tests` → restart `app` without `--unsafe` → `cargo test --test test_limits -- --ignored` |
+| `docker-publish.yml` | Push `v*` tag | Checks the tag against `Cargo.toml`, builds `docker/Dockerfile.ci`, pushes `polytopelabs/omnihedron` with the version and `latest` tags, creates the GitHub release |
+| `docs.yml` | PR or push to main touching `docs/**` | `pnpm install --frozen-lockfile` and `pnpm build` in `docs/`; deploys to GitHub Pages on push |
 
 All workflows: `cancel-in-progress: true`.
 
@@ -400,15 +462,18 @@ All workflows: `cancel-in-progress: true`.
 ## Development workflow
 
 ```bash
-# First-time setup (loads fixture data)
+# First-time setup: PostgreSQL on :5433, fixtures loaded by tests/fixtures/load.sh
 bash scripts/setup_db.sh
 
-# Start both services
-bash scripts/start_services.sh    # Rust on :3000, TypeScript on :3001
+# Build and start both pairs of services
+bash scripts/start_services.sh    # app: Rust :3000 / TS :3001, edge: :3002 / :3003, omniplex: :3006 / :3005
 
 # Run tests
-cargo test --lib                  # unit tests
-cargo test                        # requires both services running (62 tests across 8 files)
+cargo test --bin omnihedron       # unit tests
+cargo test                        # everything; integration tests need the services running
+
+# Or all of it in one go
+bash scripts/run_integration_tests.sh
 
 # Format (nightly required)
 cargo +nightly fmt --all
@@ -416,8 +481,8 @@ cargo +nightly fmt --all
 # Benchmarks
 bash scripts/bench_compare.sh
 
-# Regenerate CI fixture after schema changes
-bash scripts/create_fixture.sh
+# Reload changed fixtures: start from an empty database
+docker compose -f docker/docker-compose.yml down -v && bash scripts/setup_db.sh
 
 # Stop services
 bash scripts/stop_services.sh
@@ -438,4 +503,10 @@ bash scripts/stop_services.sh --with-db   # also stops postgres
 | `packages/query/src/graphql/plugins/historical/PgBlockHeightPlugin.ts` | `_block_range` SQL |
 | `packages/query/src/graphql/plugins/PgAggregateSpecsPlugin.ts` | Aggregation specs |
 | `packages/query/src/graphql/plugins/PgDistinctPlugin.ts` | DISTINCT ON |
+| `packages/query/src/graphql/plugins/PgSearchPlugin.ts` | Full-text search |
+| `packages/query/src/graphql/plugins/PgConnectionArgFirstLastBeforeAfter.ts` | Pagination argument rules |
 | `packages/query/src/graphql/plugins/QueryComplexityPlugin.ts` | Complexity algorithm |
+| `packages/query/src/graphql/plugins/QueryDepthLimitPlugin.ts` | Depth limit |
+| `packages/query/src/graphql/plugins/QueryAliasLimitPlugin.ts` | Alias limit |
+
+Libraries the TypeScript service builds on, which omnihedron ports: `@subql/x-graphile-build-pg` (PostGraphile's PostgreSQL plugins, `QueryBuilder.js`, `queryFromResolveDataFactory.js`), `postgraphile-plugin-connection-filter`, `@graphile/pg-aggregates`, `@graphile-contrib/pg-simplify-inflector`, `@graphile-contrib/pg-order-by-related`, `@graphile-contrib/pg-many-to-many`, `pg-tsquery`, `pluralize`, Apollo Server 3.

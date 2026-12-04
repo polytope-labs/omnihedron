@@ -18,7 +18,8 @@
 //! These tests verify the fix from PR #8: NUMERIC columns must return non-null
 //! string values (not null) when the underlying database value is populated.
 //! The root cause was that tokio-postgres binary protocol cannot decode NUMERIC
-//! as String — the fix uses `rust_decimal::Decimal` for proper deserialization.
+//! as String — numerics are now selected as `::text`, so PostgreSQL's own digits
+//! reach the client.
 
 #[allow(unused)]
 mod common;
@@ -29,8 +30,8 @@ use serde_json::{Value, json};
 /// Verify that the `amount` NUMERIC column on `assetTeleporteds` returns non-null string values.
 ///
 /// Before the fix, `amount` was always `null` because `try_get::<_, Option<String>>()`
-/// silently failed on binary-encoded NUMERIC. With `rust_decimal::Decimal`, values are
-/// correctly deserialized and serialized as JSON strings (BigFloat format).
+/// silently failed on binary-encoded NUMERIC. Selected as `::text`, values are
+/// serialized as JSON strings (BigFloat format).
 #[tokio::test]
 async fn test_numeric_columns_not_null() {
 	if !services_available() {
