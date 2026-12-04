@@ -41,8 +41,8 @@ use std::collections::HashMap;
 use tokio_postgres::{Row, Statement, types::ToSql};
 
 /// Most statements kept prepared on one connection. Every document the client applications send,
-/// in every shape recorded in `tests/fixtures/omniplex_client_queries.json`, prepares 504 of them
-/// on one connection; this is twice that, so nothing they send is prepared again, and a
+/// in every shape recorded in `tests/fixtures/omniplex_client_queries.json`, prepares about 500 of
+/// them on one connection; this is twice that, so nothing they send is prepared again, and a
 /// connection's backend holds a few tens of megabytes of statements at most. (The TypeScript
 /// service keeps 100, for far fewer distinct statements: one for each root field.)
 pub const MAX_PREPARED: usize = 1_000;
