@@ -92,7 +92,7 @@ impl Omit {
 	/// hear of it. `entity` names what the tags are on.
 	pub fn of(tags: &Tags, entity: std::fmt::Arguments<'_>) -> Self {
 		for word in tags.omit_words().filter(|word| !is_permission(word)) {
-			warn!(entity = %entity, word, "Unknown permission in @omit — ignored");
+			warn!(entity = ?entity.to_string(), word, "Unknown permission in @omit — ignored");
 		}
 		Self::parse(tags)
 	}
@@ -167,9 +167,9 @@ impl TableInfo {
 				hidden.push(column);
 			} else if !column_has_valid_names(&column.name) {
 				warn!(
-					table = %name,
-					column = %column.name,
-					field = %column_field_name(&column.name),
+					table = ?name,
+					column = ?column.name,
+					field = ?column_field_name(&column.name),
 					"The column's GraphQL name is not valid — the column is not exposed"
 				);
 				hidden.push(column);
@@ -177,9 +177,9 @@ impl TableInfo {
 				exposed.push(column);
 			} else {
 				warn!(
-					table = %name,
-					column = %column.name,
-					field = %column_field_name(&column.name),
+					table = ?name,
+					column = ?column.name,
+					field = ?column_field_name(&column.name),
 					"Two columns have the same GraphQL field name — the later one is not exposed"
 				);
 				hidden.push(column);
@@ -389,7 +389,7 @@ impl SmartTags {
 			if is_graphql_name(value) {
 				return Some(value.to_string());
 			}
-			warn!(entity = %entity, tag, value, "The name is not a GraphQL name — the tag is ignored");
+			warn!(entity = ?entity.to_string(), tag, value, "The name is not a GraphQL name — the tag is ignored");
 			None
 		};
 		SmartTags {

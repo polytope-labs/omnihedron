@@ -914,7 +914,7 @@ mod tests {
 		let server = Server::stub(&[], Policy::DEFAULT).await;
 		let mut client = server.connect().await.unwrap();
 		let mut other = server.connect().await.unwrap();
-		server.state.schema_state.failed("a failed reload changes nothing");
+		server.state.schema_state.failed();
 		assert_eq!(query(&mut client, "{ ok }").await["data"]["ok"], 1);
 		server.state.schema_state.loaded(0, true);
 		for socket in [&mut client, &mut other] {

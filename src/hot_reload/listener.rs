@@ -253,6 +253,8 @@ async fn blocking<T: Send + 'static>(
 impl Reloader {
 	/// Run the task that reloads the schema when the database announces a change.
 	pub fn start(self, listening: Listening) {
+		self.state.hot_reload(listening.dirty.clone());
+		self.state.listening(listening.session.is_some());
 		tokio::spawn(self.run(listening));
 	}
 
@@ -318,16 +320,46 @@ impl Reloader {
 						session
 					},
 					Err(e) => {
-						error!(error = %e, "Schema listener cannot connect, trying again");
-						tokio::time::sleep(self.timing.reconnect).await;
+						error!(error = ?e.to_string(), "Schema listener cannot connect, trying again");
+						self.wait_to_reconnect(&dirty, &mut retry).await;
 						continue;
 					},
 				},
 			};
+			self.state.listening(true);
 			let reason = self.serve(session, &dirty, &mut retry).await;
+			self.state.listening(false);
 			error!(reason, "The schema listener lost its connection, connecting again");
-			tokio::time::sleep(self.timing.reconnect).await;
+			self.wait_to_reconnect(&dirty, &mut retry).await;
 		}
+	}
+
+	/// Wait before the connection is opened again. What the listener cannot do must not stop the
+	/// rest: a rebuild that failed is still tried again when it falls due, and one that
+	/// `/health` asked for (the database has other tables than the schema) is made.
+	async fn wait_to_reconnect(&self, dirty: &Notify, retry: &mut Retry) {
+		let end = tokio::time::Instant::now() + self.timing.reconnect;
+		loop {
+			let retry_due = async {
+				match retry.due {
+					Some(due) => tokio::time::sleep_until(due).await,
+					None => std::future::pending().await,
+				}
+			};
+			tokio::select! {
+				() = tokio::time::sleep_until(end) => return,
+				_ = dirty.notified() => self.changed(dirty, retry).await,
+				_ = retry_due => self.attempt(retry).await,
+			}
+		}
+	}
+
+	/// A change is announced: wait for the burst to end, then rebuild now, whatever came before
+	/// forgotten.
+	async fn changed(&self, dirty: &Notify, retry: &mut Retry) {
+		self.settle(dirty).await;
+		retry.delay = self.timing.backoff_start;
+		self.attempt(retry).await;
 	}
 
 	/// Serve one connection until it fails: say why.
@@ -349,12 +381,7 @@ impl Reloader {
 				}
 			};
 			tokio::select! {
-				_ = dirty.notified() => {
-					self.settle(dirty).await;
-					// A change is announced: rebuild now, and whatever came before is forgotten.
-					retry.delay = self.timing.backoff_start;
-					self.attempt(retry).await;
-				},
+				_ = dirty.notified() => self.changed(dirty, retry).await,
 				_ = retry_due => self.attempt(retry).await,
 				_ = keep_alive.tick() => {
 					if session.keep_alive().await.is_err() {
@@ -386,9 +413,13 @@ impl Reloader {
 				retry.delay = self.timing.backoff_start;
 			},
 			Err(e) => {
-				let error = format!("{e:#}");
-				error!(error = %error, retry_in_s = retry.delay.as_secs_f32(), "Failed to rebuild schema, serving the last one");
-				self.state.failed(&error);
+				// What failed is for the log: `/health` is public, and says only that it did.
+				error!(
+					error = ?format!("{e:#}"),
+					retry_in_s = retry.delay.as_secs_f32(),
+					"Failed to rebuild schema, serving the last one"
+				);
+				self.state.failed();
 				retry.due = Some(tokio::time::Instant::now() + retry.delay);
 				retry.delay = (retry.delay * 2).min(self.timing.backoff_max);
 			},
@@ -479,10 +510,7 @@ mod tests {
 		scratch.execute("ALTER TABLE {s}.items ALTER COLUMN n TYPE bigint").await;
 		let error = read().await.expect_err("the statement was prepared for the old type");
 		assert!(error.to_string().contains("db error"), "{error}");
-		assert!(
-			crate::resolvers::pg_error_detail(&error)
-				.contains("cached plan must not change result type")
-		);
+		assert!(error.detail().contains("cached plan must not change result type"));
 
 		reloader.reload().await.expect("the reload");
 		read().await.expect("the statement is prepared again, for the new type");
@@ -678,10 +706,12 @@ mod tests {
 		})
 		.await;
 		let snapshot = state.snapshot();
-		let stale = snapshot.stale.expect("stale");
-		assert!(stale.error.contains("not rebuilt within"), "{}", stale.error);
+		assert!(snapshot.stale.is_some());
 		assert_eq!(snapshot.reloads, 0);
-		assert!(logs.text().contains("Failed to rebuild schema"), "{}", logs.text());
+		// The log has what failed; `/health` does not.
+		let log = logs.text();
+		assert!(log.contains("Failed to rebuild schema"), "{log}");
+		assert!(log.contains("not rebuilt within"), "{log}");
 
 		// The service goes on answering with the schema it has.
 		let served = (live.read().await.clone(), cfg.clone());
@@ -710,6 +740,33 @@ mod tests {
 		// The pool's one connection is still in the read's hands, in the middle of a statement.
 		assert_eq!(scratch.pool.status().available, 0);
 		until("the read did not end", || scratch.pool.status().available == 1).await;
+		scratch.remove().await;
+	}
+
+	/// What the listener cannot do does not stop the rest: with no connection to listen on, a
+	/// rebuild that was asked for (by `/health`, which saw other tables than the schema has) is
+	/// made, and one that failed is tried again, until it works.
+	#[tokio::test]
+	async fn a_rebuild_is_made_and_retried_while_the_listener_cannot_connect() {
+		use crate::hot_reload::state::ListenerStatus;
+		let ddl = "CREATE TABLE {s}.items (id text PRIMARY KEY);";
+		let Some(scratch) = Scratch::create("deaf", ddl, 2).await else { return };
+		// A rebuild takes longer than this: every attempt fails.
+		let impossible = Timing { rebuild_timeout: Duration::from_millis(1), ..quick() };
+		let reloader = reloader(&scratch, &[], impossible).await;
+		let state = reloader.state.clone();
+		// Nothing listens at that port.
+		let nowhere = crate::config::DbConfig { port: 1, ..test_database() };
+		let reloader = Reloader { db: nowhere, ..reloader };
+		reloader.start(Listening { session: None, dirty: Arc::new(Notify::new()) });
+		assert_eq!(state.snapshot().listening, ListenerStatus::Disconnected);
+
+		state.out_of_date();
+		until("the rebuild was not made again while nothing listened", || {
+			state.snapshot().stale.is_some_and(|stale| stale.attempts >= 3)
+		})
+		.await;
+		assert_eq!(state.snapshot().listening, ListenerStatus::Disconnected);
 		scratch.remove().await;
 	}
 

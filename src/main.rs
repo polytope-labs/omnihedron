@@ -68,6 +68,16 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 	logging::log_panics();
 
 	info!(version = env!("CARGO_PKG_VERSION"), "Starting omnihedron");
+	// The command line is read as yargs reads it: a flag nobody defined is ignored, so a misspelt
+	// one (`--unsfae`) takes no effect, and would say nothing.
+	let args: Vec<String> = std::env::args().collect();
+	for flag in yargs::ignored_flags(&Cli::command(), &args) {
+		tracing::warn!(
+			flag = ?flag,
+			"Unknown command-line flag, ignored (the TypeScript service ignores it too): a misspelt \
+			 flag takes no effect"
+		);
+	}
 
 	// ── Database ──────────────────────────────────────────────────────────────
 	// Match TS: use DB_HOST_READ for queries ONLY when subscriptions are disabled.
@@ -88,6 +98,12 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 		pool.clone()
 	};
 
+	// What the pools set in each session must have taken effect: see `verify_session`.
+	db::pool::verify_session(&pool, &cfg).await?;
+	if !Arc::ptr_eq(&pool, &schema_pool) {
+		db::pool::verify_session(&schema_pool, &cfg).await?;
+	}
+
 	// ── Schema discovery ──────────────────────────────────────────────────────
 	let schema_name = discover_schema(&schema_pool, &cfg.name).await?;
 	info!(schema = %schema_name, "Resolved PostgreSQL schema");
@@ -96,6 +112,30 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 	// schema, as the TypeScript service's `dbSchema` does.
 	cfg.name = schema_name.clone();
 	let cfg = Arc::new(cfg);
+	log_limits(&cfg);
+
+	// ── Metrics ──────────────────────────────────────────────────────────────
+	// Before anything sets a gauge: a value set before the recorder is installed is lost, and the
+	// schema's state sets its own as soon as it exists.
+	let metrics_handle = if cfg.metrics {
+		let handle = metrics::init_recorder();
+		metrics::start_runtime_sampler(handle.clone());
+		// Seed pool max_size so the gauge is available before any requests arrive
+		let pool_status = pool.status();
+		metrics::set_db_pool_metrics(
+			pool_status.size as f64,
+			pool_status.available as f64,
+			pool_status.max_size as f64,
+		);
+		match cfg.metrics_address {
+			Some(address) =>
+				info!(%address, "Prometheus metrics enabled at /metrics of the address"),
+			None => info!("Prometheus metrics enabled at /metrics"),
+		}
+		Some(handle)
+	} else {
+		None
+	};
 
 	// ── Hot reload ────────────────────────────────────────────────────────────
 	// Listening starts before the schema is read: a change made while that is going on is
@@ -138,27 +178,6 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 	if cfg.playground {
 		info!(url = %format!("http://localhost:{actual_port}/"), "GraphiQL playground available");
 	}
-
-	// ── Metrics ──────────────────────────────────────────────────────────────
-	let metrics_handle = if cfg.metrics {
-		let handle = metrics::init_recorder();
-		metrics::start_runtime_sampler();
-		// Seed pool max_size so the gauge is available before any requests arrive
-		let pool_status = pool.status();
-		metrics::set_db_pool_metrics(
-			pool_status.size as f64,
-			pool_status.available as f64,
-			pool_status.max_size as f64,
-		);
-		match cfg.metrics_address {
-			Some(address) =>
-				info!(%address, "Prometheus metrics enabled at /metrics of the address"),
-			None => info!("Prometheus metrics enabled at /metrics"),
-		}
-		Some(handle)
-	} else {
-		None
-	};
 
 	// ── Shutdown state ───────────────────────────────────────────────────────
 	let shutting_down = Arc::new(AtomicBool::new(false));
@@ -268,6 +287,27 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 
 	info!("Server shut down");
 	Ok(())
+}
+
+/// One line that says which limits are in effect, so that an operator sees what a flag did, or did
+/// not do: unsafe mode, the page size, the time a statement and a request have, the limits of a
+/// query that are set, and what is bounded without a flag.
+fn log_limits(cfg: &Config) {
+	let limit = |value: Option<usize>| value.map_or_else(|| "off".to_string(), |v| v.to_string());
+	info!(
+		unsafe_mode = cfg.unsafe_mode,
+		query_limit = cfg.query_limit,
+		query_timeout_ms = cfg.query_timeout,
+		request_deadline_ms = cfg.request_deadline().as_millis() as u64,
+		query_depth_limit = %limit(cfg.query_depth_limit),
+		query_complexity = %limit(cfg.query_complexity),
+		query_alias_limit = %limit(cfg.query_alias_limit),
+		query_batch_limit = cfg.batch_limit(),
+		max_connection = cfg.max_connection,
+		max_in_flight = cfg.max_in_flight(),
+		subscription = cfg.subscription,
+		"Limits in effect"
+	);
 }
 
 /// The port to serve on, chosen as the TypeScript service does: the `PORT` variable, then

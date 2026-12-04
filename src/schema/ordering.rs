@@ -170,7 +170,7 @@ pub fn order_values(table: &TableInfo, ctx: &OrderContext<'_>) -> Vec<OrderValue
 		let (table, dropped) = (table.name.clone(), before - values.len());
 		warn_later(move || {
 			warn!(
-				table = %table,
+				table = ?table,
 				dropped,
 				"orderBy values share a name with an earlier one — only the first of each is kept"
 			);

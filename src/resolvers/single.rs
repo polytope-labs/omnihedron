@@ -226,13 +226,9 @@ async fn fetch_node(
 		conditions.join(" AND "),
 	);
 	trace!(sql = %sql, "Executing nodeId query");
-	match fetch(ctx, &sql, params).await {
-		Ok(row) => row,
-		Err(error) => {
-			tracing::warn!(table = %table.name, error = %error.message, "A nodeId lookup failed and found nothing");
-			None
-		},
-	}
+	// The statement that failed is logged where it ran, at the level of what caused it: a key that
+	// holds no uuid is the client's, and a client must not be able to fill the log.
+	fetch(ctx, &sql, params).await.unwrap_or(None)
 }
 
 fn node_id_argument(ctx: &ResolverContext<'_>) -> Option<String> {

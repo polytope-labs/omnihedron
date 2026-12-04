@@ -138,6 +138,10 @@ pub const TOKIO_GLOBAL_QUEUE_DEPTH: &str = "omnihedron_tokio_global_queue_depth"
 /// database; 0 when it was built from the database as it is.
 pub const SCHEMA_STALE: &str = "omnihedron_schema_stale";
 
+/// 1 while the connection that hears of changes to the schema is open, 0 while it is not (it
+/// cannot be opened, or was lost). Absent with `--disable-hot-schema`.
+pub const SCHEMA_LISTENER_CONNECTED: &str = "omnihedron_schema_listener_connected";
+
 /// Schema reloads that failed.
 pub const SCHEMA_RELOAD_FAILURES_TOTAL: &str = "omnihedron_schema_reload_failures_total";
 
@@ -176,8 +180,9 @@ pub fn init_recorder() -> PrometheusHandle {
 }
 
 /// Start a background task that periodically samples process memory and
-/// Tokio runtime metrics. Called once after the recorder is installed.
-pub fn start_runtime_sampler() {
+/// Tokio runtime metrics, and runs the recorder's upkeep. Called once after the recorder is
+/// installed.
+pub fn start_runtime_sampler(recorder: PrometheusHandle) {
 	let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
 
 	tokio::spawn(async move {
@@ -185,6 +190,11 @@ pub fn start_runtime_sampler() {
 		let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
 		loop {
 			interval.tick().await;
+
+			// The recorder keeps every sample of a histogram until upkeep folds it into a
+			// summary, as a scrape does. Without it nothing bounds the samples of a service that
+			// nobody scrapes: each statement and each request adds one for ever.
+			recorder.run_upkeep();
 
 			// Keep the always-present error counter from idling out.
 			metrics::counter!(GRAPHQL_ERRORS_TOTAL).increment(0);

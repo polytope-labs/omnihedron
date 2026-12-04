@@ -32,30 +32,9 @@ pub mod single;
 
 use crate::db::Error;
 
-/// Extract the actual PostgreSQL error message from a statement's error.
-///
-/// `tokio_postgres::Error`'s `Display` just shows "db error" for server-side
-/// errors.  The real message (e.g. "canceling statement due to statement timeout")
-/// is inside the `DbError` accessible via `.as_db_error()`.
-pub fn pg_error_detail(e: &Error) -> String {
-	match e {
-		Error::Postgres(e) => match e.as_db_error() {
-			Some(db) => {
-				let mut msg = db.message().to_string();
-				if let Some(detail) = db.detail() {
-					msg.push_str(": ");
-					msg.push_str(detail);
-				}
-				msg
-			},
-			None => e.to_string(),
-		},
-		other => other.to_string(),
-	}
-}
-
 /// Convert the error of a statement into an `async_graphql::Error`. The message is PostgreSQL's
-/// own, with nothing added, which is what the TypeScript service sends.
+/// own, with nothing added, which is what the TypeScript service sends. A resolver only converts:
+/// the failed statement is logged by [`crate::db::RequestClient`], which every statement passes.
 pub fn pg_to_gql_error(e: impl Into<Error>) -> async_graphql::Error {
 	async_graphql::Error::new(match e.into() {
 		Error::Postgres(e) => match e.as_db_error() {
@@ -66,45 +45,10 @@ pub fn pg_to_gql_error(e: impl Into<Error>) -> async_graphql::Error {
 	})
 }
 
-/// Whether PostgreSQL refused a statement because of what the client sent: a value it cannot read
-/// as the type of the column (`22P02`, any error of class 22: a number out of range, a negative
-/// `LIMIT`), a comparison of types it has no operator for or a sort of a type that cannot be sorted
-/// (`42804`, `42846`, `42883`), or a statement past one of its limits (class 54). The statement is
-/// the service's and right; what it was given is not.
-fn client_caused(error: &Error) -> bool {
-	let Error::Postgres(error) = error else { return false };
-	error.code().is_some_and(|state| {
-		let code = state.code();
-		code.starts_with("22") ||
-			code.starts_with("54") ||
-			matches!(code, "42804" | "42846" | "42883")
-	})
-}
-
-/// The error of a statement a resolver ran: the client gets PostgreSQL's message, and the log the
-/// statement that failed (its placeholders, never its values). A request that ran out of
-/// statements is the client's doing and is not logged once for each statement it asked for.
-///
-/// What a client sent is not an error of the service, and is logged where an operator asks for
-/// detail: at `debug`, because the client has the message already. A failure that is the service's
-/// or the database's (a timeout, a missing relation, a connection that broke) is an `error`. The
-/// message of PostgreSQL quotes the client's value, line breaks included, so it is written
-/// escaped: a client must not be able to write a line of its own into the log.
-pub fn statement_failed(sql: &str, error: Error) -> async_graphql::Error {
-	if matches!(error, Error::Postgres(_)) {
-		let message = pg_error_detail(&error);
-		if client_caused(&error) {
-			tracing::debug!(sql = ?sql, error = ?message, "Statement refused for a value of the request");
-		} else {
-			tracing::error!(sql = ?sql, error = ?message, "Statement failed");
-		}
-	}
-	pg_to_gql_error(error)
-}
-
 #[cfg(test)]
 mod tests {
-	use super::*;
+	use serde_json::json;
+
 	use crate::{
 		db::RequestClient,
 		schema::testing::{Logs, Scratch},
@@ -113,11 +57,13 @@ mod tests {
 	/// A statement PostgreSQL refuses for a value of the request is not an error of the service,
 	/// and is not logged as one: the client has the message. A failure that is the service's or
 	/// the database's is, and what it says is written escaped, so that a line break in a value
-	/// that PostgreSQL quotes cannot make a line of its own.
+	/// that PostgreSQL quotes cannot make a line of its own. Every statement is logged where it
+	/// passes, `RequestClient`, so a resolver that only converts the error logs it too.
 	#[tokio::test]
 	async fn a_value_of_the_request_is_not_an_error_of_the_service_and_is_never_logged_raw() {
 		let ddl = "CREATE TABLE {s}.items (id text PRIMARY KEY, price numeric); \
-			INSERT INTO {s}.items VALUES ('a', 1);";
+			INSERT INTO {s}.items VALUES ('a', 1); \
+			CREATE TABLE {s}.things (id uuid PRIMARY KEY);";
 		let Some(scratch) = Scratch::create("logged", ddl, 2).await else { return };
 		let schema = scratch.schema(&[]).await;
 		let logs = Logs::capture();
@@ -132,20 +78,30 @@ mod tests {
 				.contains("invalid input syntax"),
 			"the client has the message: {answer}"
 		);
+		// So are the aggregates and a `nodeId` that holds no uuid, which only converted the error.
+		let aggregates =
+			r#"{ items(filter: { price: { equalTo: "x" } }) { aggregates { sum { price } } } }"#;
+		assert!(scratch.query(&schema, aggregates).await["errors"][0]["message"].is_string());
+		let node_id = crate::schema::cursor::encode_node_id("things", &[json!("not a uuid\nFAKE")]);
+		let by_node_id = scratch
+			.query(&schema, &format!(r#"{{ thingByNodeId(nodeId: "{node_id}") {{ id }} }}"#))
+			.await;
+		assert!(by_node_id["data"]["thingByNodeId"].is_null(), "{by_node_id}");
 		assert_eq!(logs.text(), "", "a value of the request is not logged as an error");
 
-		// The database's failure is an error, on one line, whatever its message holds.
+		// The database's failure is an error, on one line, whatever its message holds, whichever
+		// way the statement was asked.
 		let client = RequestClient::new(&scratch.pool);
-		let failed = client
-			.query("DO $$ BEGIN RAISE EXCEPTION E'first line\\nFAKE LINE \\x1b[31m'; END $$", &[])
-			.await
-			.map(|_| ())
-			.unwrap_err();
-		statement_failed("DO …", failed);
+		let raise = "DO $$ BEGIN RAISE EXCEPTION E'first line\\nFAKE LINE \\x1b[31m'; END $$";
+		client.query(raise, &[]).await.map(|_| ()).unwrap_err();
+		client.query_one(raise, &[]).await.map(|_| ()).unwrap_err();
+		client.query_opt(raise, &[]).await.map(|_| ()).unwrap_err();
 		let text = logs.text();
-		assert_eq!(text.lines().count(), 1, "{text}");
-		assert!(text.contains("ERROR") && text.contains("Statement failed"), "{text}");
-		assert!(text.contains("first line\\nFAKE LINE"), "{text}");
+		assert_eq!(text.lines().count(), 3, "{text}");
+		for line in text.lines() {
+			assert!(line.contains("ERROR") && line.contains("Statement failed"), "{line}");
+			assert!(line.contains("first line\\nFAKE LINE"), "{line}");
+		}
 		assert!(!text.contains('\x1b'), "{text:?}");
 		scratch.remove().await;
 	}

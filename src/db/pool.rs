@@ -71,6 +71,67 @@ pub fn session_config(
 	pg_config
 }
 
+/// The settings of [`session_config`] as the database reports them, for a session that has them:
+/// what [`verify_session`] looks for.
+fn wanted_settings(cfg: &Config) -> [(&'static str, String); 5] {
+	[
+		("default_transaction_read_only", "on".into()),
+		("IntervalStyle", "postgres".into()),
+		("bytea_output", "hex".into()),
+		("extra_float_digits", "1".into()),
+		("statement_timeout", cfg.query_timeout.to_string()),
+	]
+}
+
+/// Read the settings of a session of `pool` back, once at start, and refuse to go on when they did
+/// not take effect.
+///
+/// They travel in the `options` start-up parameter ([`session_config`]), and not every path to
+/// PostgreSQL passes it on: PgBouncer in transaction mode drops it. Without them nothing keeps the
+/// service read-only, a request has no statement timeout, and an interval or a date is read in
+/// whatever style the database has. That must be known at start, not found out as a wrong answer
+/// or a write.
+pub async fn verify_session(pool: &Pool, cfg: &Config) -> Result<()> {
+	let client = pool.get().await.context("Cannot open a connection to PostgreSQL")?;
+	let wanted = wanted_settings(cfg);
+	let names: Vec<&str> = wanted.iter().map(|(name, _)| *name).chain(["DateStyle"]).collect();
+	let rows = client
+		.query("SELECT name, setting FROM pg_catalog.pg_settings WHERE name = ANY ($1)", &[&names])
+		.await
+		.context("Cannot read the settings of the session back")?;
+	let found = |name: &str| -> Option<String> {
+		rows.iter()
+			.find(|row| row.get::<_, &str>(0) == name)
+			.map(|row| row.get::<_, String>(1))
+	};
+	let mut wrong: Vec<String> = wanted
+		.iter()
+		.filter(|(name, value)| found(name).as_deref() != Some(value.as_str()))
+		.map(|(name, value)| {
+			format!("{name} is {} (wanted {value})", found(name).as_deref().unwrap_or("unknown"))
+		})
+		.collect();
+	// `ISO, MDY`: the output style only, as the order of day and month stays the server's.
+	if !found("DateStyle").is_some_and(|style| style.starts_with("ISO")) {
+		wrong.push(format!(
+			"DateStyle is {} (wanted ISO)",
+			found("DateStyle").as_deref().unwrap_or("unknown")
+		));
+	}
+	if wrong.is_empty() {
+		return Ok(());
+	}
+	anyhow::bail!(
+		"A connection to PostgreSQL did not take the session settings omnihedron sets in its \
+		 start-up options: {}. Something between omnihedron and PostgreSQL drops the `options` \
+		 start-up parameter that carries them (PgBouncer in transaction mode does). Without them \
+		 the service is not read-only, a request has no statement timeout, and values are read in \
+		 the database's own style. Set DB_HOST to PostgreSQL itself, or to a pooler in session \
+		 mode that passes `options` through.",
+		wrong.join(", ")
+	)
+}
+
 fn host(db: &DbConfig, primary: bool) -> &str {
 	match &db.host_read {
 		Some(replica) if !primary => replica,
@@ -237,6 +298,41 @@ mod tests {
 		}
 	}
 
+	/// The settings are read back at start, and a connection that did not take them is refused with
+	/// a message that says why and what to do: here, a session opened without the `options`
+	/// start-up parameter, as a pooler in transaction mode opens it.
+	#[tokio::test]
+	async fn a_session_that_did_not_take_its_settings_is_refused() {
+		let Some(pool) = database_pool(1).await else { return };
+		let cfg = test_config(1);
+		verify_session(&pool, &cfg)
+			.await
+			.expect("a direct connection takes its settings");
+
+		let db = test_database();
+		let mut bare = PgConfig::new();
+		bare.host(&db.host)
+			.port(db.port)
+			.user(&db.user)
+			.password(db.password.as_str())
+			.dbname(&db.database);
+		let manager = Manager::from_config(
+			bare,
+			tokio_postgres::NoTls,
+			ManagerConfig { recycling_method: RecyclingMethod::Fast },
+		);
+		let pooled = Pool::builder(manager).max_size(1).build().unwrap();
+		let error = verify_session(&pooled, &cfg).await.unwrap_err().to_string();
+		for expected in [
+			"default_transaction_read_only is off (wanted on)",
+			"statement_timeout is 0 (wanted 10000)",
+			"`options` start-up parameter",
+			"DB_HOST",
+		] {
+			assert!(error.contains(expected), "{expected}: {error}");
+		}
+	}
+
 	/// A role or database whose defaults differ from PostgreSQL's does not change what the service
 	/// reads back, and the service cannot write whatever the role may do. The time zone is the
 	/// role's, as in the TypeScript service.
@@ -283,7 +379,7 @@ mod tests {
 		// Nothing can be written, however the role is set up.
 		let error =
 			client.query("CREATE TABLE omni_session_probe (id int)", &[]).await.unwrap_err();
-		assert!(crate::resolvers::pg_error_detail(&error).contains("read-only transaction"));
+		assert!(error.detail().contains("read-only transaction"));
 		drop(client);
 		drop(pool);
 

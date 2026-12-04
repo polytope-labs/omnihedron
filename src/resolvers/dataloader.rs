@@ -28,7 +28,7 @@ use tracing::trace;
 
 use crate::{
 	db::RequestClient,
-	resolvers::{relations::array_param, statement_failed},
+	resolvers::{pg_to_gql_error, relations::array_param},
 	sql::{
 		height::Height,
 		qualified, quote,
@@ -169,8 +169,7 @@ impl Loader<RelationKey> for RelationLoader {
 					.map(|p| p.as_ref() as &(dyn tokio_postgres::types::ToSql + Sync))
 					.collect();
 
-				let rows =
-					client.query(&sql, &pg_refs).await.map_err(|e| statement_failed(&sql, e))?;
+				let rows = client.query(&sql, &pg_refs).await.map_err(pg_to_gql_error)?;
 
 				for row in &rows {
 					let mut node = row_to_json(row);

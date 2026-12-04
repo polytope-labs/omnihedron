@@ -286,6 +286,7 @@ Here the TypeScript service has a defect that omnihedron does not copy.
 | A compressed request body | Read as it arrives, bounded after inflating | Read up to 101,376 bytes, then HTTP 413 |
 | A database or role that sets `IntervalStyle`, `DateStyle`, `bytea_output` or `extra_float_digits` to something else than PostgreSQL's default | Reads values in that style: every `Interval` is zeros under `iso_8601`, and `groupBy` keys follow `DateStyle` | The connections pin PostgreSQL's default for each, so the API does not depend on the database's. `TimeZone` stays the server's, as in the TypeScript service. |
 | The database session | Writable when the database user can write | Read-only (`default_transaction_read_only`), with a connect timeout of 10 s |
+| A connection that does not take the session settings (`DB_HOST` is a pooler in transaction mode, which drops the `options` start-up parameter) | Works | The service refuses to start, with a message that says why and what to do |
 | `--query-timeout 0` (or an empty value), `--max-connection 0` | Accepted. PostgreSQL reads a statement timeout of 0 as no timeout, and a pool of no connections never answers. | Refused at startup: both must be at least 1 |
 | A full-text `search` that is very long or nests groups deeply | No limit (`pg-tsquery`) | At most 500 characters and 16 levels of `(…)` or `[…]`, with an error that names the limit |
 | `--query-depth-limit` and an operation named `IntrospectionQuery` | Skips every operation with that name, whatever it selects | Skips it only when it selects nothing but `__schema`, `__type` and `__typename` |
@@ -413,7 +414,7 @@ Check each group below against your client and your deployment.
 | Change | What to do |
 |---|---|
 | The flag is `--unsafe`. `--unsafe-mode` still works. | No action. |
-| An unknown flag is ignored instead of being an error. | Check spelling yourself. |
+| An unknown flag is ignored instead of being an error, with a warning in the log. | Read the first lines of the log: they name the flag, and the limits in effect. |
 | `PORT` is honoured and wins over `--port`. Without a port, the first free one from 3000 to 3010 is used. | Unset `PORT` if it is set for another reason. |
 | `NAME` replaces `--name`. | Unset `NAME` if it is set for another reason. |
 | `NODE_ENV=production` turns introspection off. | Unset it if clients introspect. |

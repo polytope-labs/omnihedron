@@ -75,6 +75,74 @@ impl From<tokio_postgres::Error> for Error {
 	}
 }
 
+impl Error {
+	/// PostgreSQL's own message, with its detail when it has one. `tokio_postgres::Error`'s
+	/// `Display` of a server-side error is only "db error"; the real message (such as "canceling
+	/// statement due to statement timeout") is inside the `DbError`.
+	pub fn detail(&self) -> String {
+		match self {
+			Self::Postgres(e) => match e.as_db_error() {
+				Some(db) => {
+					let mut msg = db.message().to_string();
+					if let Some(detail) = db.detail() {
+						msg.push_str(": ");
+						msg.push_str(detail);
+					}
+					msg
+				},
+				None => e.to_string(),
+			},
+			other => other.to_string(),
+		}
+	}
+
+	/// Whether PostgreSQL refused a statement because of what the client sent: a value it cannot
+	/// read as the type of the column (`22P02`, any error of class 22: a number out of range, a
+	/// negative `LIMIT`), a comparison of types it has no operator for or a sort of a type that
+	/// cannot be sorted (`42804`, `42846`, `42883`), or a statement past one of its limits
+	/// (class 54). The statement is the service's and right; what it was given is not.
+	fn caused_by_client(&self) -> bool {
+		let Self::Postgres(error) = self else { return false };
+		error.code().is_some_and(|state| {
+			let code = state.code();
+			code.starts_with("22") ||
+				code.starts_with("54") ||
+				matches!(code, "42804" | "42846" | "42883")
+		})
+	}
+
+	/// Say that the statement `sql` failed: the statement (its placeholders, never its values) and
+	/// what PostgreSQL said. A request that ran out of statements is the client's doing and is not
+	/// logged once for each statement it asked for.
+	///
+	/// What a client sent is not an error of the service, and is logged where an operator asks for
+	/// detail: at `debug`, because the client has the message already. A failure that is the
+	/// service's or the database's (a timeout, a missing relation, a connection that broke) is an
+	/// `error`. The message of PostgreSQL quotes the client's value, line breaks included, and a
+	/// statement holds names from the catalog, so both are written escaped: nothing a client or a
+	/// table's name holds can write a line of its own into the log.
+	fn log(&self, sql: &str) {
+		if !matches!(self, Self::Postgres(_)) {
+			return;
+		}
+		let message = self.detail();
+		if self.caused_by_client() {
+			tracing::debug!(sql = ?sql, error = ?message, "Statement refused for a value of the request");
+		} else {
+			tracing::error!(sql = ?sql, error = ?message, "Statement failed");
+		}
+	}
+}
+
+/// The result of the statement `sql`, said once if it failed: this is where every statement of
+/// every resolver passes, so that none has to log, and none can forget to.
+fn logged<T>(sql: &str, result: Result<T, Error>) -> Result<T, Error> {
+	if let Err(error) = &result {
+		error.log(sql);
+	}
+	result
+}
+
 impl std::fmt::Display for Error {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		match self {
@@ -316,14 +384,17 @@ impl RequestClient {
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<Vec<tokio_postgres::Row>, Error> {
 		self.begin(sql, params)?;
-		Ok(match &self.source {
-			Source::Held { pool, held, .. } =>
-				Self::connection(pool, held).await?.query(sql, params).await?,
-			Source::Pooled { pool, gate } => {
-				let (_permit, lease) = Self::lease(pool, gate).await?;
-				lease.query(sql, params).await?
-			},
-		})
+		let rows = async {
+			Ok(match &self.source {
+				Source::Held { pool, held, .. } =>
+					Self::connection(pool, held).await?.query(sql, params).await?,
+				Source::Pooled { pool, gate } => {
+					let (_permit, lease) = Self::lease(pool, gate).await?;
+					lease.query(sql, params).await?
+				},
+			})
+		};
+		logged(sql, rows.await)
 	}
 
 	/// Execute a query expecting exactly one row.
@@ -333,14 +404,17 @@ impl RequestClient {
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<tokio_postgres::Row, Error> {
 		self.begin(sql, params)?;
-		Ok(match &self.source {
-			Source::Held { pool, held, .. } =>
-				Self::connection(pool, held).await?.query_one(sql, params).await?,
-			Source::Pooled { pool, gate } => {
-				let (_permit, lease) = Self::lease(pool, gate).await?;
-				lease.query_one(sql, params).await?
-			},
-		})
+		let rows = async {
+			Ok(match &self.source {
+				Source::Held { pool, held, .. } =>
+					Self::connection(pool, held).await?.query_one(sql, params).await?,
+				Source::Pooled { pool, gate } => {
+					let (_permit, lease) = Self::lease(pool, gate).await?;
+					lease.query_one(sql, params).await?
+				},
+			})
+		};
+		logged(sql, rows.await)
 	}
 
 	/// Execute a query expecting zero or one row.
@@ -351,14 +425,17 @@ impl RequestClient {
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<Option<tokio_postgres::Row>, Error> {
 		self.begin(sql, params)?;
-		Ok(match &self.source {
-			Source::Held { pool, held, .. } =>
-				Self::connection(pool, held).await?.query_opt(sql, params).await?,
-			Source::Pooled { pool, gate } => {
-				let (_permit, lease) = Self::lease(pool, gate).await?;
-				lease.query_opt(sql, params).await?
-			},
-		})
+		let rows = async {
+			Ok(match &self.source {
+				Source::Held { pool, held, .. } =>
+					Self::connection(pool, held).await?.query_opt(sql, params).await?,
+				Source::Pooled { pool, gate } => {
+					let (_permit, lease) = Self::lease(pool, gate).await?;
+					lease.query_opt(sql, params).await?
+				},
+			})
+		};
+		logged(sql, rows.await)
 	}
 }
 

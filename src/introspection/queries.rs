@@ -37,10 +37,13 @@ fn field<'a, T: FromSql<'a>>(row: &'a Row, name: &str) -> Result<T> {
 }
 
 /// The comment of a catalog row. A comment that cannot be read (text that is not UTF-8) is no
-/// comment, with a warning: it only holds tags, and one object is not worth the whole schema.
-fn comment_of(row: &Row, what: &str) -> Option<String> {
+/// comment, with a warning when `log` says so: it only holds tags, and one object is not worth the
+/// whole schema. A health check that reads the list every second does not log.
+fn comment_of(row: &Row, what: &str, log: bool) -> Option<String> {
 	row.try_get::<_, Option<String>>("comment").unwrap_or_else(|e| {
-		warn!(object = what, error = %e, "A comment cannot be read — it is ignored");
+		if log {
+			warn!(object = ?what, error = ?e.to_string(), "A comment cannot be read — it is ignored");
+		}
 		None
 	})
 }
@@ -113,7 +116,7 @@ async fn list_tables(
 	let mut listed = Vec::new();
 	for r in &rows {
 		let name: String = field(r, "relname")?;
-		let comment = comment_of(r, &name);
+		let comment = comment_of(r, &name, log);
 		let tags = comment.as_deref().map(Tags::parse).unwrap_or_default();
 		let omit =
 			if log { Omit::of(&tags, format_args!("table {name}")) } else { Omit::parse(&tags) };
@@ -124,7 +127,7 @@ async fn list_tables(
 		let Some(readable) = field::<Option<bool>>(r, "readable")? else { continue };
 		if !readable {
 			if log {
-				warn!(table = %name, "The database role cannot SELECT from the table — it is not exposed");
+				warn!(table = ?name, "The database role cannot SELECT from the table — it is not exposed");
 			}
 			continue;
 		}
@@ -179,7 +182,7 @@ async fn introspect_schema(
 	debug!(schema, table_count = listed.len(), "Introspecting tables");
 	for table in listed.iter().filter(|t| t.tags.has("name")) {
 		warn!(
-			table = %table.name,
+			table = ?table.name,
 			"@name on a table is not supported — its GraphQL names are made from the database \
 			 name, so they differ from the reference service's"
 		);
@@ -214,8 +217,8 @@ async fn introspect_schema(
 				ConstraintKind::Foreign { foreign_table, foreign_columns } => {
 					if constraint.columns.len() != 1 || foreign_columns.len() != 1 {
 						warn!(
-							table = %table.name,
-							constraint = %constraint.name,
+							table = ?table.name,
+							constraint = ?constraint.name,
 							"Composite foreign key — skipping the relation: relations join on \
 							 one column"
 						);
@@ -333,8 +336,8 @@ fn declared_key_exists(columns: &[ColumnInfo], key: &[String], table: &str, tag:
 	if key.is_empty() || !missing.is_empty() {
 		warn!(
 			table,
-			declaration = %format!("{tag} {}", key.join(",")),
-			missing = %missing.join(","),
+			declaration = ?format!("{tag} {}", key.join(",")),
+			missing = ?missing.join(","),
 			"A key declared in the table's comment names a column the table does not have — ignored"
 		);
 		return false;
@@ -352,11 +355,11 @@ fn admit_tables(tables: Vec<TableInfo>) -> Vec<TableInfo> {
 		.into_iter()
 		.filter(|table| {
 			if !table_has_valid_names(&table.name) {
-				warn!(table = %table.name, "The table's GraphQL names are not valid — the table is not exposed");
+				warn!(table = ?table.name, "The table's GraphQL names are not valid — the table is not exposed");
 				return false;
 			}
 			if table.columns.is_empty() && table.primary_keys.is_empty() {
-				warn!(table = %table.name, "The table has no column the schema can show — the table is not exposed");
+				warn!(table = ?table.name, "The table has no column the schema can show — the table is not exposed");
 				return false;
 			}
 			true
@@ -375,8 +378,8 @@ fn admit_enums(enums: Vec<EnumInfo>) -> Vec<EnumInfo> {
 		.filter(|e| {
 			if !is_graphql_name(&e.display_name) {
 				warn!(
-					r#type = %e.pg_type_name,
-					name = %e.display_name,
+					r#type = ?e.pg_type_name,
+					name = ?e.display_name,
 					"The enum's GraphQL name is not valid — its columns are read as text"
 				);
 				return false;
@@ -384,8 +387,8 @@ fn admit_enums(enums: Vec<EnumInfo>) -> Vec<EnumInfo> {
 			let invalid = e.values.iter().find(|v| !is_enum_value_name(v));
 			if let Some(label) = invalid {
 				warn!(
-					r#type = %e.pg_type_name,
-					label = %label,
+					r#type = ?e.pg_type_name,
+					label = ?label,
 					"A label of the enum is not a GraphQL name — its columns are read as text"
 				);
 				return false;
@@ -424,9 +427,9 @@ fn drop_unusable_foreign_keys(tables: &mut [TableInfo]) {
 		table.foreign_keys.retain(|fk| {
 			let Some(foreign) = known.get(&fk.foreign_table) else {
 				warn!(
-					table = %own.name,
-					column = %fk.column,
-					foreign_table = %fk.foreign_table,
+					table = ?own.name,
+					column = ?fk.column,
+					foreign_table = ?fk.foreign_table,
 					"Foreign key references a table that is not exposed (it does not exist in \
 					 this schema, is omitted, or cannot be read) — skipping the relation. Check \
 					 for a stale @foreignKey smart tag left behind by an entity rename or \
@@ -437,10 +440,10 @@ fn drop_unusable_foreign_keys(tables: &mut [TableInfo]) {
 			let usable = usable(&own, &fk.column) && usable(foreign, &fk.foreign_column);
 			if !usable {
 				warn!(
-					table = %own.name,
-					column = %fk.column,
-					foreign_table = %fk.foreign_table,
-					foreign_column = %fk.foreign_column,
+					table = ?own.name,
+					column = ?fk.column,
+					foreign_table = ?fk.foreign_table,
+					foreign_column = ?fk.foreign_column,
 					"Foreign key uses a column that does not exist or is omitted — skipping the \
 					 relation."
 				);
@@ -491,7 +494,7 @@ async fn introspect_search_functions(
 	for r in &rows {
 		let pg_name: String = field(r, "func_name")?;
 		let returns_table: String = field(r, "return_table")?;
-		let Some(comment) = comment_of(r, &pg_name) else { continue };
+		let Some(comment) = comment_of(r, &pg_name, true) else { continue };
 
 		// The function is exposed under the camel-cased `@name`.
 		let tags = Tags::parse(&comment);
@@ -501,7 +504,7 @@ async fn introspect_search_functions(
 		let Some(name) = tags.value("name") else { continue };
 		let graphql_name = search_field_name(name.trim());
 		if !is_graphql_name(&graphql_name) {
-			warn!(function = %pg_name, name = %graphql_name, "The search field's name is not a GraphQL name — the function is not served");
+			warn!(function = ?pg_name, name = ?graphql_name, "The search field's name is not a GraphQL name — the function is not served");
 			continue;
 		}
 		functions.push(SearchFunction { pg_name, graphql_name, returns_table });
@@ -537,7 +540,7 @@ async fn introspect_enums(client: &tokio_postgres::Client, schema: &str) -> Resu
 	let mut enums = Vec::new();
 	for r in &rows {
 		let pg_type_name: String = field(r, "type_name")?;
-		let comment = comment_of(r, &pg_type_name);
+		let comment = comment_of(r, &pg_type_name, true);
 		let values: Vec<String> = field(r, "values")?;
 
 		// `@enumName` names the type outright; `@name` replaces the database name that the
@@ -626,21 +629,21 @@ async fn fetch_columns(
 		let udt_name: String = field(r, "udt_name")?;
 		let table_name: String = field(r, "table_name")?;
 		let column_name: String = field(r, "column_name")?;
-		let comment = comment_of(r, &format!("{table_name}.{column_name}"));
+		let comment = comment_of(r, &format!("{table_name}.{column_name}"), true);
 		let tags = comment.as_deref().map(Tags::parse).unwrap_or_default();
 		if tags.has("name") {
 			warn!(
-				table = %table_name,
-				column = %column_name,
+				table = ?table_name,
+				column = ?column_name,
 				"@name on a column is not supported — its GraphQL names are made from the \
 				 database name, so they differ from the reference service's"
 			);
 		}
 		if field::<bool>(r, "is_domain")? {
 			warn!(
-				table = %table_name,
-				column = %column_name,
-				domain = %field::<String>(r, "type_name")?,
+				table = ?table_name,
+				column = ?column_name,
+				domain = ?field::<String>(r, "type_name")?,
 				"Domain type — exposed as the type it is based on; the reference service names a \
 				 scalar after the domain"
 			);
@@ -658,8 +661,8 @@ async fn fetch_columns(
 		// would be a JSON object in a `String` field that cannot hold it.
 		if field::<bool>(r, "is_composite")? {
 			warn!(
-				table = %table_name,
-				column = %column_name,
+				table = ?table_name,
+				column = ?column_name,
 				"Composite type — the column is not exposed"
 			);
 			omit.read = true;
@@ -741,7 +744,7 @@ async fn fetch_constraints(
 	let mut by_table: HashMap<String, Vec<Constraint>> = HashMap::new();
 	for r in &rows {
 		let name: String = field(r, "name")?;
-		let comment = comment_of(r, &name);
+		let comment = comment_of(r, &name, true);
 		let smart_tags = comment
 			.as_deref()
 			.map(|comment| SmartTags::from_comment(comment, &name))

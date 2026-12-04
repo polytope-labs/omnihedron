@@ -18,15 +18,21 @@
 //! The reload task writes it ([`SchemaState::loaded`], [`SchemaState::failed`]) and `/health`
 //! reads it. A reload that fails leaves the schema that was built before in place, so the service
 //! keeps answering; what it must not do is look as if nothing happened. The state says that the
-//! schema is stale and why, and so does the metric `omnihedron_schema_stale`.
+//! schema is stale, since when and after how many attempts, and so does the metric
+//! `omnihedron_schema_stale`. What failed is in the log: `/health` is on the public port, and the
+//! database's own text (a host, a user, a table) is not for whoever asks.
+//!
+//! It also says whether the connection that hears of changes is there. Without it nothing
+//! announces a change, and the schema is only as current as the last reload.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::metrics::{
-	SCHEMA_LAST_RELOAD_TIMESTAMP_SECONDS, SCHEMA_RELOAD_FAILURES_TOTAL, SCHEMA_STALE,
+	SCHEMA_LAST_RELOAD_TIMESTAMP_SECONDS, SCHEMA_LISTENER_CONNECTED, SCHEMA_RELOAD_FAILURES_TOTAL,
+	SCHEMA_STALE,
 };
 
 /// How the schema was last built, and whether a reload since then has failed.
@@ -44,12 +50,40 @@ struct Inner {
 	/// Reloads that succeeded since the service started.
 	reloads: u64,
 	failure: Option<Failure>,
+	/// `None` without hot reload (`--disable-hot-schema`).
+	hot_reload: Option<HotReload>,
 }
 
 struct Failure {
 	since: DateTime<Utc>,
-	error: String,
 	attempts: u64,
+}
+
+struct HotReload {
+	/// Whether the connection that listens for changes is open.
+	listening: bool,
+	/// What the task that reloads waits on.
+	dirty: Arc<Notify>,
+}
+
+/// Whether the connection that hears of changes to the schema is there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListenerStatus {
+	/// `--disable-hot-schema`: nothing listens, by choice.
+	Disabled,
+	Connected,
+	/// It cannot be opened, or was lost: no change is announced until it is open again.
+	Disconnected,
+}
+
+impl ListenerStatus {
+	pub fn as_str(self) -> &'static str {
+		match self {
+			ListenerStatus::Disabled => "disabled",
+			ListenerStatus::Connected => "listening",
+			ListenerStatus::Disconnected => "disconnected",
+		}
+	}
 }
 
 /// A reading of [`SchemaState`].
@@ -60,13 +94,13 @@ pub struct Snapshot {
 	/// included): what `/health` compares with the database's now.
 	pub table_count: usize,
 	pub reloads: u64,
-	/// Why the schema is out of date, when a reload has failed since it was built.
+	/// Whether the schema is out of date because a reload has failed since it was built.
 	pub stale: Option<Staleness>,
+	pub listening: ListenerStatus,
 }
 
 pub struct Staleness {
 	pub since: String,
-	pub error: String,
 	/// How many times a reload has failed in a row.
 	pub attempts: u64,
 }
@@ -81,6 +115,7 @@ impl SchemaState {
 				table_count,
 				reloads: 0,
 				failure: None,
+				hot_reload: None,
 			}),
 			reloaded: watch::channel(0).0,
 		};
@@ -111,17 +146,46 @@ impl SchemaState {
 		self.reloaded.subscribe()
 	}
 
-	/// A reload failed, for `error`: the schema in use is the one built before.
-	pub fn failed(&self, error: &str) {
-		let (loaded_at, stale) = {
+	/// A reload failed: the schema in use is the one built before.
+	pub fn failed(&self) {
+		let loaded_at = {
 			let mut inner = self.lock();
 			let attempts = inner.failure.as_ref().map_or(0, |f| f.attempts) + 1;
 			let since = inner.failure.as_ref().map_or_else(Utc::now, |f| f.since);
-			inner.failure = Some(Failure { since, error: error.to_string(), attempts });
-			(inner.loaded_at, true)
+			inner.failure = Some(Failure { since, attempts });
+			inner.loaded_at
 		};
 		metrics::counter!(SCHEMA_RELOAD_FAILURES_TOTAL).increment(1);
-		self.publish(loaded_at, stale);
+		self.publish(loaded_at, true);
+	}
+
+	/// The task that reloads the schema is running, and waits on `dirty`. The connection that
+	/// listens is not open until [`Self::listening`] says so.
+	pub fn hot_reload(&self, dirty: Arc<Notify>) {
+		self.lock().hot_reload = Some(HotReload { listening: false, dirty });
+		metrics::gauge!(SCHEMA_LISTENER_CONNECTED).set(0.0);
+	}
+
+	/// The connection that listens for changes opened, or was lost.
+	pub fn listening(&self, connected: bool) {
+		if let Some(hot_reload) = self.lock().hot_reload.as_mut() {
+			hot_reload.listening = connected;
+		}
+		metrics::gauge!(SCHEMA_LISTENER_CONNECTED).set(if connected { 1.0 } else { 0.0 });
+	}
+
+	/// The schema is out of date, and nothing announced it (the database has other tables than
+	/// the schema was built from: a migration that sent no notification): have it reloaded. Does
+	/// nothing without hot reload.
+	pub fn out_of_date(&self) {
+		let (loaded_at, dirty) = {
+			let inner = self.lock();
+			(inner.loaded_at, inner.hot_reload.as_ref().map(|h| h.dirty.clone()))
+		};
+		if let Some(dirty) = dirty {
+			self.publish(loaded_at, true);
+			dirty.notify_one();
+		}
 	}
 
 	pub fn snapshot(&self) -> Snapshot {
@@ -130,11 +194,15 @@ impl SchemaState {
 			loaded_at: inner.loaded_at.to_rfc3339(),
 			table_count: inner.table_count,
 			reloads: inner.reloads,
-			stale: inner.failure.as_ref().map(|f| Staleness {
-				since: f.since.to_rfc3339(),
-				error: f.error.clone(),
-				attempts: f.attempts,
-			}),
+			stale: inner
+				.failure
+				.as_ref()
+				.map(|f| Staleness { since: f.since.to_rfc3339(), attempts: f.attempts }),
+			listening: match &inner.hot_reload {
+				None => ListenerStatus::Disabled,
+				Some(h) if h.listening => ListenerStatus::Connected,
+				Some(_) => ListenerStatus::Disconnected,
+			},
 		}
 	}
 
@@ -151,6 +219,8 @@ impl SchemaState {
 
 #[cfg(test)]
 mod tests {
+	use futures_util::FutureExt;
+
 	use super::*;
 
 	/// A failed reload says so, and why, and keeps saying so with the first time it failed, until a
@@ -162,16 +232,16 @@ mod tests {
 		assert!(snapshot.stale.is_none());
 		assert_eq!((snapshot.table_count, snapshot.reloads), (3, 0));
 
-		state.failed("the pool is exhausted");
+		state.failed();
 		let first = state.snapshot();
 		let stale = first.stale.expect("stale");
-		assert_eq!((stale.error.as_str(), stale.attempts), ("the pool is exhausted", 1));
+		assert_eq!(stale.attempts, 1);
 		// What is served is still the schema of 3 tables, built when the service started.
 		assert_eq!((first.table_count, first.loaded_at.as_str()), (3, snapshot.loaded_at.as_str()));
 
-		state.failed("a statement timed out");
+		state.failed();
 		let second = state.snapshot().stale.expect("stale");
-		assert_eq!((second.error.as_str(), second.attempts), ("a statement timed out", 2));
+		assert_eq!(second.attempts, 2);
 		assert_eq!(second.since, stale.since, "stale since the first failure");
 
 		state.loaded(5, true);
@@ -187,13 +257,43 @@ mod tests {
 		let state = SchemaState::new("app".into(), 3);
 		let mut reloads = state.reloads();
 		assert!(!reloads.has_changed().unwrap());
-		state.failed("boom");
+		state.failed();
 		assert!(!reloads.has_changed().unwrap());
 		state.loaded(3, true);
 		assert!(reloads.has_changed().unwrap());
 		reloads.mark_unchanged();
 		state.loaded(3, true);
 		assert!(reloads.has_changed().unwrap());
+	}
+
+	/// Whether the connection that hears of changes is open is in the state, and in a metric once
+	/// there is a task that listens; a reload asked for from outside reaches that task.
+	#[test]
+	fn the_state_knows_whether_the_listener_is_connected() {
+		let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+		let handle = recorder.handle();
+		metrics::with_local_recorder(&recorder, || {
+			let state = SchemaState::new("app".into(), 3);
+			assert_eq!(state.snapshot().listening, ListenerStatus::Disabled);
+			// Without hot reload there is nothing to ask.
+			state.out_of_date();
+			assert!(!handle.render().contains(&format!("{SCHEMA_STALE} 1")));
+
+			let dirty = Arc::new(Notify::new());
+			state.hot_reload(dirty.clone());
+			assert_eq!(state.snapshot().listening, ListenerStatus::Disconnected);
+			assert!(handle.render().contains(&format!("{SCHEMA_LISTENER_CONNECTED} 0")));
+			state.listening(true);
+			assert_eq!(state.snapshot().listening, ListenerStatus::Connected);
+			assert!(handle.render().contains(&format!("{SCHEMA_LISTENER_CONNECTED} 1")));
+			state.listening(false);
+			assert_eq!(state.snapshot().listening, ListenerStatus::Disconnected);
+
+			// The task that waits on `dirty` is woken, and the metric says the schema is stale.
+			state.out_of_date();
+			assert!(dirty.notified().now_or_never().is_some());
+			assert!(handle.render().contains(&format!("{SCHEMA_STALE} 1")));
+		});
 	}
 
 	/// The metric says what `/health` says: 1 while stale, 0 once a reload works, and the failures
@@ -213,8 +313,8 @@ mod tests {
 		metrics::with_local_recorder(&recorder, || {
 			let state = SchemaState::new("app".into(), 3);
 			assert_eq!(line(SCHEMA_STALE), format!("{SCHEMA_STALE} 0"));
-			state.failed("boom");
-			state.failed("boom");
+			state.failed();
+			state.failed();
 			assert_eq!(line(SCHEMA_STALE), format!("{SCHEMA_STALE} 1"));
 			assert_eq!(
 				line(SCHEMA_RELOAD_FAILURES_TOTAL),

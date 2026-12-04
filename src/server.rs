@@ -62,7 +62,7 @@ use tracing::{info, trace};
 
 use crate::{
 	config::Config,
-	hot_reload::SchemaState,
+	hot_reload::{ListenerStatus, SchemaState},
 	pipeline::{
 		apollo::{ApqCache, Ctx, Reply, run_http_query},
 		request::{BODY_LIMIT, BodyError, parse_body, parse_query_string},
@@ -101,12 +101,50 @@ pub struct AppState {
 const HEALTH_TTL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// What `/health` learns from the database: whether it answered, with how many tables, and how
-/// long that took.
+/// long that took. A pool with no free connection did not ask it: that is busy, not down.
 #[derive(Clone, Copy)]
 struct Checked {
 	up: bool,
 	tables: Option<usize>,
+	pool_busy: bool,
 	latency_ms: f64,
+}
+
+/// What asking the database for its tables came to.
+enum Probe {
+	Answered(usize),
+	/// Every connection of the pool is in use, and none came free in time: the database was not
+	/// asked, so nothing is known of it.
+	PoolBusy,
+	/// It did not answer, or a connection to it could not be made.
+	Down,
+}
+
+/// Ask the database how many tables the schema has, with until `deadline` to wait for a pool
+/// connection and for the answer.
+async fn probe_database(
+	pool: &deadpool_postgres::Pool,
+	schema: &str,
+	deadline: tokio::time::Instant,
+) -> Probe {
+	let client = match tokio::time::timeout_at(deadline, pool.get()).await {
+		Ok(Ok(client)) => client,
+		Ok(Err(_)) => return Probe::Down,
+		Err(_) => {
+			// The wait for a connection ran out. When the pool is full every connection is held
+			// by a request; when it is not, a new one could not be made in time.
+			let status = pool.status();
+			return if status.size >= status.max_size { Probe::PoolBusy } else { Probe::Down };
+		},
+	};
+	// Count the same set of tables the schema was built from. Counting every table would never
+	// match: introspection leaves out SubQuery's internal tables.
+	match tokio::time::timeout_at(deadline, crate::introspection::count_tables(&client, schema))
+		.await
+	{
+		Ok(Ok(count)) => Probe::Answered(count),
+		_ => Probe::Down,
+	}
 }
 
 /// The check of the database for `/health`, kept for [`HEALTH_TTL`]. Callers that come while it is
@@ -564,40 +602,37 @@ async fn health_handler(State(state): State<AppState>) -> Response {
 	let reload = schema_state.snapshot();
 
 	// Single DB round-trip: connectivity check + schema staleness detection
-	let Checked { up: db_ok, tables: tables_now, latency_ms: db_latency_ms } = state
+	let Checked { up: db_ok, tables: tables_now, pool_busy, latency_ms: db_latency_ms } = state
 		.database_check
 		.get(|| async {
 			let started = std::time::Instant::now();
-			let found = match tokio::time::timeout(std::time::Duration::from_secs(2), async {
-				let client = state.pool.get().await.map_err(|_| ())?;
-				// Count the same set of tables the schema was built from. Counting
-				// every table would never match: introspection leaves out SubQuery's
-				// internal tables.
-				crate::introspection::count_tables(&client, &schema_state.schema_name)
-					.await
-					.map_err(|_| ())
-			})
-			.await
-			{
-				Ok(Ok(count)) => Some(count),
-				_ => None,
-			};
+			let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+			let found = probe_database(&state.pool, &schema_state.schema_name, deadline).await;
 			Checked {
-				up: found.is_some(),
-				tables: found,
+				up: matches!(found, Probe::Answered(_)),
+				tables: if let Probe::Answered(count) = found { Some(count) } else { None },
+				pool_busy: matches!(found, Probe::PoolBusy),
 				latency_ms: started.elapsed().as_secs_f64() * 1000.0,
 			}
 		})
 		.await;
 
 	// The schema is stale when a reload has failed since it was built, or when the database has
-	// another number of tables than it was built from. Either way, say why.
+	// another number of tables than it was built from. Either way, say why. What failed is not
+	// said: the text of the database's error is in the log, and this is the public port.
 	let stale_reason = match (&reload.stale, tables_now) {
-		(Some(stale), _) => Some(format!("the last reload failed: {}", stale.error)),
-		(None, Some(now)) if now != reload.table_count => Some(format!(
-			"the database has {now} tables and the schema was built from {}",
-			reload.table_count
+		(Some(stale), _) => Some(format!(
+			"the last reload failed ({} attempts since {}); the log has why",
+			stale.attempts, stale.since
 		)),
+		(None, Some(now)) if now != reload.table_count => {
+			// Nothing announced it, and nothing else will: a migration that sent no notification.
+			schema_state.out_of_date();
+			Some(format!(
+				"the database has {now} tables and the schema was built from {}",
+				reload.table_count
+			))
+		},
 		_ => None,
 	};
 	let schema_status = match (&stale_reason, tables_now) {
@@ -606,26 +641,32 @@ async fn health_handler(State(state): State<AppState>) -> Response {
 		(None, None) => "unknown",
 	};
 
-	let overall_status = if !db_ok {
+	// A pool with no free connection is the service at its busiest, not a database that does not
+	// answer: 503 is for a database that is down, which a load balancer should take out of
+	// rotation. A listener that is not connected leaves the service deaf to changes.
+	let deaf = reload.listening == ListenerStatus::Disconnected;
+	let overall_status = if !db_ok && !pool_busy {
 		"unhealthy"
-	} else if schema_status == "stale" {
+	} else if pool_busy || schema_status == "stale" || deaf {
 		"degraded"
 	} else {
 		"healthy"
 	};
 
-	let http_status = if db_ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
+	let http_status =
+		if db_ok || pool_busy { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
 
 	let body = serde_json::json!({
 		"status": overall_status,
 		"checks": {
 			"database": {
-				"status": if db_ok { "up" } else { "down" },
+				"status": if db_ok { "up" } else if pool_busy { "unknown" } else { "down" },
 				"latencyMs": (db_latency_ms * 100.0).round() / 100.0,
 				"pool": {
 					"size": pool_status.size,
 					"available": pool_status.available,
 					"maxSize": pool_status.max_size,
+					"busy": pool_busy,
 				}
 			},
 			"schema": {
@@ -633,6 +674,7 @@ async fn health_handler(State(state): State<AppState>) -> Response {
 				"lastReloadAt": reload.loaded_at,
 				"tableCount": reload.table_count,
 				"reloads": reload.reloads,
+				"listener": reload.listening.as_str(),
 				"staleReason": stale_reason,
 				"staleSince": reload.stale.as_ref().map(|s| &s.since),
 				"failedReloads": reload.stale.as_ref().map(|s| s.attempts),
@@ -931,7 +973,7 @@ mod tests {
 			check.get(|| async {
 				made.fetch_add(1, Ordering::SeqCst);
 				tokio::time::sleep(Duration::from_millis(50)).await;
-				Checked { up: true, tables: Some(3), latency_ms: 50.0 }
+				Checked { up: true, tables: Some(3), pool_busy: false, latency_ms: 50.0 }
 			})
 		};
 		let answers = futures::future::join_all((0..20).map(|_| ask())).await;
@@ -1232,32 +1274,126 @@ mod tests {
 		}
 	}
 
-	/// `/health` says that the schema is stale, and why, when a reload has failed: it does not
-	/// read "current" because the number of tables is what it was.
+	/// `/health` of `router`, with what the database check found (as if it had just asked).
+	async fn health_with(
+		router: Router,
+		state: &AppState,
+		found: Checked,
+	) -> (StatusCode, serde_json::Value) {
+		state.database_check.get(|| async move { found }).await;
+		let request = axum::http::Request::builder().uri("/health").body(Body::empty()).unwrap();
+		let response = router.oneshot(request).await.unwrap();
+		let status = response.status();
+		let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		(status, serde_json::from_slice(&body).unwrap())
+	}
+
+	fn answered(tables: usize) -> Checked {
+		Checked { up: true, tables: Some(tables), pool_busy: false, latency_ms: 1.0 }
+	}
+
+	/// `/health` says that the schema is stale when a reload has failed: it does not read "current"
+	/// because the number of tables is what it was. It says that it failed, since when and after
+	/// how many attempts, and not why: the database's own text (a host, a user, a table) is in the
+	/// log, and this is the public port.
 	#[tokio::test]
 	async fn health_says_when_a_reload_failed() {
 		let (router, state) = app_state(&[]);
-		let health = |router: Router| async move {
-			let request =
-				axum::http::Request::builder().uri("/health").body(Body::empty()).unwrap();
-			let response = router.oneshot(request).await.unwrap();
-			let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-			serde_json::from_slice::<serde_json::Value>(&body).unwrap()
-		};
-		let before = health(router.clone()).await;
+		let (_, before) = health_with(router.clone(), &state, answered(0)).await;
 		assert!(before["checks"]["schema"]["staleReason"].is_null(), "{before}");
 
-		state.schema_state.failed("a statement timed out");
-		let stale = health(router.clone()).await;
+		state.schema_state.failed();
+		let (_, stale) = health_with(router.clone(), &state, answered(0)).await;
 		let schema = &stale["checks"]["schema"];
 		assert_eq!(schema["status"], "stale", "{stale}");
-		assert!(schema["staleReason"].as_str().unwrap().contains("a statement timed out"));
+		let reason = schema["staleReason"].as_str().unwrap();
+		assert!(reason.contains("the last reload failed (1 attempts since "), "{reason}");
 		assert_eq!(schema["failedReloads"], 1);
 		assert!(schema["staleSince"].is_string());
+		assert_eq!(stale["status"], "degraded");
 
 		state.schema_state.loaded(0, true);
-		let current = health(router).await;
+		let (_, current) = health_with(router, &state, answered(0)).await;
 		assert!(current["checks"]["schema"]["staleReason"].is_null(), "{current}");
 		assert_eq!(current["checks"]["schema"]["reloads"], 1);
+	}
+
+	/// A pool with no free connection is a service at its busiest, not a database that does not
+	/// answer: 200 and degraded, with the pool said to be busy. 503 is for a database that is down,
+	/// which a load balancer should take out of rotation.
+	#[tokio::test]
+	async fn a_busy_pool_is_degraded_and_a_database_that_is_down_is_not() {
+		let (router, state) = app_state(&[]);
+		let busy = Checked { up: false, tables: None, pool_busy: true, latency_ms: 2000.0 };
+		let (status, body) = health_with(router.clone(), &state, busy).await;
+		assert_eq!(status, StatusCode::OK, "{body}");
+		assert_eq!(body["status"], "degraded");
+		assert_eq!(body["checks"]["database"]["pool"]["busy"], true);
+		assert_eq!(body["checks"]["database"]["status"], "unknown");
+
+		let (router, state) = app_state(&[]);
+		let down = Checked { up: false, tables: None, pool_busy: false, latency_ms: 2000.0 };
+		let (status, body) = health_with(router, &state, down).await;
+		assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+		assert_eq!(body["status"], "unhealthy");
+		assert_eq!(body["checks"]["database"]["pool"]["busy"], false);
+	}
+
+	/// The check tells a pool whose connections are all held from a database that does not answer:
+	/// the first waits for a connection that does not come, the second cannot make one.
+	#[tokio::test]
+	async fn the_check_tells_a_busy_pool_from_a_database_that_is_down() {
+		let Some(pool) = crate::db::pool::database_pool(1).await else { return };
+		let soon = || tokio::time::Instant::now() + std::time::Duration::from_millis(300);
+		let held = pool.get().await.unwrap();
+		assert!(matches!(probe_database(&pool, "public", soon()).await, Probe::PoolBusy));
+		drop(held);
+		assert!(matches!(probe_database(&pool, "public", soon()).await, Probe::Answered(_)));
+		let unreachable = crate::db::unreachable_pool(1);
+		assert!(matches!(probe_database(&unreachable, "public", soon()).await, Probe::Down));
+	}
+
+	/// Whether the connection that hears of changes is there is in `/health`, and a schema that
+	/// cannot hear is degraded: nothing announces a change to it. Without hot reload nothing
+	/// listens, by choice.
+	#[tokio::test]
+	async fn health_says_whether_the_schema_listener_is_listening() {
+		let (router, state) = app_state(&[]);
+		let (_, body) = health_with(router.clone(), &state, answered(0)).await;
+		assert_eq!(body["checks"]["schema"]["listener"], "disabled", "{body}");
+		assert_eq!(body["status"], "healthy");
+
+		state.schema_state.hot_reload(Default::default());
+		let (_, body) = health_with(router.clone(), &state, answered(0)).await;
+		assert_eq!(body["checks"]["schema"]["listener"], "disconnected", "{body}");
+		assert_eq!(body["status"], "degraded");
+
+		state.schema_state.listening(true);
+		let (_, body) = health_with(router, &state, answered(0)).await;
+		assert_eq!(body["checks"]["schema"]["listener"], "listening", "{body}");
+		assert_eq!(body["status"], "healthy");
+	}
+
+	/// A database with other tables than the schema was built from is stale, and nothing else will
+	/// say so (a migration that sent no notification): `/health` has the schema reloaded.
+	#[tokio::test]
+	async fn a_table_count_that_differs_has_the_schema_reloaded() {
+		let (router, state) = app_state(&[]);
+		let dirty = Arc::new(tokio::sync::Notify::new());
+		state.schema_state.hot_reload(dirty.clone());
+		state.schema_state.listening(true);
+		let (_, body) = health_with(router.clone(), &state, answered(0)).await;
+		assert!(body["checks"]["schema"]["staleReason"].is_null(), "{body}");
+		let waiting = tokio::time::timeout(std::time::Duration::from_millis(50), dirty.notified());
+		assert!(waiting.await.is_err(), "a reload was asked for when nothing differs");
+
+		let (router, state) = app_state(&[]);
+		state.schema_state.hot_reload(dirty.clone());
+		state.schema_state.listening(true);
+		let (_, body) = health_with(router, &state, answered(7)).await;
+		assert_eq!(body["checks"]["schema"]["status"], "stale", "{body}");
+		assert!(body["checks"]["schema"]["staleReason"].as_str().unwrap().contains("7 tables"));
+		let waiting = tokio::time::timeout(std::time::Duration::from_millis(500), dirty.notified());
+		assert!(waiting.await.is_ok(), "no reload was asked for");
 	}
 }

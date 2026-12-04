@@ -65,8 +65,10 @@ impl std::fmt::Display for Owner {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		match self {
 			Owner::Builtin => f.write_str("a built-in type"),
-			Owner::Enum(name) => write!(f, "enum `{name}`"),
-			Owner::Table(name) => write!(f, "table `{name}`"),
+			// A name comes from the catalog, and the log is not the place for a line break or an
+			// escape sequence in it.
+			Owner::Enum(name) => write!(f, "enum `{}`", name.escape_debug()),
+			Owner::Table(name) => write!(f, "table `{}`", name.escape_debug()),
 		}
 	}
 }

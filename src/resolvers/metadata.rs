@@ -247,7 +247,7 @@ async fn read_metadata(
 			.map_err(|e| {
 				async_graphql::Error::new(format!(
 					"Unable to estimate table row count: {}",
-					super::pg_error_detail(&e)
+					e.detail()
 				))
 			})?;
 		// `reltuples::bigint` reaches JavaScript as text, which the `Int` field then converts. The
@@ -350,7 +350,7 @@ pub async fn resolve_metadata(
 		Some(chain_id) => chain_metadata_table(client, schema, chain_id).await?,
 		None => default_table,
 	};
-	debug!(table = %table, "Fetching metadata from table");
+	debug!(table = ?table, "Fetching metadata from table");
 
 	let exposed = exposed_tables(ctx)?;
 	let estimates_for = ctx.look_ahead().field("rowCountEstimate").exists().then_some(&exposed[..]);
@@ -455,9 +455,7 @@ pub async fn historical_arg_name(
 			&[],
 		)
 		.await
-		.map_err(|e| {
-			anyhow::anyhow!("The history mode cannot be read: {}", super::pg_error_detail(&e))
-		})?;
+		.map_err(|e| anyhow::anyhow!("The history mode cannot be read: {}", e.detail()))?;
 	// A value that cannot be read is not "no value": the schema would have the wrong argument.
 	let mode = rows
 		.first()

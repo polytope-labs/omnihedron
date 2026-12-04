@@ -48,7 +48,7 @@ use crate::{
 		notifier::{Event, Notice, Notifier},
 	},
 	introspection::TableInfo,
-	resolvers::statement_failed,
+	resolvers::pg_to_gql_error,
 	schema::{
 		inflector::{table_to_connection_field, table_to_type_name},
 		registry::{Owner, Types, warn_later},
@@ -80,7 +80,7 @@ pub fn register_subscriptions(tables: &[TableInfo], cfg: Arc<Config>, mut builde
 		if !seen_fields.insert(field_name.clone()) {
 			// Said by the last pass of the build only, as the other warnings are.
 			warn_later(move || {
-				tracing::warn!(field = %field_name, "Duplicate subscription field name — skipping");
+				tracing::warn!(field = ?field_name, "Duplicate subscription field name — skipping");
 			});
 			continue;
 		}
@@ -250,7 +250,7 @@ async fn fetch_entity(
 	let params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
 		params.iter().map(|p| p as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
 	let start = std::time::Instant::now();
-	let rows = client.query(&sql, &params).await.map_err(|e| statement_failed(&sql, e))?;
+	let rows = client.query(&sql, &params).await.map_err(pg_to_gql_error)?;
 	crate::metrics::record_sql_query("select", start.elapsed().as_secs_f64());
 	Ok(rows.first().map(row_to_json))
 }

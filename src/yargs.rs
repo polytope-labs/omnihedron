@@ -93,11 +93,28 @@ pub fn normalize(
 	args: &[String],
 	env: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<String> {
-	let Some((program, rest)) = args.split_first() else { return Vec::new() };
+	read(command, args, env).0
+}
+
+/// The options yargs ignores because nobody defined them (`--bogus`, `--no-bogus`, `-z`), as they
+/// were written. Ignoring them is what the TypeScript service does, and so a misspelt flag
+/// (`--unsfae`) takes no effect and says nothing there: the caller can say so.
+pub fn ignored_flags(command: &clap::Command, args: &[String]) -> Vec<String> {
+	read(command, args, &|_| None).1
+}
+
+/// [`normalize`], and the options it ignored.
+fn read(
+	command: &clap::Command,
+	args: &[String],
+	env: &dyn Fn(&str) -> Option<String>,
+) -> (Vec<String>, Vec<String>) {
+	let Some((program, rest)) = args.split_first() else { return (Vec::new(), Vec::new()) };
 	// A subcommand has its own options, and clap alone is right about them.
 	if rest.first().is_some_and(|a| a == "healthcheck") {
-		return args.to_vec();
+		return (args.to_vec(), Vec::new());
 	}
+	let mut ignored: Vec<String> = Vec::new();
 	let table = options(command);
 	let find = |name: &str| -> Option<&Opt> {
 		let name = if table.iter().any(|(o, a)| o.long == name || a.iter().any(|x| x == name)) {
@@ -174,9 +191,12 @@ pub fn normalize(
 					// No value at all leaves the option as it was.
 					_ => {},
 				}
-			} else if inline.is_none() && rest.get(i).is_some_and(|next| is_value(next)) {
-				// An option nobody defined takes the word after it, if that is not an option.
-				i += 1;
+			} else {
+				ignored.push(format!("--{name}"));
+				if inline.is_none() && rest.get(i).is_some_and(|next| is_value(next)) {
+					// An option nobody defined takes the word after it, if that is not an option.
+					i += 1;
+				}
 			}
 		} else if word.len() > 1 &&
 			word.starts_with('-') &&
@@ -184,6 +204,7 @@ pub fn normalize(
 		{
 			let letter = word[1..].chars().next();
 			let Some(opt) = table.iter().map(|(o, _)| o).find(|o| o.short == letter) else {
+				ignored.extend(letter.map(|letter| format!("-{letter}")));
 				continue;
 			};
 			let attached = word[1 + letter.map_or(0, char::len_utf8)..].trim_start_matches('=');
@@ -214,7 +235,7 @@ pub fn normalize(
 	let mut out = vec![program.clone()];
 	out.extend(given.order.iter().map(|long| format!("--{long}={}", given.values[long])));
 	out.extend(passthrough);
-	out
+	(out, ignored)
 }
 
 /// JavaScript's `Number(text)`, which is what yargs applies to a numeric option: `1e3`, `0x10`
@@ -302,6 +323,28 @@ mod tests {
 		let env: HashMap<String, String> =
 			env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
 		normalize(&command(), &args, &|k| env.get(k).cloned())
+	}
+
+	/// What yargs ignores is reported, and what it understands is not: a misspelt flag takes no
+	/// effect, and `--unsafe 0` is `--unsafe` and a word that is no flag (the recorded answer of
+	/// the TypeScript service: `unsafe` true, `_` holding the word).
+	#[test]
+	fn the_options_yargs_ignores_are_reported() {
+		let ignored = |args: &[&str]| {
+			let args: Vec<String> =
+				std::iter::once("t").chain(args.iter().copied()).map(Into::into).collect();
+			ignored_flags(&command(), &args)
+		};
+		assert_eq!(ignored(&["--name", "app", "--unsfae"]), ["--unsfae"]);
+		assert_eq!(
+			ignored(&["--bogus=1", "-z", "--no-bogus", "--unsafe", "0", "--bogus", "5"]),
+			["--bogus", "-z", "--no-bogus", "--bogus"]
+		);
+		assert!(
+			ignored(&["--unsafe", "--queryLimit", "5", "--no-aggregate", "-n", "x"]).is_empty()
+		);
+		assert!(ignored(&["--unsafe", "0"]).is_empty());
+		assert_eq!(run(&["--unsafe", "0"], &[]), ["t", "--unsafe=true"]);
 	}
 
 	#[test]

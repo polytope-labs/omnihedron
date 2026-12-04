@@ -81,8 +81,8 @@ impl FieldNames {
 		let (owner, field) = (self.owner.clone(), name.to_string());
 		warn_later(move || {
 			warn!(
-				graphql_type = %owner,
-				field = %field,
+				graphql_type = ?owner,
+				field = ?field,
 				"Duplicate GraphQL field name — skipping the later definition. Check for stale \
 				 tables left behind by an entity rename, or two relations that inflect to the \
 				 same name."
@@ -147,11 +147,11 @@ fn leave_out(
 			continue;
 		}
 		warn!(
-			name = %clash.name,
+			name = ?clash.name,
 			also = %clash.first,
 			"{} is not exposed: its type `{}` is already the name of {}",
 			clash.later,
-			clash.name,
+			clash.name.escape_debug(),
 			clash.first
 		);
 		match &clash.later {
@@ -321,8 +321,8 @@ fn assemble(
 				let (table, field) = (table.name.clone(), lookup.field.clone());
 				warn_later(move || {
 					warn!(
-						table = %table,
-						field = %field,
+						table = ?table,
+						field = ?field,
 						"A key column has the name of the historical argument — the lookup is not \
 						 exposed"
 					);

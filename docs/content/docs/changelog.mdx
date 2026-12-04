@@ -382,9 +382,32 @@ Limits on one request
   connection: the client has the message. A failure that is the service's or the database's still
   is an `error`. What the log is given from a request (the message of PostgreSQL, which quotes the
   value, the query of `--query-explain`) is written escaped, so a line break or an escape
-  character in it cannot forge a line of the log.
+  character in it cannot forge a line of the log. The statement that failed is logged in the one
+  place every statement passes, whichever resolver ran it (the aggregates, a one-to-one relation,
+  `_metadata` and a `nodeId` lookup logged nothing, or the client's text at `warn`), and the names
+  that the catalog holds (a table, a column, a tag) are written escaped too.
 - `GET /health` reads the database once a second at most, however often it is asked. Every call
-  took a pool connection and ran a catalog query, for anyone who asked.
+  took a pool connection and ran a catalog query, for anyone who asked. It says that a reload
+  failed, since when and after how many attempts, and not why: it published the text of the
+  database's error on the public port, which is in the log. A pool with no free connection is
+  `degraded` with HTTP 200 and `pool.busy`, not a database that is down (503), which a load
+  balancer read as a dead instance when the service was busiest. Whether the connection that
+  listens for schema changes is open is in `checks.schema.listener` and in
+  `omnihedron_schema_listener_connected`; a rebuild that failed is tried again while it is down,
+  and a database with other tables than the schema was built from has the schema reloaded.
+- The settings that every session sets in its start-up options (read-only, the statement
+  timeout, `IntervalStyle`, `DateStyle`, `bytea_output`, `extra_float_digits`) are read back once at
+  start, and the service refuses to start when they did not take effect, with a message that says
+  why: PgBouncer in transaction mode drops the `options` start-up parameter that carries them, and
+  the service was then writable, without a statement timeout and reading values in the database's
+  style, without a word.
+- The recorder of the metrics folds the samples of its histograms into summaries every 5 s. Only a
+  scrape did, so a service that nobody scraped kept 8 bytes for each statement and each request for
+  ever.
+- The service says at start which limits are in effect (`Limits in effect`: unsafe mode, page size,
+  timeouts, depth, complexity, alias and batch limits, pool size, requests in flight), and warns of
+  a command-line flag nobody defined, which is ignored as the TypeScript service ignores it, so a
+  misspelt `--unsfae` is not taken for `--unsafe` being off in silence.
 - Comments that said what the code does not do are fixed, and code that nothing used is gone: the
   `is_numeric` flag of the type map, two functions of `introspection::types`, and a function of
   the filter builder that only the tests called.
