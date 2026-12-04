@@ -107,6 +107,18 @@ async fn a_hidden_column_is_in_no_type_field_argument_or_value_of_the_schema() {
 		if ["_id", "_blockRange", "_block_range"].contains(&name.as_str()) {
 			leaks.push(format!("{name} (an internal column)"));
 		}
+		// `_id` inside a value is `…id…` once the underscores are gone, which is also what the key
+		// `id` of a related table looks like: the check above cannot tell them apart. A hidden
+		// column leaves a doubled underscore after the name of an aggregate
+		// (`PARTS_DISTINCT_COUNT__ID_ASC`, where `id` is `…_COUNT_ID_ASC`), or a third one after
+		// the `__` that leads a related column (`…_BY_PARENT_ID___ID_ASC`).
+		let aggregates = ["COUNT", "SUM", "MIN", "MAX", "AVERAGE", "SAMPLE", "POPULATION"];
+		if name.contains("___ID") ||
+			aggregates.iter().any(|spec| name.contains(&format!("{spec}__ID"))) ||
+			name.contains("BLOCK_RANGE")
+		{
+			leaks.push(format!("{name} (an internal column inside a name)"));
+		}
 	}
 	assert!(leaks.is_empty(), "the schema names hidden columns: {leaks:#?}");
 }

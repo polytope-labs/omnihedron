@@ -1189,6 +1189,32 @@ async fn f15_relation_aggregates() {
 	}
 
 	let Some(edge) = edge() else { return };
+	// A child table without history reads the same rows in both services, and `distinctCount` was
+	// not changed: they must agree on every operator, with the reference itself.
+	for (name, filter) in [
+		(
+			"children distinct note",
+			r#"{children: {aggregates: {distinctCount: {note: {equalTo: "2"}}}}}"#,
+		),
+		(
+			"children distinct id",
+			r#"{children: {aggregates: {distinctCount: {id: {greaterThan: "1"}}}}}"#,
+		),
+		(
+			"children distinct none",
+			r#"{children: {aggregates: {distinctCount: {id: {equalTo: "0"}}}}}"#,
+		),
+		(
+			"children distinct in",
+			r#"{children: {aggregates: {distinctCount: {id: {in: ["1", "2"]}}}}}"#,
+		),
+		(
+			"children filtered",
+			r#"{children: {aggregates: {filter: {note: {includes: "a"}}, distinctCount: {id: {equalTo: "1"}}}}}"#,
+		),
+	] {
+		edge.same(name, &list("plainParents", filter)).await;
+	}
 	// Every aggregate, typed as PostGraphile types it: sums and counts are strings, minimums keep
 	// the column's type. The services differ twice here, by intent. `items` is a table with
 	// history, and the plugin counts every version of a child where this service counts those at

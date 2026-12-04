@@ -659,6 +659,29 @@ mod tests {
 		scratch.remove().await;
 	}
 
+	/// A set with no key and an `orderBy` has no cursor that says where a row is among the others:
+	/// `after` is refused with the reason, as PostGraphile does, and not read as a position of
+	/// another ordering.
+	#[tokio::test]
+	async fn after_on_a_keyless_set_with_an_order_by_is_refused() {
+		use crate::schema::testing::Scratch;
+		let ddl = "CREATE TABLE {s}.logs (id text, n int); \
+			INSERT INTO {s}.logs VALUES ('a', 1), ('a', 2), ('b', 3);";
+		let Some(scratch) = Scratch::create("keylessorder", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+		let first = scratch
+			.query(&schema, "{ logs(orderBy: [ID_ASC], first: 1) { pageInfo { endCursor } } }")
+			.await;
+		let cursor = first["data"]["logs"]["pageInfo"]["endCursor"].as_str().expect("a cursor");
+		let after = format!(
+			"{{ logs(orderBy: [ID_ASC], first: 1, after: \"{cursor}\") {{ nodes {{ n }} }} }}"
+		);
+		let answer = scratch.query(&schema, &after).await;
+		let message = answer["errors"][0]["message"].as_str().expect("an error");
+		assert!(message.contains("The order supplied is not unique"), "{answer}");
+		scratch.remove().await;
+	}
+
 	/// A table without a primary key that has a unique key on columns that cannot be NULL is
 	/// ordered and paged by it: the rows of a walk are the rows of the table, whatever order they
 	/// are stored in. One whose unique column can be NULL, and a view, have no such key, and their
