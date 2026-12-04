@@ -42,6 +42,8 @@ pub struct SchemaState {
 	inner: Mutex<Inner>,
 	/// The number of reloads that succeeded, for what must end when the schema is replaced.
 	reloaded: watch::Sender<u64>,
+	/// Whether requests read another host than the schema was read on (`DB_HOST_READ`).
+	replica: bool,
 }
 
 struct Inner {
@@ -118,9 +120,24 @@ impl SchemaState {
 				hot_reload: None,
 			}),
 			reloaded: watch::channel(0).0,
+			replica: false,
 		};
 		state.publish(Utc::now(), false);
 		state
+	}
+
+	/// Requests read a replica, and the schema is read on the primary. The tables `/health`
+	/// counts where requests read are then not the ones the schema was built from: while the
+	/// replica is behind they differ, and a reload, which reads the primary, changes nothing.
+	pub fn with_replica(mut self) -> Self {
+		self.replica = true;
+		self
+	}
+
+	/// Whether the number of tables requests see says anything about the schema: see
+	/// [`Self::with_replica`].
+	pub fn counts_its_own_tables(&self) -> bool {
+		!self.replica
 	}
 
 	/// A reload read `table_count` tables, and the schema in use is the one built from what it

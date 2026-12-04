@@ -50,7 +50,7 @@ omnihedron takes the same command line and environment as the TypeScript `@subql
 
 ### Fixed limits
 
-These bound the cost of one request. They apply in `--unsafe` mode too. Each is far above anything a client application sends, so none has a flag. A request over a limit of its document or its arguments is refused with the message shown, before any statement runs. The limits on what a request does while it runs (groups, statements, argument values resolved, field errors, time) end it, or the field that passed them, at that point.
+These bound the cost of one request. They apply in `--unsafe` mode too. Each is far above anything a client application sends, so none has a flag. A request over a limit of its document (nesting, depth, selections, argument values) is refused with the message shown, before anything runs. The other limits end the request, or the field that passed them, when they are reached.
 
 | Limit | Value | Message |
 |---|---|---|
@@ -166,7 +166,7 @@ These four variables have no prefix. The TypeScript service reads them, and so d
 | `DB_DATABASE` | `PGDATABASE` | the user name | Database name |
 | `DB_HOST_READ` | | — | Read replica host |
 
-When `DB_HOST_READ` is set and subscriptions are off, queries go to the replica. With `--subscription`, every connection goes to `DB_HOST`. The schema listener always connects to `DB_HOST`, and so does the reading of the schema, at start-up and on every reload: a replica may not have replayed the change that was announced yet. Both must answer when the service starts.
+When `DB_HOST_READ` is set and subscriptions are off, queries go to the replica. With `--subscription`, every connection goes to `DB_HOST`. The schema listener always connects to `DB_HOST`, and so does the reading of the schema, at start-up and on every reload: a replica may not have replayed the change that was announced yet. When the replica is used, both hosts must answer when the service starts, and `/health` does not compare the replica's number of tables with the schema's.
 
 ### Database sessions
 

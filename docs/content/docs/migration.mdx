@@ -308,7 +308,7 @@ Here the TypeScript service has a defect that omnihedron does not copy.
 |---|---|---|
 | Text of a validation or syntax error | graphql-js wording | async-graphql wording. Both answer HTTP 400 with the same `extensions.code`. |
 | A filter value of the wrong shape, such as `filter: {name: "Bob"}` | Rejected while validating: HTTP 400 | Rejected while executing: HTTP 200, the root field is `null`, same message |
-| A variable declared with another type than the argument it is used for, such as `$id: ID!` for a `String!` argument | Rejected while validating: HTTP 400 | Accepted when the value fits the argument's type. A value that does not fit is rejected, HTTP 400. |
+| A variable declared with another type than the argument it is used for, such as `$id: ID!` for a `String!` argument | Rejected while validating: HTTP 400 | Accepted: the type a variable is declared with is not compared with the type of the place it is used in. |
 | A NULL element inside an array of enums, intervals, points or ranges | Returned as `null` | Cannot be returned as `null`. This is a limit of async-graphql's dynamic schema. |
 | Several non-null sibling fields fail together | Reports the first | Reports each |
 | `ETag` and `304 Not Modified` | Supported by Express | Not supported |

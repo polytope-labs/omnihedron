@@ -622,7 +622,7 @@ async fn health_handler(State(state): State<AppState>) -> Response {
 			"the last reload failed ({} attempts since {}); the log has why",
 			stale.attempts, stale.since
 		)),
-		(None, Some(now)) if now != reload.table_count => {
+		(None, Some(now)) if now != reload.table_count && schema_state.counts_its_own_tables() => {
 			// Nothing announced it, and nothing else will: a migration that sent no notification.
 			schema_state.out_of_date();
 			Some(format!(
@@ -1398,5 +1398,16 @@ mod tests {
 		assert!(body["checks"]["schema"]["staleReason"].as_str().unwrap().contains("7 tables"));
 		let waiting = tokio::time::timeout(std::time::Duration::from_millis(500), dirty.notified());
 		assert!(waiting.await.is_ok(), "no reload was asked for");
+
+		// With a replica the count is the replica's, and the schema is the primary's: while the
+		// replica is behind they differ, and a reload would read the primary and find nothing.
+		let (_, mut state) = app_state(&[]);
+		state.schema_state = Arc::new(SchemaState::new("t".into(), 0).with_replica());
+		state.schema_state.hot_reload(dirty.clone());
+		state.schema_state.listening(true);
+		let (_, body) = health_with(build_router(state.clone()), &state, answered(7)).await;
+		assert_eq!(body["checks"]["schema"]["status"], "current", "{body}");
+		let waiting = tokio::time::timeout(std::time::Duration::from_millis(50), dirty.notified());
+		assert!(waiting.await.is_err(), "a reload was asked for by the count of a replica");
 	}
 }

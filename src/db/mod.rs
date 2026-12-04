@@ -188,8 +188,10 @@ pub struct RequestClient {
 	/// [`Self::counting_on`].
 	statements: Arc<AtomicUsize>,
 	limit: usize,
-	/// The statements that failed, of which the first [`MAX_LOGGED_FAILURES`] are logged.
+	/// The statements that failed, and the ones refused for a value of the request: of each, the
+	/// first [`MAX_LOGGED_FAILURES`] are logged.
 	failures: AtomicUsize,
+	refused: AtomicUsize,
 	/// `--query-explain`: log every statement before it runs.
 	explain: bool,
 }
@@ -331,20 +333,19 @@ impl Drop for Lease {
 /// abandoned one has ended. A connection that does not answer in time, or fails, is closed
 /// instead.
 ///
-/// So is one that was abandoned while it prepared a statement: the server may hold a statement
-/// that nothing names. `DEALLOCATE ALL` would drop it, and with it the statements the driver keeps
-/// to look up types, which it would go on using. Preparing is short, so the backend ends at once.
+/// So is one that was abandoned while it prepared a statement, once it is idle: the server may
+/// hold a statement that nothing names. `DEALLOCATE ALL` would drop it, and with it the
+/// statements the driver keeps to look up types, which it would go on using. It is waited for
+/// like any other, so that the pool does not open a connection in its place while its backend
+/// still runs.
 fn settle(client: deadpool_postgres::Client, preparing: bool) {
-	let runtime = match tokio::runtime::Handle::try_current() {
-		Ok(runtime) if !preparing => runtime,
-		_ => {
-			drop(deadpool_postgres::Object::take(client));
-			return;
-		},
+	let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+		drop(deadpool_postgres::Object::take(client));
+		return;
 	};
 	runtime.spawn(async move {
-		let idle = tokio::time::timeout(ABANDONED_WAIT, client.batch_execute(""));
-		if !matches!(idle.await, Ok(Ok(()))) {
+		let idle = tokio::time::timeout(ABANDONED_WAIT, client.batch_execute("")).await;
+		if preparing || !matches!(idle, Ok(Ok(()))) {
 			drop(deadpool_postgres::Object::take(client));
 		}
 	});
@@ -389,8 +390,14 @@ impl RequestClient {
 	}
 
 	fn of(source: Source, explain: bool) -> Self {
-		let failures = AtomicUsize::new(0);
-		Self { source, statements: Arc::default(), limit: MAX_STATEMENTS, failures, explain }
+		Self {
+			source,
+			statements: Arc::default(),
+			limit: MAX_STATEMENTS,
+			failures: AtomicUsize::new(0),
+			refused: AtomicUsize::new(0),
+			explain,
+		}
 	}
 
 	/// Count the statements on `statements`, which the clients of one request share: a batch is
@@ -413,11 +420,15 @@ impl RequestClient {
 	/// The result of the statement `sql`, said if it failed: this is where every statement of
 	/// every resolver passes, so that none has to log, and none can forget to. The first failures
 	/// of a request are said in full, and the rest counted by [`Self::say_unlogged`].
+	///
+	/// What was refused for a value of the request is counted apart: it is logged at `debug`, and
+	/// must not use up the lines of a failure of the database that comes after it.
 	fn logged<T>(&self, sql: &str, result: Result<T, Error>) -> Result<T, Error> {
-		if let Err(error @ Error::Postgres(_)) = &result &&
-			self.failures.fetch_add(1, Ordering::Relaxed) < MAX_LOGGED_FAILURES
-		{
-			error.log(sql);
+		if let Err(error @ Error::Postgres(_)) = &result {
+			let count = if error.caused_by_client() { &self.refused } else { &self.failures };
+			if count.fetch_add(1, Ordering::Relaxed) < MAX_LOGGED_FAILURES {
+				error.log(sql);
+			}
 		}
 		result
 	}
@@ -429,6 +440,13 @@ impl RequestClient {
 			tracing::warn!(
 				more = failures - MAX_LOGGED_FAILURES,
 				"More statements of the same request failed, and are not logged"
+			);
+		}
+		let refused = self.refused.swap(0, Ordering::Relaxed);
+		if refused > MAX_LOGGED_FAILURES {
+			tracing::debug!(
+				more = refused - MAX_LOGGED_FAILURES,
+				"More statements of the same request were refused for its values, and are not logged"
 			);
 		}
 	}
@@ -646,6 +664,24 @@ mod tests {
 		assert!(text.len() < 8 * MAX_LOGGED_SQL, "{} bytes logged", text.len());
 	}
 
+	/// What PostgreSQL refuses for a value of the request is logged at `debug` and counted apart:
+	/// it writes no line at the default level, and leaves the lines of a failure of the database.
+	#[tokio::test]
+	async fn refused_values_do_not_use_up_the_lines_of_failures() {
+		let Some(pool) = pool::database_pool(1).await else { return };
+		let logs = crate::schema::testing::Logs::capture();
+		let client = RequestClient::new(&pool);
+		for _ in 0..20 {
+			let refused = client.query("SELECT $1::text::int", &[&"not a number"]).await;
+			assert!(refused.unwrap_err().caused_by_client());
+		}
+		assert!(client.query("SELECT * FROM no_such_table", &[]).await.is_err());
+		drop(client);
+		let text = logs.text();
+		assert_eq!(text.matches("Statement failed").count(), 1, "{text}");
+		assert!(!text.contains("not logged"), "{text}");
+	}
+
 	/// A pooled client runs as many statements at a time as its gate has permits, and gives the
 	/// permit back when the statement is over, whether it worked or not.
 	#[tokio::test]
@@ -743,7 +779,7 @@ mod tests {
 			() = std::future::ready(()) => {},
 		}
 		drop(client);
-		assert_eq!(pool.status().size, 0, "the connection was kept");
+		closed(&pool).await;
 
 		let second: i32 = RequestClient::new(&pool).query_one(backend, &[]).await.unwrap().get(0);
 		assert_ne!(first, second);
@@ -759,7 +795,20 @@ mod tests {
 		}
 		client.query_one("SELECT 3", &[]).await.unwrap();
 		drop(client);
-		assert_eq!(pool.status().size, 0, "the connection was kept");
+		closed(&pool).await;
+	}
+
+	/// Wait until the pool has closed its one connection: it is closed once it is idle, and never
+	/// given back.
+	async fn closed(pool: &deadpool_postgres::Pool) {
+		for _ in 0..200 {
+			assert_eq!(pool.status().available, 0, "the connection went back to the pool");
+			if pool.status().size == 0 {
+				return;
+			}
+			tokio::time::sleep(Duration::from_millis(10)).await;
+		}
+		panic!("the connection was kept");
 	}
 
 	/// A request that finishes its statements, or fails them, gives its connection back at once.

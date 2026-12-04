@@ -153,7 +153,12 @@ async fn serve(mut cfg: Config) -> anyhow::Result<()> {
 	let shared_schema: SharedSchema = Arc::new(RwLock::new(loaded.schema));
 
 	// ── Schema state (for health checks) ─────────────────────────────────────
-	let schema_state = Arc::new(SchemaState::new(schema_name.clone(), loaded.listed));
+	let schema_state = SchemaState::new(schema_name.clone(), loaded.listed);
+	let schema_state = Arc::new(if Arc::ptr_eq(&pool, &schema_pool) {
+		schema_state
+	} else {
+		schema_state.with_replica()
+	});
 
 	if let Some(listening) = listening {
 		Reloader {
