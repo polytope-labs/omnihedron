@@ -654,6 +654,9 @@ pub fn prepare(
 		executed: Default::default(),
 		hooks_passed: Default::default(),
 		field_errors: Mutex::default(),
+		unlisted_errors: Default::default(),
+		variable_sizes: Default::default(),
+		resolved_values: Default::default(),
 	});
 
 	if cfg.query_explain && operation_name.and_then(Json::as_str) != Some("IntrospectionQuery") {
@@ -852,11 +855,32 @@ mod tests {
 		})
 	}
 
-	/// `Query { ok slow hang db boom boomNn obj list(first: Int) eq(first: Int) }`, where `boom*`
-	/// fail, `slow` finishes after everything else, `hang` never finishes, `db` runs a statement
-	/// and `obj { x bad badNn }` fails below the root.
+	/// `Query { ok slow hang db boom boomNn obj list(first: Int) eq(first: Int) rows(n: Int) }`,
+	/// where `boom*` fail, `slow` finishes after everything else, `hang` never finishes, `db` runs
+	/// a statement, `obj { x bad badNn }` fails below the root, and `rows` is a list of `n` of
+	/// `Row { tagged(filter: [Int]) bad }`, of which `bad` fails.
 	fn schema() -> Schema {
 		let int = || TypeRef::named(TypeRef::INT);
+		let tagged = Field::new("tagged", int(), |ctx| {
+			FieldFuture::new(async move {
+				let items = ctx.args.try_get("filter")?.list()?.len();
+				// As a field that waits for its statement does, its arguments in hand.
+				tokio::task::yield_now().await;
+				Ok(Some(FieldValue::value(items as i32)))
+			})
+		})
+		.argument(InputValue::new("filter", TypeRef::named_list(TypeRef::INT)));
+		let row = Object::new("Row")
+			.field(tagged)
+			.field(value_field("bad", int(), Err("bad row")));
+		let rows = Field::new("rows", TypeRef::named_list("Row"), |ctx| {
+			FieldFuture::new(async move {
+				let n = ctx.args.try_get("n")?.i64()?;
+				let rows = (0..n).map(|_| FieldValue::NULL.with_type("Row"));
+				Ok(Some(FieldValue::list(rows)))
+			})
+		})
+		.argument(InputValue::new("n", int()));
 		let obj = Object::new("Obj")
 			.field(value_field("x", int(), Ok(1)))
 			.field(value_field("bad", int(), Err("bad field")))
@@ -909,9 +933,11 @@ mod tests {
 			.field(Field::new("obj", TypeRef::named("Obj"), |_| {
 				FieldFuture::new(async { Ok(Some(FieldValue::NULL.with_type("Obj"))) })
 			}))
-			.field(eq);
+			.field(eq)
+			.field(rows);
 		Schema::build("Query", None, None)
 			.register(obj)
+			.register(row)
 			.register(query)
 			.extension(PipelineExtension)
 			.limit_recursive_depth(MAX_RECURSION_DEPTH)
@@ -986,6 +1012,60 @@ mod tests {
 		assert_eq!(r.header("cache-control"), None);
 		// `errors` precedes `data`, as in Apollo's response.
 		assert!(r.text.starts_with("{\"errors\":"), "{}", r.text);
+	}
+
+	/// A field that fails under every row of a list fails once for each: the response lists the
+	/// first thousand, and says how many more there were.
+	#[tokio::test]
+	async fn a_response_lists_a_bounded_number_of_field_errors() {
+		use crate::pipeline::ext::MAX_FIELD_ERRORS;
+		let r = run(&format!("{{ rows(n: {MAX_FIELD_ERRORS}) {{ bad }} }}")).await;
+		let errors = r.body["errors"].as_array().unwrap();
+		assert_eq!(errors.len(), MAX_FIELD_ERRORS);
+		assert!(errors.iter().all(|e| e["message"] == "bad row"));
+
+		let r = run(&format!("{{ rows(n: {}) {{ bad }} ok }}", MAX_FIELD_ERRORS + 2000)).await;
+		assert_eq!(r.status, 200);
+		assert_eq!(r.body["data"]["ok"], 1);
+		assert_eq!(r.body["data"]["rows"].as_array().unwrap().len(), MAX_FIELD_ERRORS + 2000);
+		let errors = r.body["errors"].as_array().unwrap();
+		assert_eq!(errors.len(), MAX_FIELD_ERRORS + 1);
+		assert_eq!(errors[0]["path"], json!(["rows", 0, "bad"]));
+		assert_eq!(
+			errors[MAX_FIELD_ERRORS]["message"],
+			"2000 more errors are not listed: a response lists the first 1000."
+		);
+	}
+
+	/// The engine copies the arguments of a field for every row it resolves the field under, and
+	/// resolves the rows of a list together. What they hold together is bounded: past the bound
+	/// a field fails at once, and the ones before it answer.
+	#[tokio::test]
+	async fn the_arguments_of_a_field_count_once_for_every_row() {
+		use crate::validation::guard::MAX_RESOLVED_VALUES;
+		let query = "query($f: [Int]) { rows(n: 100) { tagged(filter: $f) } }";
+		let send = |items: usize| {
+			let payload = json!({ "query": query, "variables": { "f": vec![1; items] } });
+			run_with(&[], Method::POST, payload)
+		};
+		// A list of 3,999 items is 4,000 values, a hundred times over; `n` is one more.
+		let r = send(3_999).await;
+		assert_eq!(r.body["errors"], Json::Null, "{}", r.text);
+		assert_eq!(r.body["data"]["rows"][99]["tagged"], 3_999);
+
+		// 10,000 values a hundred times over is twice the bound: the first rows answer.
+		let r = send(9_999).await;
+		let rows = r.body["data"]["rows"].as_array().unwrap();
+		let answered = rows.iter().filter(|row| row["tagged"] == 9_999).count();
+		assert_eq!(answered, MAX_RESOLVED_VALUES / 10_000 - 1, "{answered} rows answered");
+		let errors = r.body["errors"].as_array().unwrap();
+		assert_eq!(errors.len(), 100 - answered);
+		assert_eq!(
+			errors[0]["message"],
+			"The arguments of the request hold more than 500000 values, those of a field counted once for every row it is read under."
+		);
+		assert_eq!(errors[0]["path"], json!(["rows", answered, "tagged"]));
+		assert_eq!(errors[0]["locations"], json!([{ "line": 1, "column": 35 }]));
 	}
 
 	#[tokio::test]

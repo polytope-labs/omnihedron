@@ -71,6 +71,18 @@ pub const MAX_EXPANDED_SELECTIONS: usize = 20_000;
 /// 32 items.
 pub const MAX_EXPANDED_VALUES: usize = 100_000;
 
+/// Most argument values a request may resolve, the arguments of a field counting once for every
+/// row the field is resolved under.
+///
+/// The engine copies the arguments of a field, variables substituted, each time it resolves the
+/// field, and it resolves a field for every row of a list at once: a filter of ten thousand
+/// values under a thousand rows is ten million values held while the fields wait for their
+/// statements. [`MAX_EXPANDED_VALUES`] bounds the document; this bounds the document times the
+/// rows. It is fifty values for each of the 10,000 statements a request may run. In the documents
+/// of the client applications the largest arguments of a root field hold 99 values, and all the
+/// fields under one row together hold 8.
+pub const MAX_RESOLVED_VALUES: usize = 500_000;
+
 /// Reject a query whose brackets nest deeper than [`MAX_NESTING`].
 ///
 /// Strings, block strings and comments are skipped exactly as the parser's grammar reads them,
@@ -303,7 +315,7 @@ pub fn check_expansion(
 fn shape_of(
 	set: &SelectionSet,
 	fragments: &HashMap<&Name, Shape>,
-	variables: &HashMap<&str, usize>,
+	variables: &HashMap<String, usize>,
 ) -> Shape {
 	let mut shape = Shape::default();
 	for item in &set.items {
@@ -311,9 +323,8 @@ fn shape_of(
 			Selection::Field(f) => {
 				let inner = shape_of(&f.node.selection_set.node, fragments, variables);
 				let nested = !f.node.selection_set.node.items.is_empty();
-				let own = f.node.arguments.iter().map(|(_, v)| literal_nodes(&v.node, variables));
-				let values =
-					own.fold(directive_nodes(&f.node.directives, variables), usize::saturating_add);
+				let values = argument_nodes(&f.node.arguments, variables)
+					.saturating_add(directive_nodes(&f.node.directives, variables));
 				(inner, if nested { 1 + inner.depth } else { 0 }, values)
 			},
 			Selection::InlineFragment(f) => {
@@ -335,11 +346,22 @@ fn shape_of(
 /// The nodes of the arguments of `directives`, variables substituted.
 fn directive_nodes(
 	directives: &[Positioned<Directive>],
-	variables: &HashMap<&str, usize>,
+	variables: &HashMap<String, usize>,
 ) -> usize {
 	directives
 		.iter()
-		.flat_map(|d| &d.node.arguments)
+		.map(|d| argument_nodes(&d.node.arguments, variables))
+		.fold(0, usize::saturating_add)
+}
+
+/// The nodes of the arguments of a field or of a directive, variables substituted: what the
+/// engine holds each time it resolves them. `variables` is [`variable_sizes`].
+pub fn argument_nodes(
+	arguments: &[(Positioned<Name>, Positioned<Literal>)],
+	variables: &HashMap<String, usize>,
+) -> usize {
+	arguments
+		.iter()
 		.map(|(_, value)| literal_nodes(&value.node, variables))
 		.fold(0, usize::saturating_add)
 }
@@ -348,7 +370,7 @@ fn directive_nodes(
 /// every node of its value, which is what the engine makes of it.
 ///
 /// Recursion follows the nesting of the literal, which [`check_source_nesting`] bounds.
-fn literal_nodes(value: &Literal, variables: &HashMap<&str, usize>) -> usize {
+fn literal_nodes(value: &Literal, variables: &HashMap<String, usize>) -> usize {
 	let nodes = |v| literal_nodes(v, variables);
 	match value {
 		Literal::Variable(name) => variables.get(name.as_str()).copied().unwrap_or(1),
@@ -371,13 +393,13 @@ fn json_nodes(value: &Json) -> usize {
 
 /// What each variable the document can refer to is worth: its value as sent, else its default.
 /// Variables of different operations share names, and the engine does not tell them apart.
-fn variable_sizes<'a>(
-	doc: &'a ExecutableDocument,
-	variables: &'a Map<String, Json>,
-) -> HashMap<&'a str, usize> {
-	let mut sizes: HashMap<&str, usize> = variables
+pub fn variable_sizes(
+	doc: &ExecutableDocument,
+	variables: &Map<String, Json>,
+) -> HashMap<String, usize> {
+	let mut sizes: HashMap<String, usize> = variables
 		.iter()
-		.map(|(name, value)| (name.as_str(), json_nodes(value)))
+		.map(|(name, value)| (name.clone(), json_nodes(value)))
 		.collect();
 	let mut defaults: HashMap<&str, usize> = HashMap::new();
 	for (_, op) in doc.operations.iter() {
@@ -390,7 +412,7 @@ fn variable_sizes<'a>(
 		}
 	}
 	for (name, size) in defaults {
-		sizes.entry(name).or_insert(size);
+		sizes.entry(name.to_owned()).or_insert(size);
 	}
 	sizes
 }

@@ -28,9 +28,12 @@
 //! - it gives every resolver error its `path`, and turns the error of a nullable field into a
 //!   `null` at the field's own position, as graphql-js does.
 
-use std::sync::{
-	Arc, Mutex,
-	atomic::{AtomicBool, Ordering},
+use std::{
+	collections::HashMap,
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicBool, AtomicUsize, Ordering},
+	},
 };
 
 use async_graphql::{
@@ -39,14 +42,25 @@ use async_graphql::{
 		Extension, ExtensionContext, ExtensionFactory, NextExecute, NextResolve, NextValidation,
 		ResolveInfo,
 	},
-	parser::types::ExecutableDocument,
+	parser::types::{ExecutableDocument, Field},
 };
 use serde_json::{Map, Value as Json};
 
 use crate::validation::{
-	INTERNAL_SERVER_ERROR, aliases::validate_aliases, coded, complexity::query_complexity,
-	depth::validate_depth, forbid_introspection, literals::check_int_literals,
+	INTERNAL_SERVER_ERROR,
+	aliases::validate_aliases,
+	coded,
+	complexity::query_complexity,
+	depth::validate_depth,
+	forbid_introspection,
+	guard::{MAX_RESOLVED_VALUES, argument_nodes, variable_sizes},
+	literals::check_int_literals,
 };
+
+/// Most errors of fields one response lists. A field that fails under every row of a list fails
+/// once for each row, and lists nest: a hundred rows three levels deep are a million fields. The
+/// first errors say what is wrong; a last one says how many more there were.
+pub const MAX_FIELD_ERRORS: usize = 1_000;
 
 /// `--query-complexity`, `--query-depth-limit` and `--query-alias-limit`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -77,15 +91,68 @@ pub struct RequestState {
 	pub hooks_passed: AtomicBool,
 	/// Whether the engine got as far as executing the operation.
 	pub executed: AtomicBool,
-	/// Errors of nullable fields, whose `null` the engine already placed.
+	/// Errors of nullable fields, whose `null` the engine already placed: the first
+	/// [`MAX_FIELD_ERRORS`] of them.
 	pub field_errors: Mutex<Vec<ServerError>>,
+	/// How many more there were.
+	pub unlisted_errors: AtomicUsize,
+	/// What each variable is worth in argument values, read once.
+	pub variable_sizes: std::sync::OnceLock<HashMap<String, usize>>,
+	/// The argument values resolved so far, against [`MAX_RESOLVED_VALUES`].
+	pub resolved_values: AtomicUsize,
 }
 
 impl RequestState {
 	/// The errors of the nullable fields that were nulled since the last call: they are not in the
-	/// engine's response, and whoever builds the answer from it puts them in.
+	/// engine's response, and whoever builds the answer from it puts them in. An answer ends
+	/// here, so what is counted for one starts again: a subscription answers once for each event.
 	pub fn take_field_errors(&self) -> Vec<ServerError> {
-		std::mem::take(&mut *self.field_errors.lock().expect("field errors lock"))
+		self.resolved_values.store(0, Ordering::Relaxed);
+		let mut errors = std::mem::take(&mut *self.field_errors.lock().expect("field errors lock"));
+		let unlisted = self.unlisted_errors.swap(0, Ordering::Relaxed);
+		if unlisted > 0 {
+			errors.push(coded(
+				format!(
+					"{unlisted} more errors are not listed: a response lists the first {MAX_FIELD_ERRORS}."
+				),
+				None,
+				INTERNAL_SERVER_ERROR,
+			));
+		}
+		errors
+	}
+
+	/// Keep the error of a field that was nulled, if there is room for it.
+	fn record(&self, error: ServerError) {
+		let mut errors = self.field_errors.lock().expect("field errors lock");
+		if errors.len() < MAX_FIELD_ERRORS {
+			errors.push(error);
+		} else {
+			self.unlisted_errors.fetch_add(1, Ordering::Relaxed);
+		}
+	}
+
+	/// Count the arguments of a field that is about to be resolved, once more for this row.
+	///
+	/// The engine has copied them already, so the bound is on what the fields that wait for their
+	/// statements hold together: a field over it fails at once and gives its copy back.
+	fn charge(&self, field: &Field) -> ServerResult<()> {
+		if field.arguments.is_empty() {
+			return Ok(());
+		}
+		let sizes = self.variable_sizes.get_or_init(|| variable_sizes(&self.doc, &self.variables));
+		let values = argument_nodes(&field.arguments, sizes);
+		let resolved = self.resolved_values.fetch_add(values, Ordering::Relaxed);
+		if resolved.saturating_add(values) <= MAX_RESOLVED_VALUES {
+			return Ok(());
+		}
+		let at = field.alias.as_ref().map_or(field.name.pos, |alias| alias.pos);
+		Err(ServerError::new(
+			format!(
+				"The arguments of the request hold more than {MAX_RESOLVED_VALUES} values, those of a field counted once for every row it is read under."
+			),
+			Some(at),
+		))
 	}
 
 	/// The `didResolveOperation` plugins and the start of `execute`, after validation passed.
@@ -167,7 +234,11 @@ impl Extension for Hooks {
 		let Some(state) = ctx.data_opt::<Arc<RequestState>>() else {
 			return next.run(ctx, info).await;
 		};
-		match next.run(ctx, info).await {
+		let resolved = match state.charge(info.field) {
+			Ok(()) => next.run(ctx, info).await,
+			Err(over) => Err(over),
+		};
+		match resolved {
 			Err(mut error) => {
 				if error.path.is_empty() {
 					let mut path: Vec<PathSegment> = std::iter::once(node)
@@ -181,7 +252,7 @@ impl Extension for Hooks {
 					error.path = path;
 				}
 				if nullable {
-					state.field_errors.lock().expect("field errors lock").push(error);
+					state.record(error);
 					Ok(Some(Value::Null))
 				} else {
 					Err(error)
