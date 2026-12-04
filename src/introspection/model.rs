@@ -67,7 +67,7 @@ pub struct TableInfo {
 /// |---|---|---|---|
 /// | `read` (`@omit`, `@omit *`, a list with `read`) | not in the schema | no field, no filter, no ordering, no aggregate | no relation |
 /// | `all` | no root connection field | | |
-/// | `many` | | | the parent has no connection field for it, and no to-many filter (a table: any foreign key it holds) |
+/// | `many` | the parent has no connection field, and no to-many filter, for any foreign key it holds | | the parent has no connection field for it, and keeps its to-many filter |
 /// | `execute` | | | (a search function) no root field |
 /// | `manyToMany` | not a junction, nor the far end of a many-to-many field | | not a link of a many-to-many field |
 /// | `filter` | no `filter` argument, no relation filter to it | no filter field | no relation filter |

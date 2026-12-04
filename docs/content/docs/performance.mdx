@@ -90,9 +90,17 @@ These are Postgres config knobs (in `postgresql.conf`), not omnihedron settings:
 | `work_mem` | Increase for complex sorts/aggregates | Per-operation, not per-connection — be careful |
 | `random_page_cost` | `1.1` on SSDs | Default `4.0` assumes spinning disks, makes planner avoid indexes |
 
-### 7. Connection multiplexing with PgBouncer
+### 7. Connection pooling in front of PostgreSQL
 
-If you need many omnihedron instances sharing one Postgres, put PgBouncer in front of Postgres in **transaction mode**. This lets 50 omnihedron instances each with 10 pool connections share, say, 30 actual Postgres connections.
+`DB_HOST` must be a direct connection to PostgreSQL, or a pooler in **session mode** that passes the `options` start-up parameter. omnihedron cannot use a pooler in transaction mode:
+
+- It keeps prepared statements on each connection, and transaction mode gives the next statement to another backend.
+- `LISTEN` (hot reload and subscriptions) succeeds there, and no notification ever arrives.
+- The read-only session, the statement timeout and the pinned `IntervalStyle`, `DateStyle`, `bytea_output` and `extra_float_digits` travel in the `options` start-up parameter, which PgBouncer ignores or refuses.
+
+At start-up omnihedron reads those settings back and refuses to start when they did not take effect.
+
+To share one PostgreSQL between many omnihedron instances, lower `--max-connection` instead: each instance holds at most that many connections.
 
 ### 8. Prepared statement caching
 
@@ -100,7 +108,7 @@ Omnihedron uses a three-tier statement cache to let PostgreSQL skip the parse+pl
 
 ### 9. Dataloader for relation batching
 
-Forward relation lookups are batched via async-graphql's `DataLoader`. Instead of firing N individual queries for N parent rows (the classic N+1 problem), the dataloader collects all foreign key values in a tick and resolves them in a single `WHERE id IN ($1, $2, …, $N)` query. This is a significant win for deeply nested queries like `transfers { nodes { account { name } } }`.
+Forward relation lookups are batched via async-graphql's `DataLoader`. Instead of firing N individual queries for N parent rows (the classic N+1 problem), the dataloader collects all foreign key values in a tick and resolves them in a single query. The keys are one array parameter, joined to the table (`FROM unnest($1::text[]) WITH ORDINALITY AS k(v, ord) JOIN … ON t.id = k.v::{type}`), so the statement is the same whatever the number of keys. This is a significant win for deeply nested queries like `transfers { nodes { account { name } } }`.
 
 ## Benchmarking
 

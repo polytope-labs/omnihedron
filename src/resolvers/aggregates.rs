@@ -223,9 +223,10 @@ fn group_by_values<'a>(
 
 /// Most groups `groupedAggregates` returns. A client counts the groups it is given, so a list that
 /// stops short would be a wrong answer, and a list that never stops is a response of any size:
-/// above this the field is an error that says so. A client application groups by a few values
-/// of which a few hundred exist.
-const MAX_GROUPS: usize = 10_000;
+/// above this the field is an error that says so. A client application counts one group for each
+/// filled order (`groupBy: [ORDER_ID]`): production had 1,564 on 2026-12-04, so the bound leaves
+/// it room to grow by sixty times.
+const MAX_GROUPS: usize = 100_000;
 
 /// Resolve `groupedAggregates`: one object per group, by the values of its `groupBy`, the
 /// smallest first and a `NULL` after every other value.
@@ -394,7 +395,7 @@ mod tests {
 		);
 		let one_more = scratch.query(&schema, &query("")).await;
 		let message = one_more["errors"][0]["message"].as_str().expect("an error");
-		assert!(message.contains("more than 10000 groups"), "{message}");
+		assert!(message.contains("more than 100000 groups"), "{message}");
 		assert_eq!(
 			one_more["data"]["items"],
 			serde_json::Value::Null,

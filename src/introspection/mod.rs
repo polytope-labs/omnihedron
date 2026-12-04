@@ -15,7 +15,7 @@
 
 //! PostgreSQL schema introspection.
 //!
-//! This module queries `information_schema` and `pg_catalog` at startup (and on
+//! This module queries `pg_catalog` at startup (and on
 //! every hot-reload cycle) to discover the full structure of the target schema:
 //! tables, columns, types, primary keys, foreign keys, unique constraints, and
 //! enum types.

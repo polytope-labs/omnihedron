@@ -124,10 +124,13 @@ LIMIT 1
 Following a foreign key, such as `book.creator`. The lookups of one request are collected by a dataloader and run as one statement per table:
 
 ```sql
-SELECT {selected columns}
-FROM "{schema}"."{related_table}" AS t
-WHERE t."id" IN ($1, $2, ...) AND t._block_range @> $N::bigint
+SELECT k.ord AS "__key", {selected columns}
+FROM unnest($1::text[]) WITH ORDINALITY AS k(v, ord)
+JOIN "{schema}"."{related_table}" AS t ON t."id" = k.v::{key type}
+WHERE t._block_range @> $2::text::bigint
 ```
+
+The keys are one array parameter, whatever their number, and each row says which key it answers.
 
 The related row is read at the same historical value as its parent.
 

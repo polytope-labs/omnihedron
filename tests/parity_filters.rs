@@ -535,27 +535,18 @@ async fn f5_null_and_empty_objects_are_errors() {
 		),
 	])
 	.await;
-	// An empty `and` places no condition.
+	// An empty list places no condition, `or` as well as `and`: every row matches.
 	app.all(&cases(
 		"testAuthors",
-		&[("and []", "{and: []}"), ("some and []", "{books: {some: {and: []}}}")],
+		&[
+			("and []", "{and: []}"),
+			("or []", "{or: []}"),
+			("not or []", "{not: {or: []}}"),
+			("or [x, or []]", r#"{or: [{name: {equalTo: "Bob"}}, {or: []}]}"#),
+			("some and []", "{books: {some: {and: []}}}"),
+		],
 	))
 	.await;
-
-	// Intended difference: an empty `or` is false. The plugin places no condition for it, so the
-	// TypeScript service answers with every row; a client that builds `or` from an empty list asks
-	// for the rows that match one of no conditions.
-	let count = |filter: &str| format!("{{ testAuthors(filter: {filter}) {{ totalCount }} }}");
-	assert_eq!(app.ts.query(&count("{or: []}")).await["data"]["testAuthors"]["totalCount"], 10);
-	for (filter, rows) in [
-		("{or: []}", 0),
-		("{not: {or: []}}", 10),
-		(r#"{or: [{name: {equalTo: "Bob"}}, {or: []}]}"#, 1),
-		("{and: [], or: []}", 0),
-	] {
-		let resp = app.rust.query(&count(filter)).await;
-		assert_eq!(resp["data"]["testAuthors"]["totalCount"], rows, "{filter}: {resp}");
-	}
 }
 
 #[tokio::test]

@@ -314,16 +314,10 @@ impl FilterBuilder<'_> {
 			|| format!("{}Filter", table_to_type_name(table)),
 			|builder, key, value| match key {
 				"and" | "or" => {
-					let items = as_list(value);
-					// None of nothing is false: a client that builds `or` from an empty list asks
-					// for the rows that match one of no conditions. The plugin places no
-					// condition there, which returns every row, though it reads `in: []` as
-					// false. `and: []` is true either way.
-					if key == "or" && items.is_empty() {
-						return Ok(Some("FALSE".to_string()));
-					}
+					// An empty list places no condition, `or` as well as `and`: as the plugin
+					// does, and as 1.0.16 did.
 					let mut fragments = vec![];
-					for item in items {
+					for item in as_list(value) {
 						fragments.extend(builder.filter(item, table, alias)?);
 					}
 					Ok(join(fragments, if key == "and" { "AND" } else { "OR" }))
@@ -931,20 +925,17 @@ mod tests {
 	}
 
 	#[test]
-	fn an_empty_and_places_no_condition_and_an_empty_or_is_false() {
-		let (conditions, params) = compile("orders", json!({ "and": [] }));
+	fn empty_logical_lists_place_no_condition() {
+		let (conditions, params) = compile("orders", json!({ "and": [], "or": [] }));
 		assert!(conditions.is_empty() && params.is_empty());
 		let (conditions, _) = compile("orders", json!({ "not": { "and": [] } }));
 		assert!(conditions.is_empty());
-		// Any of no conditions is no row, and so its negation is every row.
-		let (conditions, params) = compile("orders", json!({ "or": [] }));
-		assert_eq!(conditions, vec!["FALSE"]);
-		assert!(params.is_empty());
 		let (conditions, _) = compile("orders", json!({ "not": { "or": [] } }));
-		assert_eq!(conditions, vec!["NOT (FALSE)"]);
+		assert!(conditions.is_empty());
+		// An `or` of nothing is not a condition of its own: the others stand.
 		let (conditions, _) =
 			compile("orders", json!({ "or": [{ "chain": { "equalTo": "a" } }, { "or": [] }] }));
-		assert_eq!(conditions, vec![r#"((t."chain" = $1) OR (FALSE))"#]);
+		assert_eq!(conditions, vec![r#"t."chain" = $1"#]);
 	}
 
 	/// One more than the bound is an error that names it; the bound itself is not.

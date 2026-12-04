@@ -332,7 +332,7 @@ PostGraphile reads tags from PostgreSQL comments. omnihedron reads these:
 | `@primaryKey cols`, `@unique cols` | Table | Declare keys without a real constraint |
 | `@omit` | Table, column, constraint | Leaves it out of the schema |
 | `@omit filter`, `@omit order` | Table, column, foreign key | Takes away only the filter or the ordering. On a table: no `filter` argument, or no `orderBy`, `orderByNull`, `distinct` and `groupBy`. On a column: no filter field, or no `orderBy` and `groupBy` value. On a foreign key: no relation filter. |
-| `@omit many` | Table, foreign key | The parent has no connection field for the relation, and no to-many filter. A table: any foreign key it holds. |
+| `@omit many` | Table, foreign key | The parent has no connection field for the relation. A table: any foreign key it holds, and the to-many filter of that relation too. A foreign key keeps its to-many filter, as in the TypeScript service. |
 | `@omit all` | Table | No root connection field. The table is still read by key and by `nodeId`. |
 | `@omit manyToMany` | Table, foreign key | Not a link of a many-to-many field |
 | `@omit execute` | Search function | The function is not a root field |
@@ -350,5 +350,7 @@ Not supported: `@name` on a table or column, composite foreign keys, and domain 
 A table, a view, a materialized view, a foreign table and a partitioned table (not its partitions) are exposed, as they are in the TypeScript service. These are not: a table that belongs to an extension, a name that starts with `__`, a table tagged `@omit` or `@enum`, and a table of the internal `_metadata` family.
 
 A table the database role cannot `SELECT` is not exposed either. The TypeScript service differs: it publishes the structure of such a table and then fails every query on it. `rowCountEstimate` lists the tables the schema exposes, not every table of the schema.
+
+The key of a row is part of its `nodeId` and of the cursors of the default order, whether or not the column is shown: a key tagged `@omit`, or the internal `_id`, is still in them, and `node(nodeId:)` says whether a row with a given key exists. The TypeScript service does the same.
 
 A search function (`@name search_…`) is a root field when it is stable, takes one `text` argument, returns a table of its own schema and does not omit `execute`.

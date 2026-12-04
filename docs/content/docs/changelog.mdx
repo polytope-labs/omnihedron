@@ -32,9 +32,11 @@ Pagination and ordering
   default `null`.
 - **Breaking:** a negative `first`, `last` or `offset` is an error. `first: 0` and `last: 0` mean
   "not given". An empty `after` or `before` means no cursor.
-- **Breaking:** in unsafe mode, a root connection has no default page size, and a connection under a
-  parent row (nested, many-to-many or search) has `--query-limit`. The TypeScript service has none
-  for either, so a list under a parent was every child row: with `hasNextPage` a client can page on.
+- **Breaking:** in unsafe mode, a connection of the query (a root or a search connection) has no
+  default page size, and a connection under a parent row (nested or many-to-many) has
+  `--query-limit`. The TypeScript service has none for either, so a list under a parent was every
+  child row. The cut is silent unless the query selects `pageInfo { hasNextPage }` there. An
+  explicit `first` on a nested connection is cut to `--query-limit` too, which 1.0.16 did not do.
 - **Breaking:** `totalCount` and the aggregates cover the whole filtered set. Cursors, pagination
   and `distinct` do not change them.
 
@@ -352,19 +354,16 @@ Limits on one request
   related rows at the height, as every other relation filter does. They read every version, so the
   aggregates counted each version of a row and a row that existed only in old versions existed.
   This is an intended difference.
-- `or: []` matches no row. The TypeScript service places no condition for it, so it returns every
-  row, though it reads `in: []` as false. `and: []` still places no condition. This is an
+- `AND: []`, `OR: []`, `{ sum: {} }` and an operator set to `null` in `having` place no condition.
+  The TypeScript service fails on each of them with `Array index 0 is undefined`. This is an
   intended difference.
-- `OR: []` in `having` matches no group, as `or: []` matches no row in a filter. The TypeScript
-  service fails on it, and on `AND: []`, `{ sum: {} }` and an operator set to `null`, with `Array
-  index 0 is undefined`. The others place no condition. This is an intended difference.
 - A backslash in `includes`, `startsWith` and `endsWith` is escaped. It was the one character of
   the pattern left alone, so `\%` was a percent sign and a pattern that ended in one was a
   database error. This is an intended difference.
 - `groupedAggregates` lists its groups by the values grouped on, `NULL` last. They were in the
   order of PostgreSQL's hash aggregate, which follows the plan and changes when a table grows
   (1.0.16 sorted them). The TypeScript service has the hash order; this is an intended difference.
-- `groupedAggregates` returns at most 10,000 groups. More is an error that names the bound, not a
+- `groupedAggregates` returns at most 100,000 groups. More is an error that names the bound, not a
   list that is cut, which a client that counts the groups would take for the whole. One more than
   the bound is read to tell, and the groups are not counted first. Every `aggregates` and
   `groupedAggregates` under a parent row is one of the statements of the request, bounded at 10,000.

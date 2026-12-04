@@ -460,9 +460,8 @@ impl AggregateTable {
 	///
 	/// TS has a defect here: its "nothing to filter" is `sql.true`, which does not exist in the
 	/// `pg-sql2` it runs on, so `AND: []`, `OR: []`, `{sum: {}}` or an operator set to null fail
-	/// with `Array index 0 is undefined`. Those are valid requests here. All but `OR: []` filter
-	/// nothing; an `OR` of no conditions is false and lets no group through, as `or: []` lets no
-	/// row through in a filter, so a client that builds the list gets the same answer from both.
+	/// with `Array index 0 is undefined`. Those are valid requests here, and they filter nothing,
+	/// as an empty `or` does in a filter.
 	///
 	/// What cannot be applied is an error, never a condition that is left out and so lets every
 	/// group through: a key the input has no field for, and an operand that is not one value. A
@@ -482,11 +481,18 @@ impl AggregateTable {
 		let mut fragments = Vec::new();
 		for key in ["AND", "OR"] {
 			let Some(items) = conditions(input.get(key))? else { continue };
+			let bound = params.len();
 			let children = items
 				.iter()
 				.map(|item| self.having_sql(item, params, alias))
 				.collect::<anyhow::Result<Vec<_>>>()?;
-			fragments.push(if key == "AND" { all_of(children) } else { any_of(children) });
+			let condition = if key == "AND" { all_of(children) } else { any_of(children) };
+			// A disjunction that filters nothing leaves out the alternatives that did filter, and
+			// with them their values: a parameter the statement does not use cannot be typed.
+			if condition.is_none() {
+				params.truncate(bound);
+			}
+			fragments.push(condition);
 		}
 		for spec in self.specs.aggregates {
 			let Some(columns) = object(input.get(spec.id))? else { continue };
@@ -553,14 +559,11 @@ fn all_of(conditions: impl IntoIterator<Item = Option<String>>) -> Option<String
 	(!conditions.is_empty()).then(|| format!("({})", conditions.join(") AND (")))
 }
 
-/// `(a) OR (b)`; one condition that filters nothing makes the whole disjunction filter nothing, and
-/// a disjunction of no conditions is false, as `or: []` is in a filter.
+/// `(a) OR (b)`; one condition that filters nothing makes the whole disjunction filter nothing,
+/// and so does a disjunction of none, as an empty `or` does in a filter.
 fn any_of(conditions: Vec<Option<String>>) -> Option<String> {
-	if conditions.is_empty() {
-		return Some("FALSE".to_string());
-	}
 	let conditions: Option<Vec<String>> = conditions.into_iter().collect();
-	conditions.map(|c| format!("({})", c.join(") OR (")))
+	conditions.filter(|c| !c.is_empty()).map(|c| format!("({})", c.join(") OR (")))
 }
 
 /// The operators of a `Having*Filter`, in TS order.
@@ -1103,12 +1106,12 @@ mod tests {
 		assert_eq!(kinds(r#"{ min: { amount: { lessThan: "6" } } }"#).await, ["a", "b"]);
 		// A condition in a single object where a list is expected still filters.
 		assert_eq!(kinds("{ AND: { sum: { hop: { greaterThan: 9 } } } }").await, ["a"]);
-		// An `AND` of nothing lets every group through, an `OR` of nothing none.
+		// An `AND` or an `OR` of nothing lets every group through.
 		assert_eq!(kinds("{ AND: [] }").await, ["a", "b", "c"]);
-		assert_eq!(kinds("{ OR: [] }").await, Vec::<String>::new());
+		assert_eq!(kinds("{ OR: [] }").await, ["a", "b", "c"]);
 		assert_eq!(
 			kinds("{ OR: [{ OR: [] }, { sum: { hop: { equalTo: 9 } } }] }").await,
-			["b", "c"]
+			["a", "b", "c"]
 		);
 		scratch.remove().await;
 	}
@@ -1120,6 +1123,8 @@ mod tests {
 		for input in [
 			"{}",
 			r#"{"AND": []}"#,
+			r#"{"OR": []}"#,
+			r#"{"OR": [{"OR": []}, {"min": {"n": {"equalTo": 1}}}]}"#,
 			r#"{"AND": [{}]}"#,
 			r#"{"sum": {}}"#,
 			r#"{"sum": {"n": {}}}"#,
@@ -1129,20 +1134,8 @@ mod tests {
 		}
 		// In a disjunction, "nothing to filter" is true: the other side cannot narrow it.
 		let either = r#"{"OR": [{"min": {"n": {"equalTo": 1}}}, {}]}"#;
-		assert_eq!(having(&at, either).0, None);
-	}
-
-	/// An `OR` of no conditions is false, as `or: []` is in a filter: no group is let through.
-	#[test]
-	fn an_empty_or_in_having_is_false() {
-		let t = table(vec![column("n", "int4")], &[], &[]);
-		let at = AggregateTable::new(&t, Specs::new(true));
-		assert_eq!(having(&at, r#"{"OR": []}"#).0.as_deref(), Some("(FALSE)"));
-		let nested = r#"{"OR": [{"min": {"n": {"equalTo": 1}}}, {"OR": []}]}"#;
-		assert_eq!(having(&at, nested).0.as_deref(), Some(r#"(min(t."n") = $2) OR (FALSE)"#));
-		// `AND: []` is true, so it does not narrow a disjunction or anything else.
-		assert_eq!(having(&at, r#"{"AND": []}"#).0, None);
-		assert_eq!(having(&at, r#"{"OR": [{"AND": []}]}"#).0, None);
+		// The value of the alternative that was dropped is not bound: no statement could type it.
+		assert_eq!(having(&at, either), (None, vec![json!("existing")]));
 	}
 
 	#[test]
