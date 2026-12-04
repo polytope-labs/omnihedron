@@ -201,6 +201,35 @@ impl TableInfo {
 		self.column(name).or_else(|| self.hidden.iter().find(|c| c.name == name))
 	}
 
+	/// The columns that identify a row for ordering and paging: the primary key, or, for a table
+	/// without one, a unique constraint or a unique index on one column whose columns the database
+	/// does not let be NULL (a unique index allows any number of NULLs, and the columns of a view
+	/// are never `NOT NULL`). PostGraphile leaves such a table unordered, so a walk by cursor over
+	/// a table that changes repeats or skips rows; ordered by a key it does not. Empty when there
+	/// is none: the cursors of that table are positions.
+	pub fn order_key(&self) -> Vec<String> {
+		if !self.primary_keys.is_empty() {
+			return self.primary_keys.clone();
+		}
+		let not_null = |columns: &[String]| {
+			!columns.is_empty() &&
+				columns
+					.iter()
+					.all(|c| self.column_even_if_hidden(c).is_some_and(|column| column.not_null))
+		};
+		self.unique_constraints
+			.iter()
+			.map(|unique| unique.columns.as_slice())
+			.find(|columns| not_null(columns))
+			.map(<[String]>::to_vec)
+			.or_else(|| {
+				let indexed = |c: &&ColumnInfo| c.is_unique && c.not_null;
+				let column = self.columns.iter().chain(&self.hidden).find(indexed)?;
+				Some(vec![column.name.clone()])
+			})
+			.unwrap_or_default()
+	}
+
 	/// The columns a whole row is read with, when no field of the request decides: those the
 	/// schema exposes and the primary key, which `nodeId` and cursors are made of.
 	pub fn row_columns(&self) -> impl Iterator<Item = &ColumnInfo> {

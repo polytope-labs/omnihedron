@@ -21,7 +21,7 @@
 //! metadata table, the `--indexer` URL is a fallback.
 
 use std::{
-	collections::HashMap,
+	collections::{HashMap, HashSet},
 	sync::{Arc, LazyLock, Mutex, PoisonError},
 	time::{Duration, Instant},
 };
@@ -29,7 +29,7 @@ use std::{
 use async_graphql::dynamic::ResolverContext;
 use serde_json::{Map, Value, json};
 use tokio::sync::OnceCell;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::pg_to_gql_error;
 use crate::{
@@ -205,8 +205,14 @@ async fn read_metadata(
 	let stored: Map<String, Value> = rows
 		.iter()
 		.map(|row| {
-			let value = row.try_get::<_, Option<Value>>(1).ok().flatten();
-			(row.get::<_, String>(0), value.unwrap_or(Value::Null))
+			let key = row.get::<_, String>(0);
+			// A value that cannot be read (a number past a double) is absent from the answer,
+			// like one of the wrong type; the log says why.
+			let value = row.try_get::<_, Option<Value>>(1).unwrap_or_else(|error| {
+				report_unreadable(&key, &error);
+				None
+			});
+			(key, value.unwrap_or(Value::Null))
 		})
 		.collect();
 
@@ -253,6 +259,26 @@ async fn read_metadata(
 		metadata.insert("rowCountEstimate".to_string(), Value::Array(estimates.collect()));
 	}
 	Ok(metadata)
+}
+
+/// Why a stored value could not be read: the decoder's reason, when it has one.
+fn unreadable_reason(error: &tokio_postgres::Error) -> String {
+	std::error::Error::source(error).map_or_else(|| error.to_string(), ToString::to_string)
+}
+
+/// Say that the value stored under `key` cannot be read, the first time: the answer leaves it out,
+/// which a client reads as "not there", and every request that asks for it would say so again.
+fn report_unreadable(key: &str, error: &tokio_postgres::Error) {
+	static REPORTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+	let first = REPORTED.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_string());
+	if first {
+		// What the database holds is not written as it is: it may have a line break in it.
+		warn!(
+			key = ?key,
+			reason = ?unreadable_reason(error),
+			"A metadata value cannot be read — it is left out of the answer (said once for each key)"
+		);
+	}
 }
 
 /// How long what the `--indexer` URL reported is kept. The TypeScript service polls it every ten
@@ -432,7 +458,13 @@ pub async fn historical_arg_name(
 		.map_err(|e| {
 			anyhow::anyhow!("The history mode cannot be read: {}", super::pg_error_detail(&e))
 		})?;
-	let mode = rows.first().and_then(|row| row.try_get::<_, Option<Value>>(0).ok().flatten());
+	// A value that cannot be read is not "no value": the schema would have the wrong argument.
+	let mode = rows
+		.first()
+		.map(|row| row.try_get::<_, Option<Value>>(0))
+		.transpose()
+		.map_err(|e| anyhow::anyhow!("The history mode cannot be read: {}", unreadable_reason(&e)))?
+		.flatten();
 	let timestamp = mode.as_ref().and_then(Value::as_str) == Some("timestamp");
 	Ok(if timestamp { "timestamp" } else { "blockHeight" }.to_string())
 }
@@ -529,6 +561,41 @@ mod tests {
 				assert!(answer["errors"][0]["message"].is_string(), "{ty}: {answer}");
 			}
 		}
+	}
+
+	/// A stored value that cannot be read (a number past a double) is left out of the answer with a
+	/// word in the log, once for the key, and not silently; the history mode that cannot be read
+	/// is an error, not `blockHeight`.
+	#[tokio::test]
+	async fn a_metadata_value_that_cannot_be_read_is_said() {
+		use crate::schema::testing::{Logs, Scratch};
+		let ddl = "CREATE TABLE {s}._metadata (key varchar(255) PRIMARY KEY, value jsonb); \
+			INSERT INTO {s}._metadata VALUES ('chain', '\"1\"'), ('lastProcessedHeight', '1e400'), \
+			('historicalStateEnabled', '1e400'); \
+			CREATE TABLE {s}.shown (id text PRIMARY KEY);";
+		let logs = Logs::capture();
+		let Some(scratch) = Scratch::create("metaunread", ddl, 2).await else { return };
+		let history = historical_arg_name(&scratch.pool, &scratch.name).await;
+		let schema = scratch.schema(&[]).await;
+		let mut answers = Vec::new();
+		for _ in 0..2 {
+			answers
+				.push(scratch.query(&schema, "{ _metadata { chain lastProcessedHeight } }").await);
+		}
+		scratch.remove().await;
+		let error = history.expect_err("the history mode cannot be read");
+		assert!(error.to_string().contains("The history mode cannot be read"), "{error}");
+		for answer in answers {
+			assert_eq!(
+				answer["data"]["_metadata"],
+				json!({ "chain": "1", "lastProcessedHeight": null }),
+				"{answer}"
+			);
+		}
+		let log = logs.text();
+		// One word for each key that cannot be read, however many requests read it.
+		assert_eq!(log.matches("key=\"lastProcessedHeight\"").count(), 1, "{log}");
+		assert_eq!(log.matches("A metadata value cannot be read").count(), 2, "{log}");
 	}
 
 	/// `rowCountEstimate` lists the tables the schema exposes. The reference lists every table of

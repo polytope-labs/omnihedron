@@ -51,7 +51,7 @@ use crate::{
 	resolvers::statement_failed,
 	schema::{
 		inflector::{table_to_connection_field, table_to_type_name},
-		registry::{Owner, Types},
+		registry::{Owner, Types, warn_later},
 	},
 	sql::values::{row_to_json, select_list, table_info},
 	websocket::Socket,
@@ -78,7 +78,10 @@ pub fn register_subscriptions(tables: &[TableInfo], cfg: Arc<Config>, mut builde
 		let type_name = table_to_type_name(&table.name);
 		let field_name = table_to_connection_field(&table.name); // e.g. "transfers"
 		if !seen_fields.insert(field_name.clone()) {
-			tracing::warn!(field = %field_name, "Duplicate subscription field name — skipping");
+			// Said by the last pass of the build only, as the other warnings are.
+			warn_later(move || {
+				tracing::warn!(field = %field_name, "Duplicate subscription field name — skipping");
+			});
 			continue;
 		}
 		let payload_type = format!("{type_name}Payload");

@@ -120,7 +120,9 @@ async fn list_tables(
 		if is_internal_table(&name) || omit.read || tags.has("enum") {
 			continue;
 		}
-		if !field::<bool>(r, "readable")? {
+		// NULL for a table that was dropped since the list was made: not there to expose.
+		let Some(readable) = field::<Option<bool>>(r, "readable")? else { continue };
+		if !readable {
 			if log {
 				warn!(table = %name, "The database role cannot SELECT from the table — it is not exposed");
 			}

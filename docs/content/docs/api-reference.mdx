@@ -267,9 +267,9 @@ More examples:
 
 A cursor belongs to the `orderBy` that made it. Keep `orderBy` the same while paging. Under another ordering the cursor matches no row, or the database rejects its values.
 
-Cursors are interchangeable with the TypeScript service: a cursor from one works on the other.
+Cursors are interchangeable with the TypeScript service: a cursor from one works on the other, except for a table that has no primary key but a unique key (see below).
 
-A set that has no key, such as the result of a search function, uses row numbers instead: `["natural", 2]`.
+A set that has no key, such as the result of a search function or a view, uses row numbers instead: `["natural", 2]`. A row number is a position in the set, not a property of the row: it is exact only while the set does not change, and when rows are added or removed between two pages a page can repeat or skip rows. A table without a primary key is ordered and paged by a unique constraint, or a unique index on one column, whose columns are `NOT NULL`, when it has one; its cursors are then like those of a primary key. A unique index allows any number of `NULL`s, so a nullable column does not count. To get real cursors from a view, tag it `@primaryKey` in its comment.
 
 ### Backward Cursor Pagination (last / before)
 

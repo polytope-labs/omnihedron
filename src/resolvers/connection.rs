@@ -153,12 +153,13 @@ pub async fn resolve_connection(
 		order_by.iter().filter_map(|name| src.orders.get(name.as_str())).collect();
 	let distinct = distinct_columns(ctx, table);
 	// The rows of a search function are not ordered by their key: PostGraphile only adds the
-	// key to the order of a table's own connections. A table with no primary key (a view, say) is
-	// not ordered by anything it happens to have called `id`: nothing makes that unique, and
-	// its cursors are row numbers, as PostGraphile's are.
+	// key to the order of a table's own connections. A table with no primary key is ordered by a
+	// unique key on columns that cannot be NULL when it has one (PostGraphile does not). A view,
+	// say, is not ordered by anything it happens to have called `id`: nothing makes that unique,
+	// and its cursors are row numbers, as PostGraphile's are.
 	let primary_keys: Vec<KeyColumn> = match src.rows {
 		RowSource::Table => table
-			.primary_keys
+			.order_key()
 			.iter()
 			.map(|key| {
 				table.column_even_if_hidden(key).map_or_else(
@@ -655,6 +656,56 @@ mod tests {
 			}
 			assert_eq!(seen, [1, 2, 3, 4, 5], "{field}");
 		}
+		scratch.remove().await;
+	}
+
+	/// A table without a primary key that has a unique key on columns that cannot be NULL is
+	/// ordered and paged by it: the rows of a walk are the rows of the table, whatever order they
+	/// are stored in. One whose unique column can be NULL, and a view, have no such key, and their
+	/// cursors are positions.
+	#[tokio::test]
+	async fn a_table_without_a_primary_key_is_ordered_by_a_unique_key_that_cannot_be_null() {
+		use crate::schema::{cursor::decode_cursor, testing::Scratch};
+		let ddl = "CREATE TABLE {s}.items (id text NOT NULL UNIQUE, label text); \
+			INSERT INTO {s}.items VALUES ('c', 'x'), ('a', 'y'), ('e', 'x'), ('b', 'y'), ('d', 'x'); \
+			CREATE TABLE {s}.maybes (id text UNIQUE, label text); \
+			INSERT INTO {s}.maybes VALUES ('b', 'x'), ('a', 'y'); \
+			CREATE TABLE {s}.pairs (a text NOT NULL, b text NOT NULL, UNIQUE (a, b)); \
+			INSERT INTO {s}.pairs VALUES ('x', '2'), ('x', '1'), ('w', '9');";
+		let Some(scratch) = Scratch::create("uniquekey", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+
+		let expected = all(&scratch, &schema, "orderBy: [NATURAL]").await;
+		assert_eq!(expected, ["a", "b", "c", "d", "e"]);
+		for size in [1, 2, 3] {
+			for backwards in [false, true] {
+				let walked =
+					walk(&scratch, &schema, "orderBy: [NATURAL]", size, backwards, &expected).await;
+				assert_eq!(walked, expected, "pages of {size}, backwards: {backwards}");
+			}
+		}
+		// Under a column that is not unique the key follows it, and the cursors are the key's.
+		let by_label = all(&scratch, &schema, "orderBy: [LABEL_DESC]").await;
+		assert_eq!(by_label, ["a", "b", "c", "d", "e"]);
+		let page = |field: &str| {
+			format!("{{ {field}(first: 1) {{ nodes {{ id }} pageInfo {{ endCursor }} }} }}")
+		};
+		let answer = scratch.query(&schema, &page("items")).await;
+		let end = answer["data"]["items"]["pageInfo"]["endCursor"].as_str().expect("a cursor");
+		assert_eq!(decode_cursor(end).unwrap(), json!(["primary_key_asc", ["a"]]));
+		// A unique column that can be NULL is no key: positions, as before.
+		let answer = scratch.query(&schema, &page("maybes")).await;
+		let end = answer["data"]["maybes"]["pageInfo"]["endCursor"].as_str().expect("a cursor");
+		assert_eq!(decode_cursor(end).unwrap(), json!(["natural", 1]));
+		// A unique constraint on two columns is a key: both.
+		let answer = scratch.query(&schema, "{ pairs { nodes { a b } } }").await;
+		let rows: Vec<String> = answer["data"]["pairs"]["nodes"]
+			.as_array()
+			.expect("rows")
+			.iter()
+			.map(|row| format!("{}{}", row["a"].as_str().unwrap(), row["b"].as_str().unwrap()))
+			.collect();
+		assert_eq!(rows, ["w9", "x1", "x2"], "{answer}");
 		scratch.remove().await;
 	}
 

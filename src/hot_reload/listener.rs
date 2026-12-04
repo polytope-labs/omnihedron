@@ -164,7 +164,7 @@ pub struct Reloader {
 /// A schema, and what it was built from.
 pub struct Loaded {
 	pub schema: Schema,
-	/// The tables the schema has.
+	/// The tables the schema has: not those a name clash left out.
 	pub tables: usize,
 	/// The tables the catalog listed: what `/health` compares with the database's.
 	pub listed: usize,
@@ -182,14 +182,24 @@ struct Source {
 }
 
 impl Source {
-	async fn read(schema_pool: &Arc<Pool>, cfg: &Config) -> anyhow::Result<Source> {
-		let introspection = introspect(schema_pool, &cfg.name).await?;
-		// The history mode may have changed too. Not being able to read it fails the load: a
-		// schema without the `timestamp` argument of a project that has it would be wrong until
-		// the next one.
-		let historical =
-			crate::resolvers::metadata::historical_arg_name(schema_pool, &cfg.name).await?;
-		Ok(Source { introspection, historical })
+	/// Read the database, in a task of its own. The reads hold a pooled connection while their
+	/// statements run, and a caller that stops waiting (the rebuild timeout) would drop them in
+	/// the middle of one: the connection goes back to the pool with the statement still running,
+	/// and the next request waits behind it. The task goes on to its end, with the time each
+	/// statement has, and gives the connection back when it is idle.
+	async fn read(schema_pool: &Arc<Pool>, cfg: &Arc<Config>) -> anyhow::Result<Source> {
+		let (pool, cfg) = (schema_pool.clone(), cfg.clone());
+		tokio::spawn(async move {
+			let introspection = introspect(&pool, &cfg.name).await?;
+			// The history mode may have changed too. Not being able to read it fails the load: a
+			// schema without the `timestamp` argument of a project that has it would be wrong
+			// until the next one.
+			let historical =
+				crate::resolvers::metadata::historical_arg_name(&pool, &cfg.name).await?;
+			Ok(Source { introspection, historical })
+		})
+		.await
+		.map_err(|e| anyhow::anyhow!("Reading the schema panicked: {e}"))?
 	}
 
 	/// The same number for the same source. A reload that reads what the schema in use was built
@@ -211,16 +221,16 @@ impl Source {
 		let Source { introspection, historical } = self;
 		let Introspection { tables, listed, enums, search_functions } = introspection;
 		let cfg = cfg.clone();
-		let counts = (tables.len(), enums.len(), search_functions.len());
-		let schema =
+		let search_functions_count = search_functions.len();
+		let built =
 			blocking(move || build_schema(&tables, &enums, cfg, &historical, &search_functions))
 				.await??;
 		Ok(Loaded {
-			schema,
-			tables: counts.0,
+			schema: built.schema,
+			tables: built.tables,
 			listed,
-			enums: counts.1,
-			search_functions: counts.2,
+			enums: built.enums,
+			search_functions: search_functions_count,
 			built_from,
 		})
 	}
@@ -683,6 +693,23 @@ mod tests {
 		let snapshot = state.snapshot();
 		assert!(snapshot.stale.is_none());
 		assert_eq!(snapshot.reloads, 1);
+		scratch.remove().await;
+	}
+
+	/// A rebuild that is given up on does not give its connection back with a statement running,
+	/// which the next request would wait behind: the read goes on in a task of its own, and the
+	/// connection is the pool's again when that is over.
+	#[tokio::test]
+	async fn a_read_that_is_given_up_on_returns_its_connection_when_it_ends() {
+		let ddl = "CREATE TABLE {s}.items (id text PRIMARY KEY);";
+		let Some(scratch) = Scratch::create("giveup", ddl, 1).await else { return };
+		let impossible = Timing { rebuild_timeout: Duration::from_millis(1), ..quick() };
+		let reloader = reloader(&scratch, &[], impossible).await;
+		let error = reloader.reload().await.expect_err("it takes longer than a millisecond");
+		assert!(format!("{error:#}").contains("not rebuilt within"), "{error:#}");
+		// The pool's one connection is still in the read's hands, in the middle of a statement.
+		assert_eq!(scratch.pool.status().available, 0);
+		until("the read did not end", || scratch.pool.status().available == 1).await;
 		scratch.remove().await;
 	}
 

@@ -51,7 +51,8 @@ pub async fn database_schema(
 		return None;
 	}
 	let schema = build_schema(&tables, &enums, cfg.clone(), "blockHeight", &search_functions)
-		.expect("schema");
+		.expect("schema")
+		.schema;
 	Some((schema, cfg))
 }
 

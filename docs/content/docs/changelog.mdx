@@ -312,7 +312,10 @@ Limits on one request
   build.
 - A table or view without a primary key is paged by row number, as PostGraphile does. It was paged
   by its `id` column, as if that were unique, which skipped rows that shared the value at a page
-  boundary.
+  boundary. A table without a primary key that has a unique constraint, or a unique index on one
+  column, on columns that are `NOT NULL` is ordered and paged by it, with the cursors of a primary
+  key. PostGraphile leaves such a table unordered, so a walk over a table that changes repeated or
+  skipped rows; this is an intended difference.
 - The default of an `Int` variable is checked like a literal: a value outside 32 bits is a
   validation error, as in the TypeScript service. Page arguments that cannot be added are an
   error instead of an overflow.

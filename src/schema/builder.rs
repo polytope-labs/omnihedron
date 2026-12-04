@@ -92,6 +92,13 @@ impl FieldNames {
 	}
 }
 
+/// A schema, and how many tables and enums it has once the ones a name clash left out are gone.
+pub struct Built {
+	pub schema: Schema,
+	pub tables: usize,
+	pub enums: usize,
+}
+
 /// Build the complete dynamic GraphQL schema from an introspected set of tables.
 ///
 /// `historical_arg_name` controls whether historical tables expose a `blockHeight`
@@ -109,7 +116,7 @@ pub fn build_schema(
 	cfg: Arc<Config>,
 	historical_arg_name: &str,
 	search_functions: &[crate::introspection::SearchFunction],
-) -> anyhow::Result<Schema> {
+) -> anyhow::Result<Built> {
 	let (mut tables, mut enums) = (tables.to_vec(), enums.to_vec());
 	loop {
 		forget_warnings();
@@ -117,11 +124,12 @@ pub fn build_schema(
 			assemble(&tables, &enums, &cfg, historical_arg_name, search_functions).finish();
 		if clashes.is_empty() {
 			say_warnings();
-			return builder
+			let schema = builder
 				.extension(crate::pipeline::ext::PipelineExtension)
 				.limit_recursive_depth(crate::validation::guard::MAX_RECURSION_DEPTH)
 				.finish()
-				.map_err(|e| anyhow::anyhow!("Schema build error: {e}"));
+				.map_err(|e| anyhow::anyhow!("Schema build error: {e}"))?;
+			return Ok(Built { schema, tables: tables.len(), enums: enums.len() });
 		}
 		leave_out(&mut tables, &mut enums, &clashes)?;
 	}
@@ -1364,7 +1372,7 @@ mod tests {
 
 	fn build(tables: &[TableInfo]) -> anyhow::Result<Schema> {
 		let cfg = Arc::new(Config::parse_from(["omnihedron", "-n", "app"]));
-		build_schema(tables, &[], cfg, "blockHeight", &[])
+		build_schema(tables, &[], cfg, "blockHeight", &[]).map(|built| built.schema)
 	}
 
 	/// Of two enums that make one type name the first keeps it and its columns, and the later one
@@ -1388,7 +1396,10 @@ mod tests {
 			table("jobs", vec![col("id"), typed("a", "a_state"), typed("b", "b_state")], vec![]);
 		let cfg = Arc::new(Config::parse_from(["omnihedron", "-n", "app"]));
 		let enums = [enum_of("a_state", &["X", "Y"]), enum_of("b_state", &["P", "Q"])];
-		let sdl = build_schema(&[jobs], &enums, cfg, "blockHeight", &[]).expect("builds").sdl();
+		let built = build_schema(&[jobs], &enums, cfg, "blockHeight", &[]).expect("builds");
+		// What the schema has, not what it was given.
+		assert_eq!((built.tables, built.enums), (1, 1));
+		let sdl = built.schema.sdl();
 
 		assert!(sdl.contains("enum State {\n\tX\n\tY\n}"), "the first keeps the name: {sdl}");
 		let job = members(&sdl, "type Job ");
