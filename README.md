@@ -34,20 +34,6 @@ Measured against PostGraphile on Node.js, on the same database:
 
 The numbers and how they were measured are on the [Performance](https://polytope-labs.github.io/omnihedron/performance) page.
 
-## Documentation
-
-| Page | What it covers |
-|---|---|
-| [Installation](https://polytope-labs.github.io/omnihedron/installation) | Building and running |
-| [Configuration](https://polytope-labs.github.io/omnihedron/configuration) | Flags, environment variables, limits |
-| [Docker](https://polytope-labs.github.io/omnihedron/docker) | The image and its health check |
-| [Deployment](https://polytope-labs.github.io/omnihedron/deployment) | Running it in production |
-| [API reference](https://polytope-labs.github.io/omnihedron/api-reference) | Every kind of query, with examples |
-| [Migration](https://polytope-labs.github.io/omnihedron/migration) | Coming from `@subql/query` or from omnihedron 1.x, and every difference from PostGraphile |
-| [How it works](https://polytope-labs.github.io/omnihedron/how-it-works) | Architecture, and how the schema and the SQL are made |
-| [Testing](https://polytope-labs.github.io/omnihedron/testing) | The tests that compare every answer with PostGraphile |
-| [Changelog](https://polytope-labs.github.io/omnihedron/changelog) | What changed in each release |
-
 ## Development
 
 ```bash
