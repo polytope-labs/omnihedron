@@ -119,27 +119,37 @@ LIMIT 1
 -- By nodeId: the same, with one condition per primary key column
 ```
 
-## Forward relation
+## Under a list of parents
 
-Following a foreign key, such as `book.creator`. The lookups of one request are collected by a dataloader and run as one statement per table:
+A relation is read for every parent row of a page, and the statements below are written for one parent. They read the values of the parent (the key of a relation) as `__parent.v1`, `__parent.v2` and so on, each cast to the type of the column it is compared with. A dataloader collects the statements that the parents of a page ask for and runs the ones that are the same as one statement (see [Dataloader for relation batching](/performance#9-dataloader-for-relation-batching)):
 
 ```sql
-SELECT k.ord AS "__key", {selected columns}
-FROM unnest($1::text[]) WITH ORDINALITY AS k(v, ord)
-JOIN "{schema}"."{related_table}" AS t ON t."id" = k.v::{key type}
-WHERE t._block_range @> $2::text::bigint
+SELECT x.*, __parent.ord AS "__key"
+FROM unnest($n+1::text[], …) WITH ORDINALITY AS __parent(v1, …, ord)
+CROSS JOIN LATERAL (<the statement of one parent>) AS x
 ```
 
-The keys are one array parameter, whatever their number, and each row says which key it answers.
+The statement is the same whatever the number of parents, and each row says which parent it answers. This is the form of the rows, the count and the page-info checks of a nested connection, of its aggregates, and of the relations below.
 
-The related row is read at the same historical value as its parent.
+## Forward relation
+
+Following a foreign key, such as `book.creator`:
+
+```sql
+SELECT {selected columns}
+FROM "{schema}"."{related_table}" AS t
+WHERE t."{key}" = __parent.v1::{key type} AND t._block_range @> $1::bigint
+ORDER BY t._id ASC
+```
+
+The related row is read at the same historical value as its parent. The condition on `_block_range` and the `ORDER BY` are only on a historical table.
 
 ## Backward relation
 
 A connection of child records, such as `author.books`. It is the connection engine with one more condition:
 
 ```sql
-... WHERE t."{fk_column}" = $N AND {H} AND {filter} ...
+... WHERE t."{fk_column}" = __parent.v1::{fk type} AND {H} AND {filter} ...
 ```
 
 A one-to-one backward relation reads one row:
@@ -147,7 +157,7 @@ A one-to-one backward relation reads one row:
 ```sql
 SELECT {selected columns}
 FROM "{schema}"."{child_table}" AS t
-WHERE t."{fk_column}" = $1 AND t._block_range @> $2::bigint
+WHERE t."{fk_column}" = __parent.v1::{fk type} AND t._block_range @> $1::bigint
 LIMIT 1
 ```
 
@@ -156,7 +166,14 @@ LIMIT 1
 The connection engine over the far table, limited to the rows the junction table links:
 
 ```sql
-... WHERE t."id" IN (SELECT j."{far_key}" FROM "{schema}"."{junction}" j WHERE j."{near_key}" = $N) ...
+... WHERE t."id" IN (SELECT j."{far_key}" FROM "{schema}"."{junction}" j WHERE j."{near_key}" = __parent.v1::{near key type}) ...
+```
+
+The columns of the junction row that an edge shows are read with one statement for each edge, which the dataloader runs as one:
+
+```sql
+SELECT {junction columns} FROM "{schema}"."{junction}" j
+WHERE j."{near_key}" = __parent.v1::{near key type} AND j."{far_key}" = __parent.v2::{far key type}
 ```
 
 ## Full-text search

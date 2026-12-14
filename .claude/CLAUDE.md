@@ -105,7 +105,7 @@ A request that never ran answers HTTP 400 without `data`. A request with a faile
 ### Relations
 
 - A foreign key is one-to-one when a single-column unique index covers it: a primary key, a `UNIQUE` constraint, or a bare `CREATE UNIQUE INDEX`. Partial and expression indexes do not count. The relation *filter* looks at constraints only, as the filter plugin does.
-- Forward relation lookups are batched by a `DataLoader` (`resolvers/dataloader.rs`).
+- What a field reads under every parent row of a page is batched by a `DataLoader` (`resolvers/dataloader.rs`): the rows, count and page-info flags of a nested connection, its aggregates, the junction rows of a many-to-many edge, one-to-one relations and forward relations. A resolver describes the statement for one parent, which reads the values of its parent as `__parent.vN`; the loader runs the statements asked for together as one, with a lateral join over an array of the parents.
 - Composite foreign keys are skipped with a warning.
 
 ### Operations
@@ -177,7 +177,7 @@ src/
     connection.rs          # The connection engine (root, nested, many-to-many, search)
     single.rs              # Lookup by key, by nodeId, node()
     relations.rs           # Forward, backward and many-to-many relations
-    dataloader.rs          # Batches forward relation lookups
+    dataloader.rs          # Batches the statements every parent row of a page asks
     aggregates.rs          # aggregates and groupedAggregates
     metadata.rs            # _metadata, _metadatas, historical argument name
     search.rs              # Full-text search fields
@@ -372,17 +372,24 @@ SELECT {all columns} FROM "{schema}"."{table}" AS t
 WHERE t."id" = $1::text::{type} [AND t._block_range @> $2::text::bigint ORDER BY lower(t._block_range) DESC] LIMIT 1
 ```
 
-**Forward relation** (batched by the dataloader):
+**Under a list of parents** (`resolvers/dataloader.rs`): a statement is written for one parent, and reads the values of the parent as `__parent.v1`, `__parent.v2`, … cast to the type of the column they are compared with. The loader runs those that are the same statement for different parents as one:
 ```sql
-SELECT {columns} FROM "{schema}"."{related_table}" AS t
-WHERE t."id" IN ($1, $2, ...) [AND t._block_range @> $N::bigint]
+SELECT x.*, __parent.ord AS "__key"
+FROM unnest($n+1::text[], …) WITH ORDINALITY AS __parent(v1, …, ord)
+CROSS JOIN LATERAL (<the statement of one parent>) AS x
 ```
 
-**Backward relation:** the connection engine with the fixed condition `t."{fk_column}" = $N`.
+**Forward relation:**
+```sql
+SELECT {columns} FROM "{schema}"."{related_table}" AS t
+WHERE t."{key}" = __parent.v1::{type} [AND t._block_range @> $1::bigint]
+```
 
-**Many-to-many:** the connection engine with `t."id" IN (SELECT j."{far_key}" FROM {junction} j WHERE j."{near_key}" = $N)`.
+**Backward relation:** the connection engine with the fixed condition `t."{fk_column}" = __parent.v1::{type}`.
 
-**Aggregates:** the connection value carries `_agg_ctx` (`schema`, `table`, `from`, `where_clause`, `params`), a WHERE without cursors and pagination. `resolvers/aggregates.rs` runs one `SELECT … FROM … WHERE … [GROUP BY …] [HAVING …]` over it.
+**Many-to-many:** the connection engine with `t."id" IN (SELECT j."{far_key}" FROM {junction} j WHERE j."{near_key}" = __parent.v1::{type})`.
+
+**Aggregates:** the connection value carries `_agg_ctx` (`schema`, `table`, `from`, `where_clause`, `params`, `parent_values`), a WHERE without cursors and pagination. `resolvers/aggregates.rs` runs one `SELECT … FROM … WHERE … [GROUP BY …] [HAVING …]` over it, through the loader when the connection is under a parent.
 
 ---
 

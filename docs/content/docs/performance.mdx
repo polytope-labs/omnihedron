@@ -108,7 +108,24 @@ Omnihedron uses a three-tier statement cache to let PostgreSQL skip the parse+pl
 
 ### 9. Dataloader for relation batching
 
-Forward relation lookups are batched via async-graphql's `DataLoader`. Instead of firing N individual queries for N parent rows (the classic N+1 problem), the dataloader collects all foreign key values in a tick and resolves them in a single query. The keys are one array parameter, joined to the table (`FROM unnest($1::text[]) WITH ORDINALITY AS k(v, ord) JOIN … ON t.id = k.v::{type}`), so the statement is the same whatever the number of keys. This is a significant win for deeply nested queries like `transfers { nodes { account { name } } }`.
+A field under a list of parent rows would read the database once for every parent: the classic N+1 problem, which multiplies with each level of nesting. Omnihedron batches every such read through async-graphql's `DataLoader`, so a nested field costs the same statements for a page of one parent and for a page of a thousand:
+
+- the rows of a nested connection, its `totalCount`, and its `hasNextPage` and `hasPreviousPage`
+- the `aggregates` and `groupedAggregates` of a nested connection
+- many-to-many connections, the columns of their edges, and the junction rows of an edge
+- backward one-to-one relations and forward relations
+
+Each field describes the statement for one parent. It reads the values of its parent (the key of a relation) as `__parent.v1`, `__parent.v2` and so on, and everything else as parameters the parents share. The dataloader collects the statements that the fields of a page ask for in a tick, groups those that are the same statement for different parents, and runs each group as one statement with a lateral join:
+
+```sql
+SELECT x.*, __parent.ord AS "__key"
+FROM unnest($n+1::text[], …) WITH ORDINALITY AS __parent(v1, …, ord)
+CROSS JOIN LATERAL (<the statement of one parent>) AS x
+```
+
+Each array holds one value of every parent of the group, so the statement text is the same whatever the number of parents and one prepared statement serves them all. Each value is cast to the type of the column it is compared with, so a row is found by the equality of that type and not of its text. A row carries the position of its parent in `__key`, and keeps the order its `ORDER BY` gave it: a parent that has no rows gets an empty list. A statement that PostgreSQL refuses fails only the fields that asked for it, not the others that were batched with it.
+
+A query such as `iOrderV3s { nodes { fills { totalCount nodes { outputAssets { totalCount nodes { id } } } } } }` runs two statements for the page, and two for each nested connection (its rows and its count), at any page size. The fields of one object are resolved one after another, so in a page whose parents differ (some have fills, some have none) the parents that have fills reach their next field one round after the others, and that field runs as two groups of parents. What a request costs is its fields times the kinds of parent in the page, never the number of parents.
 
 ## Benchmarks
 

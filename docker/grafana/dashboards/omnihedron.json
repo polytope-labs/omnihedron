@@ -338,7 +338,7 @@
     },
     {
       "title": "DataLoader Batch Size (p50 / p99)",
-      "description": "Number of distinct keys per DataLoader batch. Higher = more efficient batching of forward relation lookups.",
+      "description": "Number of distinct keys per DataLoader batch. Higher = more efficient batching of what nested fields read under each parent row (relations, nested connections, their counts and aggregates).",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 48 },
       "datasource": "Prometheus",
