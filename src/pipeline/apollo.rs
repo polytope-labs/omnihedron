@@ -714,9 +714,14 @@ pub(crate) fn with_client(
 ) -> GqlRequest {
 	request
 		.data(StatementLoader::dataloader(client.clone()))
-		.data(client.cancel_on_drop())
+		.data(CancelWithRequest(client.cancel_on_drop()))
 		.data(client)
 }
+
+/// The guard of a request's client, in the data of the request. The data of a request holds one
+/// value of each type, so a guard under its own name cannot be replaced by another
+/// `.data(DropGuard)`, which would drop this one and cancel the request.
+struct CancelWithRequest(#[allow(dead_code)] tokio_util::sync::DropGuard);
 
 /// What a request that was dropped at its deadline is told.
 pub fn deadline_error(cfg: &Config) -> ServerError {
@@ -1593,9 +1598,12 @@ mod tests {
 			"{:?}",
 			started.elapsed()
 		);
-		// A statement of the loader was running at the deadline: the six owners, and that one.
+		// What was counted by the deadline: the six statements of the owners, and a group of the
+		// loader (5 owners) for each that had begun. The loader's batches run at the same time,
+		// each its groups one after another, and a group is counted when it begins, so how many
+		// had begun depends on how the six were split into batches (three, usually): at least one.
 		let at_deadline = statements.load(Ordering::SeqCst);
-		assert!(at_deadline > 6, "{at_deadline} statements at the deadline");
+		assert!(at_deadline > 6 && (at_deadline - 6) % 5 == 0, "{at_deadline} at the deadline");
 
 		// The connection comes back as soon as the statement that was abandoned is over, not when
 		// the five that were still to run would have been (2.5 s later).

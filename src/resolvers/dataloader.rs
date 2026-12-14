@@ -164,6 +164,14 @@ impl StatementLoader {
 	/// same instant is one batch, however many keys there are: a parent row asks for each of its
 	/// fields, and a batch that was cut at a number of keys would run the same statement again
 	/// for the parents after the cut.
+	///
+	/// The loader waits a millisecond for its batch, which is for a request whose resolution is
+	/// not all done by then to have its batches cut: it is the task that the loader spawns for a
+	/// batch that is not run until the request has nothing more to ask, when the request is in a
+	/// task of a worker and the spawned task is in the worker's LIFO slot, which no other worker
+	/// takes. When it is not (three tasks in a row take the slot, or the request is polled by a
+	/// thread that is no worker) an idle worker takes it at once, and only the millisecond keeps
+	/// the batch whole: it is cut when one pass of resolution lasts longer than that.
 	pub fn dataloader(client: Arc<RequestClient>) -> DataLoader<Self> {
 		DataLoader::new(Self { client }, tokio::spawn).max_batch_size(usize::MAX)
 	}
@@ -232,8 +240,8 @@ impl Loader<ParentStatement> for StatementLoader {
 	) -> Result<HashMap<ParentStatement, Self::Value>, Self::Error> {
 		crate::metrics::record_dataloader_batch_size(keys.len());
 
-		// The groups in the order they were first seen: the order they run in does not depend on a
-		// hash.
+		// The groups in the order they were first seen in `keys`, which the dataloader takes from a
+		// set: the order varies from one batch to the next, and does not matter.
 		let mut positions: HashMap<(&str, String, usize, Reads), usize> = HashMap::new();
 		let mut groups: Vec<Vec<&ParentStatement>> = Vec::new();
 		for key in keys {

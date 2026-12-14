@@ -56,8 +56,8 @@ pub async fn database_schema(
 	Some((schema, cfg))
 }
 
-/// Send `query` to `schema` over the pool, and read the answer and how many statements it sent to
-/// the database (a statement that answers a page of parents counts once). They are counted by the
+/// Send `query` to `schema` over the pool, and read the answer and how many statements it ran (a
+/// statement that answers a page of parents counts once). They are counted by the
 /// request's own client: tests run at the same time, and the metric of the process is shared by
 /// all of them.
 pub async fn query_counting(
@@ -70,8 +70,8 @@ pub async fn query_counting(
 }
 
 /// [`query_counting`] for a request that may run `limit` statements, which it counts against the
-/// bound as the request does (one for each parent that a statement answers): the answer, the
-/// statements sent, and the statements charged.
+/// bound as the request does (a statement for many parents by what it reads for each): the
+/// answer, the statements that began (`RequestClient::round_trips`), and the statements charged.
 pub async fn query_bounded(
 	pool: &Arc<Pool>,
 	schema: &(Schema, Arc<Config>),

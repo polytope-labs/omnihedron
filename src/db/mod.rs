@@ -199,8 +199,9 @@ pub struct RequestClient {
 	/// bound their sum. The operations of a batch count on one: see [`Self::counting_on`].
 	statements: Arc<AtomicUsize>,
 	limit: usize,
-	/// The statements sent to the database, however many parents each answers. Tests read it; the
-	/// bound is on `statements`.
+	/// The statements that passed [`Self::begin`], however many parents each answers: a statement
+	/// that was cancelled while it waited for a connection, or that could not connect, is in it.
+	/// Tests read it; the bound is on `statements`.
 	#[cfg(test)]
 	round_trips: AtomicUsize,
 	/// The statements that failed, and the ones refused for a value of the request: of each, the
@@ -429,8 +430,7 @@ impl RequestClient {
 		self
 	}
 
-	/// How many statements were sent to the database: one for each, however many parents it
-	/// answers.
+	/// How many statements passed `begin`: one for each, however many parents it answers.
 	#[cfg(test)]
 	pub(crate) fn round_trips(&self) -> usize {
 		self.round_trips.load(Ordering::Relaxed)
