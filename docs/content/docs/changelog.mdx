@@ -20,8 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them, and every level multiplied it: the query of issue #40, a page of orders with their assets
   and fills, ran 9,738 statements for 1,000 orders. They are batched across the parents of a
   page. A field describes the statement for one parent, which reads the values of its parent, and
-  the dataloader that already batched forward relations runs the statements that were asked for
-  together as one, with a lateral join over an array of the parents. A nested connection costs
+  a new dataloader, which replaces the one that batched forward relations, runs the statements
+  that were asked for together as one, with a lateral join over an array of the parents. A nested connection costs
   the same statements for one parent and for a page of a thousand: the query of the issue runs 12
   statements (9,738 before), two for the page and two for each of its five nested connections,
   when every order of the page has fills. A page whose parents differ runs a few more, for the

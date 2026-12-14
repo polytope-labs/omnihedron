@@ -340,8 +340,6 @@ impl SocketExecutor {
 			self.cfg.request_deadline(),
 		));
 		let loader = StatementLoader::dataloader(client.clone());
-		// What one event reads is not what the next should.
-		loader.enable_all_cache(false);
 		// Held by the stream, so that a subscription that is dropped (the client unsubscribed or
 		// left) stops the statements that the loader still has to run for its last event.
 		let cancel = client.cancel_on_drop();

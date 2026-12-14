@@ -105,7 +105,7 @@ A request that never ran answers HTTP 400 without `data`. A request with a faile
 ### Relations
 
 - A foreign key is one-to-one when a single-column unique index covers it: a primary key, a `UNIQUE` constraint, or a bare `CREATE UNIQUE INDEX`. Partial and expression indexes do not count. The relation *filter* looks at constraints only, as the filter plugin does.
-- What a field reads under every parent row of a page is batched by a `DataLoader` (`resolvers/dataloader.rs`): the rows, count and page-info flags of a nested connection, its aggregates, the junction rows of a many-to-many edge, one-to-one relations and forward relations. A resolver describes the statement for one parent, which reads the values of its parent as `__parent.vN`; the loader runs the statements asked for together as one, with a lateral join over an array of the parents.
+- What a field reads under every parent row of a page is batched by a `DataLoader` (`resolvers/dataloader.rs`): the rows, count and page-info flags of a nested connection, its aggregates, the junction rows of a many-to-many edge, one-to-one relations and forward relations. A resolver describes the statement for one parent, which reads the values of its parent as `__parent.vN`; the loader runs the statements asked for together as one, with a lateral join over an array of the parents. A statement for n parents counts n against `MAX_STATEMENTS` (`RequestClient::query_for`), and the request's client is cancelled when the request is dropped, so the loader's task stops with it.
 - Composite foreign keys are skipped with a warning.
 
 ### Operations
