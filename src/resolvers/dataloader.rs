@@ -107,11 +107,10 @@ impl Hash for ParentStatement {
 }
 
 impl ParentStatement {
-	/// The two ask for the same statement, of different parents.
-	fn is_the_statement_of(&self, other: &Self) -> bool {
-		self.sql == other.sql &&
-			self.params == other.params &&
-			self.values.len() == other.values.len()
+	/// What the statements of one group have in common: the statement, what the parents share (as
+	/// JSON text, which a `Value` does not hash) and how many values each parent has.
+	fn group(&self) -> (&str, String, usize) {
+		(&self.sql, serde_json::to_string(&self.params).unwrap_or_default(), self.values.len())
 	}
 }
 
@@ -193,12 +192,16 @@ impl Loader<ParentStatement> for StatementLoader {
 	) -> Result<HashMap<ParentStatement, Self::Value>, Self::Error> {
 		crate::metrics::record_dataloader_batch_size(keys.len());
 
+		// The groups in the order they were first seen: the order they run in does not depend on a
+		// hash.
+		let mut positions: HashMap<(&str, String, usize), usize> = HashMap::new();
 		let mut groups: Vec<Vec<&ParentStatement>> = Vec::new();
 		for key in keys {
-			match groups.iter_mut().find(|group| group[0].is_the_statement_of(key)) {
-				Some(group) => group.push(key),
-				None => groups.push(vec![key]),
-			}
+			let position = *positions.entry(key.group()).or_insert_with(|| {
+				groups.push(Vec::new());
+				groups.len() - 1
+			});
+			groups[position].push(key);
 		}
 
 		let mut found = HashMap::with_capacity(keys.len());
