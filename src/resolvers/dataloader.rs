@@ -48,7 +48,6 @@ use std::{
 	collections::HashMap,
 	hash::{Hash, Hasher},
 	sync::Arc,
-	time::Duration,
 };
 
 use async_graphql::{
@@ -165,16 +164,8 @@ impl StatementLoader {
 	/// same instant is one batch, however many keys there are: a parent row asks for each of its
 	/// fields, and a batch that was cut at a number of keys would run the same statement again
 	/// for the parents after the cut.
-	///
-	/// The batch is not waited for. The task the loader spawns for it runs on the worker of the
-	/// request, which does not let another take it, once the request has nothing more to ask: that
-	/// is when every parent of the page has asked, and a delay would only keep them waiting. (A
-	/// request polled by a thread that is no worker has its batches cut by any delay: the loader
-	/// is for the requests of the server, which run in tasks.)
 	pub fn dataloader(client: Arc<RequestClient>) -> DataLoader<Self> {
-		DataLoader::new(Self { client }, tokio::spawn)
-			.delay(Duration::ZERO)
-			.max_batch_size(usize::MAX)
+		DataLoader::new(Self { client }, tokio::spawn).max_batch_size(usize::MAX)
 	}
 
 	/// Run the statements of a group, which are one statement for different parents: the rows of
