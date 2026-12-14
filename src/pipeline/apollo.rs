@@ -50,7 +50,7 @@ use super::{
 };
 use crate::{
 	config::Config,
-	resolvers::dataloader::RelationLoader,
+	resolvers::dataloader::StatementLoader,
 	validation::{
 		INTERNAL_SERVER_ERROR, coded, guard,
 		variables::{coerce_variable_values, js_number},
@@ -689,8 +689,8 @@ pub fn prepare(
 
 /// What an operation reads the database through: one connection for all of it, which the first
 /// statement takes from the pool, and a bound on the statements counted on `statements`, which
-/// the operations of a batch share. The loader of relations runs its statements on the same
-/// connection.
+/// the operations of a batch share. The loader of the statements that every parent row asks runs
+/// them on the same connection.
 pub fn with_database(
 	request: GqlRequest,
 	pool: &deadpool_postgres::Pool,
@@ -699,11 +699,7 @@ pub fn with_database(
 ) -> GqlRequest {
 	let client = crate::db::RequestClient::with_explain(pool, explain).counting_on(statements);
 	let client = Arc::new(client);
-	let loader = async_graphql::dataloader::DataLoader::new(
-		RelationLoader::new(client.clone()),
-		tokio::spawn,
-	);
-	request.data(loader).data(client)
+	request.data(StatementLoader::dataloader(client.clone())).data(client)
 }
 
 /// What a request that was dropped at its deadline is told.
@@ -1481,9 +1477,11 @@ mod tests {
 		assert_eq!(run_with(&flags, Method::POST, post(two)).await.status, 500);
 	}
 
-	/// A nested connection runs one statement for each parent, and the timeout of a statement does
-	/// not bound their sum: the deadline of the request does. Past it the statements stop, the
-	/// statement that is running ends on the server, and the connection goes back to the pool idle.
+	/// A request that asks for many fields runs many statements, and the timeout of a statement
+	/// does not bound their sum: the deadline of the request does. Past it the statements stop,
+	/// the statement that is running ends on the server, and the connection goes back to the pool
+	/// idle. (The statements of a nested connection are one for the whole page of its parents, so
+	/// it takes fields, not rows, to run so many.)
 	#[tokio::test]
 	async fn the_statements_of_a_request_stop_at_its_deadline() {
 		use std::time::{Duration, Instant};
@@ -1496,11 +1494,22 @@ mod tests {
 			return;
 		};
 		let apq = ApqCache::default();
-		// 25 aliases of a nested connection on each of the 320 orders: some 8,000 statements, which
-		// take seconds, under a deadline of 150 ms.
-		let aliases: String = (0..25).map(|i| format!("a{i}: fills {{ totalCount }} ")).collect();
-		let query = format!("{{ iOrderV3s(first: 1000) {{ nodes {{ id {aliases} }} }} }}");
 		let ctx = Ctx { schema, cfg: &cfg, pool: Some(&pool), apq: &apq };
+		// 400 aliases of a page of the 320 orders, one statement each, which take seconds: under a
+		// deadline of 150 ms, and well within the 10,000 statements a request may run. One alias
+		// first, so that the connection and the statement are ready, and the deadline is not met
+		// while the statement is prepared.
+		let alias = |i: usize| {
+			format!(
+				"a{i}: iOrderV3s(first: 1000) {{ nodes {{ id user sourceChain destChain commitment }} }} "
+			)
+		};
+		let reply =
+			run_http_query(&ctx, &Method::POST, json!({ "query": format!("{{ {} }}", alias(0)) }))
+				.await;
+		assert_eq!(reply.status, 200, "{}", &reply.body[..reply.body.len().min(300)]);
+		let aliases: String = (0..400).map(alias).collect();
+		let query = format!("{{ {aliases} }}");
 		let started = Instant::now();
 		let reply = run_http_query(&ctx, &Method::POST, json!({ "query": query })).await;
 		assert_eq!(reply.status, 500, "{}", &reply.body[..reply.body.len().min(300)]);

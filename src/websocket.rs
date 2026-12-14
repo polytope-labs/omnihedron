@@ -52,7 +52,6 @@ use std::{
 
 use async_graphql::{
 	Data, Executor, Request, Response, ServerError,
-	dataloader::DataLoader,
 	dynamic::Schema,
 	http::{WebSocket as Protocol, WebSocketProtocols as Protocols, WsMessage},
 	parser::types::OperationType,
@@ -78,7 +77,7 @@ use crate::{
 		apollo::{Prepared, deadline_error, prepare, with_database},
 		ext::RequestState,
 	},
-	resolvers::dataloader::RelationLoader,
+	resolvers::dataloader::StatementLoader,
 	server::{InFlight, in_flight_message},
 };
 
@@ -340,7 +339,7 @@ impl SocketExecutor {
 			self.cfg.query_explain,
 			self.cfg.request_deadline(),
 		));
-		let loader = DataLoader::new(RelationLoader::new(client.clone()), tokio::spawn);
+		let loader = StatementLoader::dataloader(client.clone());
 		// What one event reads is not what the next should.
 		loader.enable_all_cache(false);
 		let request = request.data(loader).data(client.clone()).data(self.socket.clone());

@@ -175,7 +175,7 @@ impl std::fmt::Display for Error {
 }
 
 /// A per-request database client that shares a single connection and prepared
-/// statement cache across all resolvers in a GraphQL request, the relation loader included.
+/// statement cache across all resolvers in a GraphQL request, the dataloader included.
 ///
 /// A request holds one pooled connection and nothing it runs asks the pool for another. A request
 /// that waited for a second connection while it held its first would, with enough of them at
@@ -183,9 +183,8 @@ impl std::fmt::Display for Error {
 pub struct RequestClient {
 	source: Source,
 	/// The statements run since the request began, or since the last [`Self::reset`]. A client may
-	/// run `limit`: every nested connection costs one per parent row, and the timeout of a
-	/// statement does not bound their sum. The operations of a batch count on one: see
-	/// [`Self::counting_on`].
+	/// run `limit`: a request with many fields runs many, and the timeout of a statement does not
+	/// bound their sum. The operations of a batch count on one: see [`Self::counting_on`].
 	statements: Arc<AtomicUsize>,
 	limit: usize,
 	/// The statements that failed, and the ones refused for a value of the request: of each, the
