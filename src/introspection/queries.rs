@@ -594,6 +594,14 @@ async fn fetch_columns(
                    -- cast without a modifier, as `numeric(10,2)` would round a value.
                    CASE WHEN t.typname IN ('bpchar', 'bit') THEN format_type(a.atttypid, a.atttypmod)
                         ELSE format_type(a.atttypid, NULL) END AS sql_type,
+                   -- What a relation casts its parent's key to. The text of a modifier-less
+                   -- `character` or `bit` is `char(1)` and `bit(1)` as a cast: `bpchar` and `bit
+                   -- varying` hold any length, and compare as the column does. A domain is cast to
+                   -- the type it is over, so its `CHECK` does not apply to a key that is not its own.
+                   CASE COALESCE(bt.typname, t.typname)
+                        WHEN 'bpchar' THEN 'bpchar'
+                        WHEN 'bit' THEN 'bit varying'
+                        ELSE format_type(COALESCE(bt.oid, a.atttypid), NULL) END AS key_type,
                    (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)) AS not_null,
                    col_description(a.attrelid, a.attnum) AS comment
             FROM class
@@ -673,6 +681,7 @@ async fn fetch_columns(
 			pg_type,
 			udt_name,
 			sql_type: field(r, "sql_type")?,
+			key_type: field(r, "key_type")?,
 			is_nullable: !not_null && !tags.has("notNull"),
 			not_null,
 			ordinal_position: field(r, "position")?,
@@ -1096,6 +1105,13 @@ mod tests {
 		assert_eq!(column("id").sql_type, "character(5)");
 		assert_eq!(column("flags").sql_type, "bit(8)");
 		assert_eq!(column("price").sql_type, "numeric");
+		// A relation casts its parent's key to a type that holds a key of any length, and a domain
+		// to the type it is over.
+		assert_eq!(column("id").key_type, "bpchar");
+		assert_eq!(column("flags").key_type, "bit varying");
+		assert_eq!(column("price").key_type, "numeric");
+		assert_eq!(column("name").key_type, "text");
+		assert_eq!(column("cost").key_type, "numeric");
 		let cost = column("cost");
 		assert_eq!((cost.pg_type.as_str(), cost.udt_name.as_str()), ("numeric", "numeric"));
 		let name = column("name");

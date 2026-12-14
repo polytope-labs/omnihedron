@@ -463,12 +463,13 @@ fn value_param(value: &Value) -> Value {
 	parent_text(value).map_or(Value::Null, Value::String)
 }
 
-/// The type of the column `name` of `table` as SQL, which a value of the parent is cast to when it
-/// is compared with the column.
+/// The type that a value of the parent is cast to when it is compared with the column `name` of
+/// `table`, as SQL: the column's type without a modifier that would cut the key (`char(5)`), and
+/// a domain as the type it is over (see `ColumnInfo::key_type`).
 fn column_type(table: &TableInfo, name: &str) -> async_graphql::Result<String> {
 	table
 		.column_even_if_hidden(name)
-		.map(|column| column.sql_type.clone())
+		.map(|column| column.key_type.clone())
 		.ok_or_else(|| async_graphql::Error::new(format!("Unknown column: {name}")))
 }
 

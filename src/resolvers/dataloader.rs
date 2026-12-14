@@ -419,9 +419,12 @@ mod tests {
 
 	/// Owners with the rows that belong to them, by every kind of relation. Owners 5 and 9 have no
 	/// `code`, the unique column that `badges` reference, and badge 100 has no owner: a `NULL` key
-	/// matches no row. Some owners have none of the rows of a relation. `logs` have no key, `marks`
+	/// matches no row. Some owners have none of the rows of a relation. The `ref` of an owner is a
+	/// `char(7)` that `chips`, a `char(3)`, refer to: the key of owner 2 (`abcdefg`) starts as the
+	/// key of owner 1 (`abc`), and is not it. `logs` have no key, `marks`
 	/// may link an owner to a tag more than once, `accounts` and `entries` are historical.
-	const NESTED: &str = r#"CREATE TABLE {s}.owners (id int PRIMARY KEY, code text UNIQUE, name text);
+	const NESTED: &str = r#"CREATE TABLE {s}.owners (id int PRIMARY KEY, code text UNIQUE, name text, ref char(7) UNIQUE);
+CREATE TABLE {s}.chips (id int PRIMARY KEY, owner_ref char(3) REFERENCES {s}.owners (ref));
 CREATE TABLE {s}.pets (id int PRIMARY KEY, owner_id int NOT NULL REFERENCES {s}.owners (id), size int NOT NULL, price numeric);
 CREATE TABLE {s}.badges (id int PRIMARY KEY, owner_code text REFERENCES {s}.owners (code), level int NOT NULL);
 CREATE TABLE {s}.logs (owner_id int NOT NULL REFERENCES {s}.owners (id), n int NOT NULL);
@@ -432,7 +435,9 @@ CREATE TABLE {s}.marks (id int PRIMARY KEY, owner_id int NOT NULL REFERENCES {s}
 CREATE TABLE {s}.accounts (_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), id text NOT NULL, label text NOT NULL, _block_range int8range NOT NULL);
 CREATE TABLE {s}.entries (_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), id text NOT NULL, account_id text NOT NULL, amount int NOT NULL, _block_range int8range NOT NULL);
 COMMENT ON TABLE {s}.entries IS '@foreignKey (account_id) REFERENCES accounts (id)|@foreignFieldName entries';
-INSERT INTO {s}.owners SELECT g, CASE WHEN g IN (5, 9) THEN NULL ELSE 'c' || g END, 'o' || g FROM generate_series(1, 12) g;
+INSERT INTO {s}.owners (id, code, name) SELECT g, CASE WHEN g IN (5, 9) THEN NULL ELSE 'c' || g END, 'o' || g FROM generate_series(1, 12) g;
+UPDATE {s}.owners SET ref = CASE id WHEN 1 THEN 'abc' WHEN 2 THEN 'abcdefg' ELSE 'abd' END WHERE id <= 3;
+INSERT INTO {s}.chips VALUES (1, 'abc'), (2, 'abc'), (3, 'abd');
 INSERT INTO {s}.pets SELECT row_number() OVER (ORDER BY o.id, k), o.id, 1 + (o.id * 3 + k * 5) % 4, 1.5 * k FROM {s}.owners o, generate_series(1, 4) k WHERE k <= o.id % 5 ORDER BY o.id, k;
 INSERT INTO {s}.badges SELECT row_number() OVER (ORDER BY o.id, k), o.code, k FROM {s}.owners o, generate_series(1, 3) k WHERE k <= o.id % 4 AND o.code IS NOT NULL ORDER BY o.id, k;
 INSERT INTO {s}.badges VALUES (100, NULL, 9);
@@ -488,7 +493,7 @@ INSERT INTO {s}.entries (id, account_id, amount, _block_range) VALUES ('e1', 'a1
 		let filter_arg = filter.map(|filter| format!("filter: {filter}")).unwrap_or_default();
 		let args = arguments(&[window, &filter_arg]);
 		let query = format!(
-			"{{ owners(orderBy: ID_ASC) {{ nodes {{ id code rows: {}{args} {{ {} }} }} }} }}",
+			"{{ owners(orderBy: ID_ASC) {{ nodes {{ id code ref rows: {}{args} {{ {} }} }} }} }}",
 			link.field, link.selection
 		);
 		let owners = data(scratch, schema, &query).await;
@@ -592,6 +597,16 @@ INSERT INTO {s}.entries (id, account_id, amount, _block_range) VALUES ('e1', 'a1
 				pageInfo { hasNextPage hasPreviousPage startCursor endCursor } \
 				aggregates { count sum { level } } groupedAggregates(groupBy: [LEVEL]) { keys count }",
 		};
+		let chips = Link {
+			field: "chipsByOwnerRef",
+			root: "chips",
+			key: "ref",
+			anchor: "ownerRef: { equalTo: {} }",
+			none: "id: { equalTo: -1 }",
+			selection: "totalCount nodes { id } edges { cursor } \
+				pageInfo { hasNextPage hasPreviousPage startCursor endCursor } \
+				aggregates { count }",
+		};
 		let tags = Link {
 			field: "tagsByOwnerTagOwnerIdAndTagId",
 			root: "tags",
@@ -613,15 +628,16 @@ INSERT INTO {s}.entries (id, account_id, amount, _block_range) VALUES ('e1', 'a1
 				aggregates { count sum { n } } groupedAggregates(groupBy: [N]) { keys count }",
 		};
 
-		for (link, order, filter) in [
-			(&pets, "", "{ size: { greaterThan: 1 } }"),
-			(&pets, "orderBy: [SIZE_DESC, ID_ASC]", "{ size: { lessThan: 4 } }"),
-			(&badges, "", "{ level: { greaterThan: 1 } }"),
-			(&badges, "orderBy: [LEVEL_DESC, ID_ASC]", "{ level: { lessThan: 3 } }"),
-			(&tags, "", "{ id: { greaterThan: 1 } }"),
-			(&tags, "orderBy: [LABEL_DESC]", "{ id: { lessThan: 5 } }"),
+		for (link, order, filter, row) in [
+			(&pets, "", "{ size: { greaterThan: 1 } }", 3),
+			(&pets, "orderBy: [SIZE_DESC, ID_ASC]", "{ size: { lessThan: 4 } }", 3),
+			(&badges, "", "{ level: { greaterThan: 1 } }", 3),
+			(&badges, "orderBy: [LEVEL_DESC, ID_ASC]", "{ level: { lessThan: 3 } }", 3),
+			(&chips, "", "{ id: { greaterThan: 1 } }", 1),
+			(&tags, "", "{ id: { greaterThan: 1 } }", 3),
+			(&tags, "orderBy: [LABEL_DESC]", "{ id: { lessThan: 5 } }", 3),
 		] {
-			let cursor = cursor_at(&scratch, &schema, link.root, order, 3).await;
+			let cursor = cursor_at(&scratch, &schema, link.root, order, row).await;
 			for (window, filter) in windows(order, &cursor, filter) {
 				assert_as_alone(&scratch, &schema, link, &window, filter).await;
 			}
@@ -666,6 +682,22 @@ INSERT INTO {s}.entries (id, account_id, amount, _block_range) VALUES ('e1', 'a1
 			.map(|id| (id % 5, if id == 5 || id == 9 { 0 } else { id % 4 }))
 			.collect();
 		assert_eq!(counts, expected);
+
+		// A key is cast to a type that holds it whole: the `char(7)` of owner 2 was cut to `abc`,
+		// and had the chips of owner 1.
+		let chips = data(
+			&scratch,
+			&schema,
+			"{ owners(orderBy: ID_ASC) { nodes { id chipsByOwnerRef { totalCount } } } }",
+		)
+		.await;
+		let chips: Vec<i64> = chips["owners"]["nodes"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|owner| owner["chipsByOwnerRef"]["totalCount"].as_i64().unwrap())
+			.collect();
+		assert_eq!(chips, [2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
 
 		// The columns of the junction row between an owner and a tag, read from the edges.
 		let owners = data(
