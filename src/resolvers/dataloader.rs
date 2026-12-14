@@ -160,7 +160,10 @@ impl StatementLoader {
 		let params = json_to_pg_params(&params);
 		let refs: Vec<&(dyn ToSql + Sync)> =
 			params.iter().map(|p| p.as_ref() as &(dyn ToSql + Sync)).collect();
-		let rows = self.client.query(&sql, &refs).await.map_err(pg_to_gql_error)?;
+		// As many statements against the bound as it has parents: what it reads is what they would
+		// have read one by one, and it is refused as a whole if the request has not so many left.
+		let rows =
+			self.client.query_for(group.len(), &sql, &refs).await.map_err(pg_to_gql_error)?;
 
 		let mut answers: Vec<Vec<Row>> = vec![Vec::new(); group.len()];
 		for row in rows {
@@ -879,6 +882,45 @@ INSERT INTO {s}.entries (id, account_id, amount, _block_range) VALUES ('e1', 'a1
 			.map(|owner| owner["pets"]["totalCount"].as_i64().unwrap())
 			.collect();
 		assert_eq!(counts, (1..=12).map(|id| id % 5).collect::<Vec<i64>>());
+		scratch.remove().await;
+	}
+
+	/// What a request may read stays bounded: a statement for a page of parents counts as one for
+	/// each parent, so a nested query whose parents of every level pass the bound is refused before
+	/// the statement that would read them runs, and one under the bound answers. In 2.0.0 each
+	/// parent had a statement of its own, and the bound was on what they read together.
+	#[tokio::test]
+	async fn a_statement_for_more_parents_than_the_request_has_left_is_refused_before_it_runs() {
+		use crate::schema::testing::query_bounded;
+		let ddl = "CREATE TABLE {s}.owners (id int PRIMARY KEY); \
+			CREATE TABLE {s}.pets (id int PRIMARY KEY, owner_id int NOT NULL REFERENCES {s}.owners (id)); \
+			CREATE TABLE {s}.toys (id int PRIMARY KEY, pet_id int NOT NULL REFERENCES {s}.pets (id)); \
+			INSERT INTO {s}.owners SELECT g FROM generate_series(1, 10) g; \
+			INSERT INTO {s}.pets SELECT g, 1 + g % 10 FROM generate_series(1, 100) g; \
+			INSERT INTO {s}.toys SELECT g, 1 + g % 100 FROM generate_series(1, 300) g;";
+		let Some(scratch) = Scratch::create("bounded", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+		let query = "{ owners(orderBy: ID_ASC) { nodes { id pets { nodes { id toys { nodes { id } } } } } } }";
+
+		// The owners (1), the pets of 10 owners (10), the toys of 100 pets (100).
+		let (answer, sent, charged) = query_bounded(&scratch.pool, &schema, query, 111).await;
+		assert!(answer["errors"].is_null(), "{answer}");
+		assert_eq!((sent, charged), (3, 111));
+		let owners = answer["data"]["owners"]["nodes"].as_array().unwrap();
+		let toys: usize = owners
+			.iter()
+			.flat_map(|owner| owner["pets"]["nodes"].as_array().unwrap())
+			.map(|pet| pet["toys"]["nodes"].as_array().unwrap().len())
+			.sum();
+		assert_eq!(toys, 300);
+
+		// One too few: the toys are refused whole, the statement is not sent, and costs nothing.
+		let (answer, sent, charged) = query_bounded(&scratch.pool, &schema, query, 110).await;
+		assert_eq!(
+			answer["errors"][0]["message"], "The request ran more than 110 statements.",
+			"{answer}"
+		);
+		assert_eq!((sent, charged), (2, 11));
 		scratch.remove().await;
 	}
 
