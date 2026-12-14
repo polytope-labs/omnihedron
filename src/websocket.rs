@@ -342,11 +342,14 @@ impl SocketExecutor {
 		let loader = StatementLoader::dataloader(client.clone());
 		// What one event reads is not what the next should.
 		loader.enable_all_cache(false);
+		// Held by the stream, so that a subscription that is dropped (the client unsubscribed or
+		// left) stops the statements that the loader still has to run for its last event.
+		let cancel = client.cancel_on_drop();
 		let request = request.data(loader).data(client.clone()).data(self.socket.clone());
 		self.schema
 			.execute_stream_with_session_data(request, Arc::default())
 			.map(move |response| {
-				let _slot = &slot;
+				let _held = (&slot, &cancel);
 				client.reset();
 				with_field_errors(response, &state)
 			})

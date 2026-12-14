@@ -35,6 +35,8 @@ use std::{
 	time::Duration,
 };
 
+use tokio_util::sync::{CancellationToken, DropGuard};
+
 pub use pool::create_pool;
 #[cfg(test)]
 pub use pool::unreachable_pool;
@@ -79,6 +81,9 @@ pub enum Error {
 	TooManyStatements { limit: usize, event: bool },
 	/// The event has taken its time, and what it still asks of the database is not asked.
 	EventDeadline(Duration),
+	/// The request that asked is gone (its deadline passed, or its client left), and so is what it
+	/// still asks of the database: see [`RequestClient::cancel_on_drop`].
+	Cancelled,
 }
 
 impl From<tokio_postgres::Error> for Error {
@@ -170,6 +175,7 @@ impl std::fmt::Display for Error {
 				"The event did not finish within {} ms and was cancelled.",
 				within.as_millis()
 			),
+			Self::Cancelled => write!(f, "The request was cancelled."),
 		}
 	}
 }
@@ -193,6 +199,10 @@ pub struct RequestClient {
 	refused: AtomicUsize,
 	/// `--query-explain`: log every statement before it runs.
 	explain: bool,
+	/// Cancelled when the request that owns the client is dropped. A task that outlives the
+	/// request (the dataloader runs the statements of many fields in one) holds the client too,
+	/// and would go on asking the database for a request that is gone.
+	cancelled: CancellationToken,
 }
 
 enum Source {
@@ -396,7 +406,17 @@ impl RequestClient {
 			failures: AtomicUsize::new(0),
 			refused: AtomicUsize::new(0),
 			explain,
+			cancelled: CancellationToken::new(),
 		}
+	}
+
+	/// A guard that cancels this client when it is dropped, for whoever owns the request to hold:
+	/// whatever ends the request (its deadline, a client that hung up) ends its statements too.
+	/// A statement that is running is abandoned, and its connection goes back to the pool when the
+	/// client is dropped and the statement is over (see [`Lease`]); the ones that are still to run
+	/// are refused.
+	pub fn cancel_on_drop(&self) -> DropGuard {
+		self.cancelled.clone().drop_guard()
 	}
 
 	/// Count the statements on `statements`, which the clients of one request share: a batch is
@@ -456,6 +476,9 @@ impl RequestClient {
 		sql: &str,
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<(), Error> {
+		if self.cancelled.is_cancelled() {
+			return Err(Error::Cancelled);
+		}
 		if self.statements.fetch_add(1, Ordering::Relaxed) >= self.limit {
 			return Err(Error::TooManyStatements {
 				limit: self.limit,
@@ -497,7 +520,7 @@ impl RequestClient {
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<Vec<tokio_postgres::Row>, Error> {
 		self.begin(sql, params)?;
-		let rows = async {
+		let rows = self.until_cancelled(async {
 			Ok(match &self.source {
 				Source::Held { pool, held, .. } =>
 					Self::connection(pool, held).await?.query(sql, params).await?,
@@ -509,7 +532,7 @@ impl RequestClient {
 						})
 						.await?,
 			})
-		};
+		});
 		self.logged(sql, rows.await)
 	}
 
@@ -520,7 +543,7 @@ impl RequestClient {
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<tokio_postgres::Row, Error> {
 		self.begin(sql, params)?;
-		let rows = async {
+		let rows = self.until_cancelled(async {
 			Ok(match &self.source {
 				Source::Held { pool, held, .. } =>
 					Self::connection(pool, held).await?.query_one(sql, params).await?,
@@ -532,7 +555,7 @@ impl RequestClient {
 						})
 						.await?,
 			})
-		};
+		});
 		self.logged(sql, rows.await)
 	}
 
@@ -544,7 +567,7 @@ impl RequestClient {
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<Option<tokio_postgres::Row>, Error> {
 		self.begin(sql, params)?;
-		let rows = async {
+		let rows = self.until_cancelled(async {
 			Ok(match &self.source {
 				Source::Held { pool, held, .. } =>
 					Self::connection(pool, held).await?.query_opt(sql, params).await?,
@@ -556,8 +579,22 @@ impl RequestClient {
 						})
 						.await?,
 			})
-		};
+		});
 		self.logged(sql, rows.await)
+	}
+
+	/// `work`, which is dropped where it is when the client is cancelled: waiting for a connection
+	/// or for the statement. A statement that was sent runs on in the server, and its connection
+	/// is settled by [`Lease`]'s drop, as for a request that went past its deadline.
+	async fn until_cancelled<T>(
+		&self,
+		work: impl std::future::Future<Output = Result<T, Error>>,
+	) -> Result<T, Error> {
+		tokio::select! {
+			biased;
+			_ = self.cancelled.cancelled() => Err(Error::Cancelled),
+			result = work => result,
+		}
 	}
 }
 
@@ -614,6 +651,41 @@ mod tests {
 			// The next event of a subscription has a bound of its own.
 			pooled.reset();
 		}
+	}
+
+	/// A client that is cancelled ends the statement it is running, and refuses the ones that are
+	/// still to run without counting them. Its connection goes back to the pool idle once it is
+	/// dropped and the statement that was abandoned is over.
+	#[tokio::test]
+	async fn a_cancelled_client_stops_its_statements() {
+		let Some(pool) = pool::database_pool(1).await else { return };
+		let client = Arc::new(RequestClient::new(&pool));
+		let cancel = client.cancel_on_drop();
+		let running = tokio::spawn({
+			let client = client.clone();
+			async move { client.query_one("SELECT pg_sleep(0.6)", &[]).await.map(|_| ()) }
+		});
+		tokio::time::sleep(Duration::from_millis(150)).await;
+		let started = Instant::now();
+		drop(cancel);
+		let error = running.await.unwrap().unwrap_err();
+		assert!(matches!(error, Error::Cancelled), "{error}");
+		assert_eq!(error.to_string(), "The request was cancelled.");
+		assert!(started.elapsed() < Duration::from_millis(300), "{:?}", started.elapsed());
+
+		let ran = client.statements.load(Ordering::Relaxed);
+		assert!(matches!(client.query("SELECT 1", &[]).await, Err(Error::Cancelled)));
+		assert_eq!(client.statements.load(Ordering::Relaxed), ran);
+
+		drop(client);
+		for _ in 0..40 {
+			if pool.status().available == 1 {
+				break;
+			}
+			tokio::time::sleep(Duration::from_millis(50)).await;
+		}
+		assert_eq!(pool.status().available, 1);
+		RequestClient::new(&pool).query_one("SELECT 1", &[]).await.unwrap();
 	}
 
 	/// What one event of a subscription asks of the database takes the time of a request, counted
