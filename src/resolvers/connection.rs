@@ -36,7 +36,7 @@ use crate::{
 	introspection::model::TableInfo,
 	schema::{filters::filter_argument, ordering::distinct_column},
 	sql::{
-		builder::{CURSOR_COLUMN, ConnectionQuery, Flag, Params},
+		builder::{CURSOR_COLUMN, ConnectionQuery, Flag, PageLen, Params},
 		filter::{FilterContext, build_filter_sql_at},
 		height::Height,
 		ordering::{KeyColumn, OrderItem, OrderingInput, build_ordering},
@@ -279,9 +279,16 @@ pub async fn resolve_connection(
 	let flag = |flag: Result<Flag, anyhow::Error>| -> async_graphql::Result<Flag> {
 		flag.map_err(|e| async_graphql::Error::new(e.to_string()))
 	};
-	let next = if wants.has_next { Some(flag(query.has_next_page(rows.len()))?) } else { None };
-	let previous =
-		if wants.has_previous { Some(flag(query.has_previous_page(rows.len()))?) } else { None };
+	let next = if wants.has_next {
+		Some(flag(query.has_next_page(PageLen::Rows(rows.len())))?)
+	} else {
+		None
+	};
+	let previous = if wants.has_previous {
+		Some(flag(query.has_previous_page(PageLen::Rows(rows.len())))?)
+	} else {
+		None
+	};
 	let (has_next, has_previous) = tokio::join!(answer(client, next), answer(client, previous),);
 	let (has_next, has_previous) = (has_next?, has_previous?);
 

@@ -77,7 +77,7 @@ pub fn cursor_param(value: &Value) -> Value {
 }
 
 /// `arrayString` of `node-postgres`: `{"a","b",NULL,{"c"}}`.
-fn array_literal(items: &[Value]) -> String {
+pub(crate) fn array_literal(items: &[Value]) -> String {
 	let elements: Vec<String> = items
 		.iter()
 		.map(|item| match item {
@@ -104,6 +104,16 @@ pub enum Flag {
 	Known(bool),
 	/// A statement returning one boolean.
 	Query(String, Vec<Value>),
+}
+
+/// How many rows the page returned, which the page-info flags count from.
+#[derive(Clone, Copy, Debug)]
+pub enum PageLen<'a> {
+	/// The number, for a statement that answers one connection.
+	Rows(usize),
+	/// The SQL that reads it, for a statement that answers the connection of every parent of a
+	/// page at once: each parent's page has a length of its own.
+	Sql(&'a str),
 }
 
 /// Name of the cursor column in the rows statement.
@@ -300,7 +310,7 @@ impl ConnectionQuery {
 	/// it asks whether more rows follow the page — counted from `after`, and not bounded
 	/// by `before`, exactly as PostGraphile does. Without a unique order it asks whether
 	/// the set is longer than the window.
-	pub fn has_next_page(&self, page_len: usize) -> Result<Flag> {
+	pub fn has_next_page(&self, page_len: PageLen<'_>) -> Result<Flag> {
 		if self.window.limit == Some(0) {
 			return Ok(Flag::Known(false));
 		}
@@ -329,7 +339,18 @@ impl ConnectionQuery {
 			return Ok(Flag::Query(sql, params.into_vec()));
 		}
 		let (where_clause, mut params) = self.where_clause(true, false)?;
-		let skip = params.push(Value::from(self.window.skip(page_len as i64)?));
+		let skip = match page_len {
+			PageLen::Rows(rows) => params.push(Value::from(self.window.skip(rows as i64)?)),
+			PageLen::Sql(rows) => {
+				// A page is no longer than its limit: a sum that fits for the limit fits for the
+				// page of every parent.
+				self.window.skip(self.window.limit.unwrap_or_default())?;
+				match self.window.offset {
+					0 => rows.to_string(),
+					offset => format!("{}::bigint + {rows}", params.push(Value::from(offset))),
+				}
+			},
+		};
 		let sql = format!(
 			"SELECT EXISTS (SELECT 1 FROM {} AS t {where_clause} OFFSET {skip})",
 			self.from
@@ -339,7 +360,7 @@ impl ConnectionQuery {
 
 	/// `pageInfo.hasPreviousPage`, the mirror image of [`Self::has_next_page`]. An
 	/// `offset` always means there is something before the page.
-	pub fn has_previous_page(&self, page_len: usize) -> Result<Flag> {
+	pub fn has_previous_page(&self, page_len: PageLen<'_>) -> Result<Flag> {
 		if self.window.limit == Some(0) {
 			return Ok(Flag::Known(false));
 		}
@@ -363,7 +384,10 @@ impl ConnectionQuery {
 			return Ok(Flag::Query(sql, params.into_vec()));
 		}
 		let (where_clause, mut params) = self.where_clause(false, true)?;
-		let skip = params.push(Value::from(page_len));
+		let skip = match page_len {
+			PageLen::Rows(rows) => params.push(Value::from(rows)),
+			PageLen::Sql(rows) => rows.to_string(),
+		};
 		let sql = format!(
 			"SELECT EXISTS (SELECT 1 FROM {} AS t {where_clause} OFFSET {skip})",
 			self.from
@@ -548,8 +572,14 @@ mod tests {
 
 	#[test]
 	fn unbounded_forward_page_has_no_next_page() {
-		assert!(matches!(query(args()).has_next_page(5).unwrap(), Flag::Known(false)));
-		assert!(matches!(query(args()).has_previous_page(5).unwrap(), Flag::Known(false)));
+		assert!(matches!(
+			query(args()).has_next_page(PageLen::Rows(5)).unwrap(),
+			Flag::Known(false)
+		));
+		assert!(matches!(
+			query(args()).has_previous_page(PageLen::Rows(5)).unwrap(),
+			Flag::Known(false)
+		));
 	}
 
 	#[test]
@@ -557,7 +587,7 @@ mod tests {
 		let mut a = args();
 		a.first = Some(2);
 		a.offset = Some(1);
-		assert!(matches!(query(a).has_previous_page(2).unwrap(), Flag::Known(true)));
+		assert!(matches!(query(a).has_previous_page(PageLen::Rows(2)).unwrap(), Flag::Known(true)));
 	}
 
 	#[test]
@@ -565,16 +595,55 @@ mod tests {
 		let mut a = args();
 		a.first = Some(2);
 		a.offset = Some(1);
-		let Flag::Query(sql, params) = query(a).has_next_page(2).unwrap() else { panic!() };
+		let Flag::Query(sql, params) = query(a).has_next_page(PageLen::Rows(2)).unwrap() else {
+			panic!()
+		};
 		assert!(sql.ends_with("OFFSET $2)"), "{sql}");
 		assert_eq!(params[1], json!(3));
+	}
+
+	/// The statement of every parent of a page reads the length of that parent's page from SQL, and
+	/// its text does not change with it.
+	#[test]
+	fn a_page_length_can_be_read_by_the_statement() {
+		let rows = "__parent.v2::bigint";
+		let mut a = args();
+		a.first = Some(2);
+		let Flag::Query(sql, params) = query(a).has_next_page(PageLen::Sql(rows)).unwrap() else {
+			panic!()
+		};
+		assert!(sql.ends_with(&format!("OFFSET {rows})")), "{sql}");
+		assert_eq!(params.len(), 1);
+		// The offset of the window comes before it.
+		let mut a = args();
+		a.first = Some(2);
+		a.offset = Some(1);
+		let Flag::Query(sql, params) = query(a).has_next_page(PageLen::Sql(rows)).unwrap() else {
+			panic!()
+		};
+		assert!(sql.ends_with(&format!("OFFSET $2::bigint + {rows})")), "{sql}");
+		assert_eq!(params[1], json!(1));
+		let mut a = args();
+		a.last = Some(2);
+		a.before = Some(cursor("b"));
+		let Flag::Query(sql, params) = query(a).has_previous_page(PageLen::Sql(rows)).unwrap()
+		else {
+			panic!()
+		};
+		assert!(sql.ends_with(&format!("OFFSET {rows})")), "{sql}");
+		assert_eq!(params.len(), 3);
+		// An offset that cannot be added to a page is refused, whatever the length of the page.
+		let huge = RawArgs { first: Some(2), offset: Some(i64::MAX), ..args() };
+		assert!(query(huge).has_next_page(PageLen::Sql(rows)).is_err());
 	}
 
 	#[test]
 	fn before_without_first_looks_at_rows_beyond_the_cursor() {
 		let mut a = args();
 		a.before = Some(cursor("b"));
-		let Flag::Query(sql, params) = query(a).has_next_page(2).unwrap() else { panic!() };
+		let Flag::Query(sql, params) = query(a).has_next_page(PageLen::Rows(2)).unwrap() else {
+			panic!()
+		};
 		assert!(sql.contains("AND NOT ((("), "{sql}");
 		assert_eq!(params.len(), 3);
 	}
@@ -595,7 +664,9 @@ mod tests {
 		ordering.terms[0].nullable = true;
 		let mut a = args();
 		a.before = Some(cursor("b"));
-		let Flag::Query(sql, params) = query_over(a, ordering).has_next_page(2).unwrap() else {
+		let Flag::Query(sql, params) =
+			query_over(a, ordering).has_next_page(PageLen::Rows(2)).unwrap()
+		else {
 			panic!()
 		};
 		assert!(!sql.contains("NOT TRUE") && !sql.contains("AND NOT ("), "{sql}");
@@ -723,7 +794,9 @@ mod tests {
 	fn an_unordered_set_has_a_next_page_when_it_is_longer_than_the_window() {
 		let mut a = args();
 		a.first = Some(2);
-		let Flag::Query(sql, params) = query_over(a, unordered()).has_next_page(2).unwrap() else {
+		let Flag::Query(sql, params) =
+			query_over(a, unordered()).has_next_page(PageLen::Rows(2)).unwrap()
+		else {
 			panic!()
 		};
 		assert!(sql.ends_with("OFFSET $2)"), "{sql}");
@@ -732,7 +805,7 @@ mod tests {
 		a.first = Some(2);
 		a.offset = Some(1);
 		let query = query_over(a, unordered());
-		assert!(matches!(query.has_previous_page(2).unwrap(), Flag::Known(true)));
+		assert!(matches!(query.has_previous_page(PageLen::Rows(2)).unwrap(), Flag::Known(true)));
 	}
 
 	/// A default of `Int` used to take any size, and the sum of the arguments overflowed.
@@ -740,9 +813,9 @@ mod tests {
 	fn page_arguments_too_large_to_add_are_an_error() {
 		let huge = || RawArgs { first: Some(2), offset: Some(i64::MAX), ..args() };
 		// Past the page, from the offset.
-		assert!(query(huge()).has_next_page(2).is_err());
+		assert!(query(huge()).has_next_page(PageLen::Rows(2)).is_err());
 		// Past the window of a set without a key.
-		assert!(query_over(huge(), unordered()).has_next_page(2).is_err());
+		assert!(query_over(huge(), unordered()).has_next_page(PageLen::Rows(2)).is_err());
 		// A row number cursor adds to the offset.
 		let natural = RawArgs {
 			offset: Some(i64::MAX),
@@ -764,7 +837,9 @@ mod tests {
 		);
 		// What fits is still added.
 		let fits = RawArgs { first: Some(2), offset: Some(i64::MAX - 2), ..args() };
-		let Flag::Query(sql, params) = query(fits).has_next_page(2).unwrap() else { panic!() };
+		let Flag::Query(sql, params) = query(fits).has_next_page(PageLen::Rows(2)).unwrap() else {
+			panic!()
+		};
 		assert!(sql.ends_with("OFFSET $2)"), "{sql}");
 		assert_eq!(params[1], json!(i64::MAX));
 	}
@@ -779,7 +854,8 @@ mod tests {
 			a.offset = Some(offset);
 			let query = query_over(a, ordering());
 			let rows = query.rows(true).unwrap().0;
-			let Flag::Query(next, _) = query.has_next_page(first as usize).unwrap() else {
+			let Flag::Query(next, _) = query.has_next_page(PageLen::Rows(first as usize)).unwrap()
+			else {
 				panic!()
 			};
 			(rows, next)
@@ -796,7 +872,8 @@ mod tests {
 			let mut a = args();
 			a.last = Some(last);
 			a.before = Some(cursor("b"));
-			let Flag::Query(sql, params) = query(a).has_previous_page(last as usize).unwrap()
+			let Flag::Query(sql, params) =
+				query(a).has_previous_page(PageLen::Rows(last as usize)).unwrap()
 			else {
 				panic!()
 			};
