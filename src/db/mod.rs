@@ -60,12 +60,14 @@ pub async fn checkout(
 	result
 }
 
-/// Most statements one request may run. A statement that answers a page of parents at once (the
-/// dataloader's) counts as one for each parent it serves: it reads what they would have read one by
-/// one, and what a request may read is what this bounds. The heaviest document a client application
-/// sends (a page of 100 orders, each with four nested connections and two more for each of its
-/// fills) runs about 530 counted so, as it did when every parent had a statement of its own; this
-/// is twenty times that, and what a page of 1,000 of them would take.
+/// Most statements one request may run. What a request may read is what this bounds, so a
+/// statement that answers a page of parents at once (the dataloader's) counts for what it reads:
+/// as many statements as it has parents when it reads a page of rows for each (the rows of a
+/// connection, its count, its flags, its aggregates), and one for each thousand parents when it
+/// reads one row for each (a relation to one row, the junction row of an edge). The heaviest
+/// document a client application sends (a page of 100 orders, each with four nested connections and
+/// two more for each of its fills) runs about 530 counted so; this is twenty times that, and what a
+/// page of 1,000 of them would take.
 pub const MAX_STATEMENTS: usize = 10_000;
 
 /// Most statements one event of a subscription may run. A request is a document a client sent and
@@ -192,9 +194,9 @@ impl std::fmt::Display for Error {
 pub struct RequestClient {
 	source: Source,
 	/// The statements run since the request began, or since the last [`Self::reset`], a statement
-	/// for many parents counted once for each ([`Self::query_for`]). A client may run `limit`: a
-	/// request with many fields runs many, and the timeout of a statement does not bound their
-	/// sum. The operations of a batch count on one: see [`Self::counting_on`].
+	/// for many parents counted for what it reads ([`Self::query_charged`]). A client may run
+	/// `limit`: a request with many fields runs many, and the timeout of a statement does not
+	/// bound their sum. The operations of a batch count on one: see [`Self::counting_on`].
 	statements: Arc<AtomicUsize>,
 	limit: usize,
 	/// The statements sent to the database, however many parents each answers. Tests read it; the
@@ -495,8 +497,8 @@ impl RequestClient {
 	}
 
 	/// Count a statement against the bound, and log it when `--query-explain` asks. A statement
-	/// for `weight` parents is counted `weight` times, all at once and before it runs: it is
-	/// refused as a whole when they do not fit, and then costs nothing.
+	/// that counts as `weight` statements is counted `weight` times, all at once and before it
+	/// runs: it is refused as a whole when they do not fit, and then costs nothing.
 	fn begin(
 		&self,
 		weight: usize,
@@ -551,20 +553,20 @@ impl RequestClient {
 		sql: &str,
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<Vec<tokio_postgres::Row>, Error> {
-		self.query_for(1, sql, params).await
+		self.query_charged(1, sql, params).await
 	}
 
-	/// [`Self::query`] for a statement that answers `parents` parent rows at once, as the
-	/// dataloader's do. It counts against the bound as the `parents` statements it replaces, which
-	/// is what bounds what a request reads: a statement for a page of parents reads a page of rows
-	/// for each of them, and is refused before it runs when the request has not that many left.
-	pub async fn query_for(
+	/// [`Self::query`] for a statement that counts as `statements` against the bound, as the
+	/// dataloader's do: one that answers a page of parents at once is charged for what it reads
+	/// (see `resolvers::dataloader::Reads`), which is what bounds what a request reads. It is
+	/// refused before it runs when the request has not that many left.
+	pub async fn query_charged(
 		&self,
-		parents: usize,
+		statements: usize,
 		sql: &str,
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<Vec<tokio_postgres::Row>, Error> {
-		self.begin(parents, sql, params)?;
+		self.begin(statements, sql, params)?;
 		let rows = self.until_cancelled(async {
 			Ok(match &self.source {
 				Source::Held { pool, held, .. } =>
@@ -697,13 +699,13 @@ mod tests {
 		let pool = unreachable_pool(1);
 		let client = RequestClient::new(&pool).with_limit(10);
 		let ran = |client: &RequestClient| client.statements.load(Ordering::Relaxed);
-		assert!(matches!(client.query_for(6, "SELECT 1", &[]).await, Err(Error::Postgres(_))));
+		assert!(matches!(client.query_charged(6, "SELECT 1", &[]).await, Err(Error::Postgres(_))));
 		assert_eq!((ran(&client), client.round_trips()), (6, 1));
-		let error = client.query_for(5, "SELECT 1", &[]).await.unwrap_err();
+		let error = client.query_charged(5, "SELECT 1", &[]).await.unwrap_err();
 		assert!(matches!(error, Error::TooManyStatements { limit: 10, .. }), "{error}");
 		assert_eq!((ran(&client), client.round_trips()), (6, 1));
 		// What is left is still there.
-		assert!(matches!(client.query_for(4, "SELECT 1", &[]).await, Err(Error::Postgres(_))));
+		assert!(matches!(client.query_charged(4, "SELECT 1", &[]).await, Err(Error::Postgres(_))));
 		assert_eq!(ran(&client), 10);
 		assert!(matches!(
 			client.query("SELECT 1", &[]).await,
@@ -711,7 +713,7 @@ mod tests {
 		));
 		// More parents than the bound are refused whatever has run.
 		client.reset();
-		let error = client.query_for(11, "SELECT 1", &[]).await.unwrap_err();
+		let error = client.query_charged(11, "SELECT 1", &[]).await.unwrap_err();
 		assert!(matches!(error, Error::TooManyStatements { .. }), "{error}");
 	}
 

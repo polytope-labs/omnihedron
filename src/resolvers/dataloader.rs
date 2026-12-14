@@ -86,6 +86,37 @@ pub fn parent_value(n: usize, sql_type: &str) -> String {
 /// The rows a statement answers for one parent.
 pub type Rows = Arc<[Row]>;
 
+/// What a statement reads for each of its parents: what the bound on the statements of a request
+/// is charged by. A statement for many parents reads what they would have read one by one, and
+/// the bound is on what a request reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reads {
+	/// A page of rows, or an aggregate over them: the rows of a connection, its count, its flags,
+	/// its aggregates. A statement for `n` parents counts as `n` statements.
+	Page,
+	/// At most one row: a forward or a one-to-one relation, the junction row of an edge. A
+	/// statement reads no more rows than it has parents, so it counts as one statement for each
+	/// [`ONE_ROW_PARENTS_PER_STATEMENT`] of them.
+	OneRow,
+}
+
+/// The parents that a statement of [`Reads::OneRow`] counts as one statement for. It is the
+/// number of keys a batch of the loader that came before this one held, which cost one statement
+/// (async-graphql's batch size), so that a request that asks a relation of a page of parents is
+/// charged what it was, a page of a thousand costing one: the rows of such a statement are bounded
+/// by its parents, and the parents by the page above them.
+pub const ONE_ROW_PARENTS_PER_STATEMENT: usize = 1_000;
+
+impl Reads {
+	/// How many statements the bound counts a statement for `parents` parents as.
+	fn charge(self, parents: usize) -> usize {
+		match self {
+			Reads::Page => parents,
+			Reads::OneRow => parents.div_ceil(ONE_ROW_PARENTS_PER_STATEMENT),
+		}
+	}
+}
+
 /// A statement for one parent row, and what it is asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParentStatement {
@@ -96,6 +127,8 @@ pub struct ParentStatement {
 	pub params: Vec<Value>,
 	/// The values of the parent, `None` for `NULL`.
 	pub values: Vec<Option<String>>,
+	/// What the statement reads for each parent, which it is charged by.
+	pub reads: Reads,
 }
 
 impl Hash for ParentStatement {
@@ -104,14 +137,21 @@ impl Hash for ParentStatement {
 		// and `Eq` the rest.
 		self.sql.hash(state);
 		self.values.hash(state);
+		self.reads.hash(state);
 	}
 }
 
 impl ParentStatement {
 	/// What the statements of one group have in common: the statement, what the parents share (as
-	/// JSON text, which a `Value` does not hash) and how many values each parent has.
-	fn group(&self) -> (&str, String, usize) {
-		(&self.sql, serde_json::to_string(&self.params).unwrap_or_default(), self.values.len())
+	/// JSON text, which a `Value` does not hash), how many values each parent has, and what it is
+	/// charged by: a group is charged as a whole, so it must be of one kind.
+	fn group(&self) -> (&str, String, usize, Reads) {
+		(
+			&self.sql,
+			serde_json::to_string(&self.params).unwrap_or_default(),
+			self.values.len(),
+			self.reads,
+		)
 	}
 }
 
@@ -168,10 +208,10 @@ impl StatementLoader {
 		let params = json_to_pg_params(&params);
 		let refs: Vec<&(dyn ToSql + Sync)> =
 			params.iter().map(|p| p.as_ref() as &(dyn ToSql + Sync)).collect();
-		// As many statements against the bound as it has parents: what it reads is what they would
-		// have read one by one, and it is refused as a whole if the request has not so many left.
-		let rows =
-			self.client.query_for(group.len(), &sql, &refs).await.map_err(pg_to_gql_error)?;
+		// Charged against the bound by what it reads for its parents (see [`Reads`]), and refused
+		// as a whole if the request has not so many statements left.
+		let charge = first.reads.charge(group.len());
+		let rows = self.client.query_charged(charge, &sql, &refs).await.map_err(pg_to_gql_error)?;
 
 		let mut answers: Vec<Vec<Row>> = vec![Vec::new(); group.len()];
 		for row in rows {
@@ -203,7 +243,7 @@ impl Loader<ParentStatement> for StatementLoader {
 
 		// The groups in the order they were first seen: the order they run in does not depend on a
 		// hash.
-		let mut positions: HashMap<(&str, String, usize), usize> = HashMap::new();
+		let mut positions: HashMap<(&str, String, usize, Reads), usize> = HashMap::new();
 		let mut groups: Vec<Vec<&ParentStatement>> = Vec::new();
 		for key in keys {
 			let position = *positions.entry(key.group()).or_insert_with(|| {
@@ -273,7 +313,9 @@ mod tests {
 	use axum::http::Method;
 	use serde_json::json;
 
-	use super::{ParentStatement, StatementLoader, parent_value};
+	use super::{
+		ONE_ROW_PARENTS_PER_STATEMENT, ParentStatement, Reads, StatementLoader, parent_value,
+	};
 	use crate::{
 		db::RequestClient,
 		pipeline::apollo::{ApqCache, Ctx, run_http_query},
@@ -314,6 +356,7 @@ mod tests {
 			sql: sql.to_string(),
 			params: vec![],
 			values: values.iter().map(|value| value.map(str::to_string)).collect(),
+			reads: Reads::Page,
 		}
 	}
 
@@ -982,6 +1025,91 @@ INSERT INTO {s}.entries (id, account_id, amount, _block_range) VALUES ('e1', 'a1
 			"{answer}"
 		);
 		assert_eq!((sent, charged), (2, 11));
+		scratch.remove().await;
+	}
+
+	/// A statement is charged by what it reads for each of its parents: as many statements as it
+	/// has parents for a page of rows, and one for each thousand parents for one row.
+	#[test]
+	fn a_statement_is_charged_by_what_it_reads_for_its_parents() {
+		let step = ONE_ROW_PARENTS_PER_STATEMENT;
+		for parents in [1, 7, step, step + 1, 10 * step, 10 * step + 1] {
+			assert_eq!(Reads::Page.charge(parents), parents);
+			assert_eq!(Reads::OneRow.charge(parents), parents.div_ceil(step));
+		}
+		assert_eq!(Reads::OneRow.charge(1), 1);
+		assert_eq!(Reads::OneRow.charge(step), 1);
+		assert_eq!(Reads::OneRow.charge(step + 1), 2);
+	}
+
+	/// What a group is charged by is the same for all of it, so two statements that are alike but
+	/// for it are two groups, and two statements.
+	#[tokio::test]
+	async fn statements_that_are_charged_differently_are_not_one_group() {
+		let Some(pool) = crate::db::pool::database_pool(1).await else { return };
+		let loader = loader(&pool);
+		let page = statement("SELECT 1 AS one WHERE __parent.v1 IS NOT NULL", &[Some("1")]);
+		let row = ParentStatement { reads: Reads::OneRow, ..page.clone() };
+		assert_ne!(page, row);
+		let found = loader.load(&[page.clone(), row.clone()]).await.unwrap();
+		assert_eq!((found.len(), loader.client.round_trips()), (2, 2));
+		assert_eq!(found[&page].as_ref().unwrap().len(), 1);
+		assert_eq!(found[&row].as_ref().unwrap().len(), 1);
+		// Alike, they are one.
+		let other = ParentStatement { values: vec![Some("2".to_string())], ..page.clone() };
+		loader.load(&[page, other]).await.unwrap();
+		assert_eq!(loader.client.round_trips(), 3);
+	}
+
+	/// A statement that reads one row for each of its parents is charged one statement for each
+	/// thousand of them, as the relations were in 2.0.0, and not one for each: a page of a hundred
+	/// owners with a hundred tags each (ten thousand edges) answers the weights of its edges, where
+	/// charging every edge refused them and nulled the page. A connection's rows stay charged for
+	/// each parent.
+	#[tokio::test]
+	async fn relations_to_one_row_cost_one_statement_for_each_thousand_parents() {
+		use crate::{db::MAX_STATEMENTS, schema::testing::query_bounded};
+		let ddl = "CREATE TABLE {s}.owners (id int PRIMARY KEY); \
+			CREATE TABLE {s}.tags (id int PRIMARY KEY); \
+			CREATE TABLE {s}.owner_tags (owner_id int NOT NULL REFERENCES {s}.owners (id), \
+			  tag_id int NOT NULL REFERENCES {s}.tags (id), weight int NOT NULL, \
+			  PRIMARY KEY (owner_id, tag_id)); \
+			CREATE TABLE {s}.profiles (id int PRIMARY KEY, owner_id int NOT NULL UNIQUE REFERENCES {s}.owners (id)); \
+			CREATE TABLE {s}.pets (id int PRIMARY KEY, owner_id int NOT NULL REFERENCES {s}.owners (id)); \
+			INSERT INTO {s}.owners SELECT g FROM generate_series(1, 100) g; \
+			INSERT INTO {s}.tags SELECT g FROM generate_series(1, 100) g; \
+			INSERT INTO {s}.owner_tags SELECT o, t, o * t FROM generate_series(1, 100) o, generate_series(1, 100) t; \
+			INSERT INTO {s}.profiles SELECT g, g FROM generate_series(1, 100) g; \
+			INSERT INTO {s}.pets SELECT g, g FROM generate_series(1, 100) g;";
+		let Some(scratch) = Scratch::create("onerow", ddl, 2).await else { return };
+		let schema = scratch.schema(&[]).await;
+
+		// The owners (1), their tags (100 parents), and the weights of 10,000 edges (10).
+		let query = "{ owners(orderBy: ID_ASC, first: 100) { nodes { id \
+			tagsByOwnerTagOwnerIdAndTagId(first: 100) { edges { weight node { id } } } } } }";
+		let (answer, sent, charged) =
+			query_bounded(&scratch.pool, &schema, query, MAX_STATEMENTS).await;
+		assert!(answer["errors"].is_null(), "{answer}");
+		assert_eq!((sent, charged), (3, 1 + 100 + 10));
+		let owners = answer["data"]["owners"]["nodes"].as_array().unwrap();
+		let edges: usize = owners
+			.iter()
+			.map(|owner| owner["tagsByOwnerTagOwnerIdAndTagId"]["edges"].as_array().unwrap().len())
+			.sum();
+		assert_eq!(edges, 10_000);
+		let weight = &owners[6]["tagsByOwnerTagOwnerIdAndTagId"]["edges"][4];
+		assert_eq!((&weight["node"]["id"], &weight["weight"]), (&json!(5), &json!(35)));
+
+		// The same for a forward relation and a one-to-one relation of a page of a hundred: the
+		// page, and one statement for the relation.
+		for query in [
+			"{ pets(orderBy: ID_ASC, first: 100) { nodes { id owner { id } } } }",
+			"{ owners(orderBy: ID_ASC, first: 100) { nodes { id profile { id } } } }",
+		] {
+			let (answer, sent, charged) = query_bounded(&scratch.pool, &schema, query, 2).await;
+			assert!(answer["errors"].is_null(), "{query}: {answer}");
+			assert_eq!((sent, charged), (2, 2), "{query}");
+		}
 		scratch.remove().await;
 	}
 

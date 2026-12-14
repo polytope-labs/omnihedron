@@ -38,7 +38,7 @@ use crate::{
 	introspection::model::TableInfo,
 	resolvers::{
 		connection::{ConnectionSource, Fixed, RowSource, resolve_connection},
-		dataloader::{ParentStatement, load, load_many, parent_value, row_json},
+		dataloader::{ParentStatement, Reads, load, load_many, parent_value, row_json},
 	},
 	sql::{
 		filter::FilterContext,
@@ -129,8 +129,8 @@ pub async fn resolve_forward_relation(
 		conditions.join(" AND ")
 	);
 
-	let rows =
-		load(ctx, ParentStatement { sql, params, values: vec![parent_text(&fk_val)] }).await?;
+	let values = vec![parent_text(&fk_val)];
+	let rows = load(ctx, ParentStatement { sql, params, values, reads: Reads::OneRow }).await?;
 	// Of several rows that match, the last one wins.
 	Ok(rows.last().map(|row| {
 		let mut node = row_json(row);
@@ -186,8 +186,8 @@ pub async fn resolve_backward_single(
 		conditions.join(" AND ")
 	);
 
-	let rows =
-		load(ctx, ParentStatement { sql, params, values: vec![parent_text(&parent_id)] }).await?;
+	let values = vec![parent_text(&parent_id)];
+	let rows = load(ctx, ParentStatement { sql, params, values, reads: Reads::OneRow }).await?;
 	Ok(rows.first().map(|row| {
 		let mut node = row_json(row);
 		if let Some(height) = &inherited {
@@ -360,7 +360,9 @@ async fn add_junction_columns(
 				.pointer(&format!("/node/{}", relation.right_column))
 				.filter(|key| !key.is_null())?;
 			let values = vec![parent_text(left_key), parent_text(key)];
-			Some((position, ParentStatement { sql: sql.clone(), params: vec![], values }))
+			let statement =
+				ParentStatement { sql: sql.clone(), params: vec![], values, reads: Reads::OneRow };
+			Some((position, statement))
 		})
 		.collect();
 	if statements.is_empty() {

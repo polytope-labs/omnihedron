@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use tokio_postgres::types::ToSql;
 
 use super::{
-	dataloader::{ParentStatement, Rows, load, parent_value, row_json},
+	dataloader::{ParentStatement, Reads, Rows, load, parent_value, row_json},
 	pg_to_gql_error,
 	relations::parent_text,
 };
@@ -389,6 +389,7 @@ pub(super) async fn run(
 			sql: sql.to_string(),
 			params: params.to_vec(),
 			values: parent.to_vec(),
+			reads: Reads::Page,
 		};
 		return load(ctx, statement).await;
 	}

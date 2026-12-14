@@ -29,9 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each parent (see [the dataloader](/performance#9-dataloader-for-relation-batching)). The
   statement text does not depend on the number of parents, so one prepared statement serves any
   page. A statement that PostgreSQL refuses fails only the fields that asked for it. A statement
-  for a page of parents counts as one for each parent against the 10,000 statements a request may
-  run, and is refused as a whole before it runs when they do not fit, so the bound is still the
-  one on what a request reads.
+  for a page of parents is counted against the 10,000 statements a request may run by what it
+  reads, so that the bound stays one on what a request reads: one for each parent when it reads a
+  page of rows for each (the rows, count and page info of a connection, and its aggregates), and
+  one for each 1,000 parents when it reads one row for each (a forward or a one-to-one relation,
+  the columns of a many-to-many edge). It is refused as a whole, before it runs, when the request
+  has not that many left.
 - The columns of a row were listed in the order of a hash set, so the statement of one field
   differed from a parent to the next, and from a request to the next; they are in a fixed order.
 
