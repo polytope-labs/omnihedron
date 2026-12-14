@@ -366,7 +366,11 @@ mod tests {
 	/// (some have fills, and some have not) reaches the last field of those with fills one round
 	/// later, and the loader runs it for them in a statement of its own: what it costs is the
 	/// number of fields and of kinds of parent, never the number of parents.
-	#[tokio::test]
+	///
+	/// It runs on the scheduler that the server has, and the request in a task of a worker, as the
+	/// server's is: what the loader spawns is run by the worker when the request is idle. On the
+	/// scheduler of a test, which has one thread, the batch could not be cut at all.
+	#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 	async fn a_nested_query_costs_the_same_statements_for_any_page_size() {
 		use crate::schema::testing::query_counting;
 
@@ -386,8 +390,28 @@ mod tests {
 			)
 		};
 		let with_fills = ", filter: { fillsExist: true }";
-		let ran = |answer: &serde_json::Value, orders: usize| {
+		// Orders that have fills, one and all there are (fewer than a hundred), and then pages of
+		// every kind of order: a hundred, and all 320.
+		let queries =
+			[query(1, with_fills), query(100, with_fills), query(100, ""), query(320, "")];
+		let counted = tokio::spawn(async move {
+			let mut counted = Vec::new();
+			for query in &queries {
+				counted.push(query_counting(&pool, &schema, query).await);
+			}
+			counted
+		})
+		.await
+		.unwrap();
+		for (answer, _) in &counted {
 			assert!(answer["errors"].is_null(), "{answer}");
+		}
+		let [(one, one_count), (many, many_count), (hundred, hundred_count), (all, all_count)] =
+			&counted[..]
+		else {
+			unreachable!("four queries")
+		};
+		let fills_under = |answer: &serde_json::Value, orders: usize| {
 			let nodes = answer["data"]["iOrderV3s"]["nodes"].as_array().expect("nodes");
 			assert_eq!(nodes.len(), orders, "{answer}");
 			let fills: Vec<&serde_json::Value> = nodes
@@ -397,22 +421,15 @@ mod tests {
 			assert!(!fills.is_empty(), "orders with fills: {answer}");
 			assert!(fills.iter().all(|fill| fill["outputAssets"]["totalCount"].is_u64()));
 		};
-
-		let (answer, one) = query_counting(&pool, &schema, &query(1, with_fills)).await;
-		ran(&answer, 1);
-		let (answer, many) = query_counting(&pool, &schema, &query(100, with_fills)).await;
-		// The fixture has fewer than a hundred of them.
-		let orders = answer["data"]["iOrderV3s"]["nodes"].as_array().map_or(0, Vec::len);
+		fills_under(one, 1);
+		let orders = many["data"]["iOrderV3s"]["nodes"].as_array().map_or(0, Vec::len);
 		assert!(orders > 1, "{orders} orders with fills");
-		ran(&answer, orders);
-		assert_eq!((one, many), (12, 12));
-
-		// The same page of any size, with orders of every kind in it.
-		let (answer, hundred) = query_counting(&pool, &schema, &query(100, "")).await;
-		assert!(answer["errors"].is_null(), "{answer}");
-		let (answer, all) = query_counting(&pool, &schema, &query(320, "")).await;
-		assert!(answer["errors"].is_null(), "{answer}");
-		assert_eq!(hundred, all);
+		fills_under(many, orders);
+		assert_eq!((*one_count, *many_count), (12, 12));
+		// The same for pages of every kind of order, whatever their size.
+		assert_eq!(hundred["data"]["iOrderV3s"]["nodes"].as_array().map(Vec::len), Some(100));
+		assert_eq!(all["data"]["iOrderV3s"]["nodes"].as_array().map(Vec::len), Some(320));
+		assert_eq!(hundred_count, all_count);
 	}
 
 	type Built = (async_graphql::dynamic::Schema, Arc<crate::config::Config>);
