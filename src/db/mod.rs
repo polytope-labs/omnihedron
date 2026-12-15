@@ -35,6 +35,8 @@ use std::{
 	time::Duration,
 };
 
+use tokio_util::sync::{CancellationToken, DropGuard};
+
 pub use pool::create_pool;
 #[cfg(test)]
 pub use pool::unreachable_pool;
@@ -58,9 +60,14 @@ pub async fn checkout(
 	result
 }
 
-/// Most statements one request may run. The heaviest document a client application sends (a page
-/// of 100 orders, each with four nested connections and two more for each of its fills) runs
-/// about 530; this is twenty times that, and what a page of 1,000 of them would take.
+/// Most statements one request may run. What a request may read is what this bounds, so a
+/// statement that answers a page of parents at once (the dataloader's) counts for what it reads:
+/// as many statements as it has parents when it reads a page of rows for each (the rows of a
+/// connection, its count, its flags, its aggregates), and one for each thousand parents when it
+/// reads one row for each (a relation to one row, the junction row of an edge). The heaviest
+/// document a client application sends (a page of 100 orders, each with four nested connections and
+/// two more for each of its fills) runs about 530 counted so; this is twenty times that, and what a
+/// page of 1,000 of them would take.
 pub const MAX_STATEMENTS: usize = 10_000;
 
 /// Most statements one event of a subscription may run. A request is a document a client sent and
@@ -79,6 +86,9 @@ pub enum Error {
 	TooManyStatements { limit: usize, event: bool },
 	/// The event has taken its time, and what it still asks of the database is not asked.
 	EventDeadline(Duration),
+	/// The request that asked is gone (its deadline passed, or its client left), and so is what it
+	/// still asks of the database: see [`RequestClient::cancel_on_drop`].
+	Cancelled,
 }
 
 impl From<tokio_postgres::Error> for Error {
@@ -170,30 +180,40 @@ impl std::fmt::Display for Error {
 				"The event did not finish within {} ms and was cancelled.",
 				within.as_millis()
 			),
+			Self::Cancelled => write!(f, "The request was cancelled."),
 		}
 	}
 }
 
 /// A per-request database client that shares a single connection and prepared
-/// statement cache across all resolvers in a GraphQL request, the relation loader included.
+/// statement cache across all resolvers in a GraphQL request, the dataloader included.
 ///
 /// A request holds one pooled connection and nothing it runs asks the pool for another. A request
 /// that waited for a second connection while it held its first would, with enough of them at
 /// once, leave every connection held by a request that waits for one.
 pub struct RequestClient {
 	source: Source,
-	/// The statements run since the request began, or since the last [`Self::reset`]. A client may
-	/// run `limit`: every nested connection costs one per parent row, and the timeout of a
-	/// statement does not bound their sum. The operations of a batch count on one: see
-	/// [`Self::counting_on`].
+	/// The statements run since the request began, or since the last [`Self::reset`], a statement
+	/// for many parents counted for what it reads ([`Self::query_charged`]). A client may run
+	/// `limit`: a request with many fields runs many, and the timeout of a statement does not
+	/// bound their sum. The operations of a batch count on one: see [`Self::counting_on`].
 	statements: Arc<AtomicUsize>,
 	limit: usize,
+	/// The statements that passed [`Self::begin`], however many parents each answers: a statement
+	/// that was cancelled while it waited for a connection, or that could not connect, is in it.
+	/// Tests read it; the bound is on `statements`.
+	#[cfg(test)]
+	round_trips: AtomicUsize,
 	/// The statements that failed, and the ones refused for a value of the request: of each, the
 	/// first [`MAX_LOGGED_FAILURES`] are logged.
 	failures: AtomicUsize,
 	refused: AtomicUsize,
 	/// `--query-explain`: log every statement before it runs.
 	explain: bool,
+	/// Cancelled when the request that owns the client is dropped. A task that outlives the
+	/// request (the dataloader runs the statements of many fields in one) holds the client too,
+	/// and would go on asking the database for a request that is gone.
+	cancelled: CancellationToken,
 }
 
 enum Source {
@@ -394,10 +414,35 @@ impl RequestClient {
 			source,
 			statements: Arc::default(),
 			limit: MAX_STATEMENTS,
+			#[cfg(test)]
+			round_trips: AtomicUsize::new(0),
 			failures: AtomicUsize::new(0),
 			refused: AtomicUsize::new(0),
 			explain,
+			cancelled: CancellationToken::new(),
 		}
+	}
+
+	/// A client that may run `limit` statements.
+	#[cfg(test)]
+	pub(crate) fn with_limit(mut self, limit: usize) -> Self {
+		self.limit = limit;
+		self
+	}
+
+	/// How many statements passed `begin`: one for each, however many parents it answers.
+	#[cfg(test)]
+	pub(crate) fn round_trips(&self) -> usize {
+		self.round_trips.load(Ordering::Relaxed)
+	}
+
+	/// A guard that cancels this client when it is dropped, for whoever owns the request to hold:
+	/// whatever ends the request (its deadline, a client that hung up) ends its statements too.
+	/// A statement that is running is abandoned, and its connection goes back to the pool when the
+	/// client is dropped and the statement is over (see [`Lease`]); the ones that are still to run
+	/// are refused.
+	pub fn cancel_on_drop(&self) -> DropGuard {
+		self.cancelled.clone().drop_guard()
 	}
 
 	/// Count the statements on `statements`, which the clients of one request share: a batch is
@@ -451,18 +496,29 @@ impl RequestClient {
 		}
 	}
 
-	/// Count a statement against the bound, and log it when `--query-explain` asks.
+	/// Count a statement against the bound, and log it when `--query-explain` asks. A statement
+	/// that counts as `weight` statements is counted `weight` times, all at once and before it
+	/// runs: it is refused as a whole when they do not fit, and then costs nothing.
 	fn begin(
 		&self,
+		weight: usize,
 		sql: &str,
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<(), Error> {
-		if self.statements.fetch_add(1, Ordering::Relaxed) >= self.limit {
+		if self.cancelled.is_cancelled() {
+			return Err(Error::Cancelled);
+		}
+		let charged = self.statements.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |run| {
+			run.checked_add(weight).filter(|total| *total <= self.limit)
+		});
+		if charged.is_err() {
 			return Err(Error::TooManyStatements {
 				limit: self.limit,
 				event: matches!(self.source, Source::Pooled { .. }),
 			});
 		}
+		#[cfg(test)]
+		self.round_trips.fetch_add(1, Ordering::Relaxed);
 		if self.explain {
 			tracing::info!("SQL query: {sql} ({} parameters)", params.len());
 		}
@@ -497,8 +553,21 @@ impl RequestClient {
 		sql: &str,
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<Vec<tokio_postgres::Row>, Error> {
-		self.begin(sql, params)?;
-		let rows = async {
+		self.query_charged(1, sql, params).await
+	}
+
+	/// [`Self::query`] for a statement that counts as `statements` against the bound, as the
+	/// dataloader's do: one that answers a page of parents at once is charged for what it reads
+	/// (see `resolvers::dataloader::Reads`), which is what bounds what a request reads. It is
+	/// refused before it runs when the request has not that many left.
+	pub async fn query_charged(
+		&self,
+		statements: usize,
+		sql: &str,
+		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+	) -> Result<Vec<tokio_postgres::Row>, Error> {
+		self.begin(statements, sql, params)?;
+		let rows = self.until_cancelled(async {
 			Ok(match &self.source {
 				Source::Held { pool, held, .. } =>
 					Self::connection(pool, held).await?.query(sql, params).await?,
@@ -510,7 +579,7 @@ impl RequestClient {
 						})
 						.await?,
 			})
-		};
+		});
 		self.logged(sql, rows.await)
 	}
 
@@ -520,8 +589,8 @@ impl RequestClient {
 		sql: &str,
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<tokio_postgres::Row, Error> {
-		self.begin(sql, params)?;
-		let rows = async {
+		self.begin(1, sql, params)?;
+		let rows = self.until_cancelled(async {
 			Ok(match &self.source {
 				Source::Held { pool, held, .. } =>
 					Self::connection(pool, held).await?.query_one(sql, params).await?,
@@ -533,7 +602,7 @@ impl RequestClient {
 						})
 						.await?,
 			})
-		};
+		});
 		self.logged(sql, rows.await)
 	}
 
@@ -544,8 +613,8 @@ impl RequestClient {
 		sql: &str,
 		params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 	) -> Result<Option<tokio_postgres::Row>, Error> {
-		self.begin(sql, params)?;
-		let rows = async {
+		self.begin(1, sql, params)?;
+		let rows = self.until_cancelled(async {
 			Ok(match &self.source {
 				Source::Held { pool, held, .. } =>
 					Self::connection(pool, held).await?.query_opt(sql, params).await?,
@@ -557,8 +626,22 @@ impl RequestClient {
 						})
 						.await?,
 			})
-		};
+		});
 		self.logged(sql, rows.await)
+	}
+
+	/// `work`, which is dropped where it is when the client is cancelled: waiting for a connection
+	/// or for the statement. A statement that was sent runs on in the server, and its connection
+	/// is settled by [`Lease`]'s drop, as for a request that went past its deadline.
+	async fn until_cancelled<T>(
+		&self,
+		work: impl std::future::Future<Output = Result<T, Error>>,
+	) -> Result<T, Error> {
+		tokio::select! {
+			biased;
+			_ = self.cancelled.cancelled() => Err(Error::Cancelled),
+			result = work => result,
+		}
 	}
 }
 
@@ -573,14 +656,6 @@ mod tests {
 	use std::time::{Duration, Instant};
 
 	use super::*;
-
-	impl RequestClient {
-		/// A client that may run `limit` statements.
-		fn with_limit(mut self, limit: usize) -> Self {
-			self.limit = limit;
-			self
-		}
-	}
 
 	/// The bound is on the statements of a request, whether they run or fail, and on those of a
 	/// client that outlives requests between two resets.
@@ -615,6 +690,66 @@ mod tests {
 			// The next event of a subscription has a bound of its own.
 			pooled.reset();
 		}
+	}
+
+	/// A statement for many parents counts as one for each, before it runs: one that does not fit
+	/// is refused as a whole and costs nothing, so that what is left still serves the next.
+	#[tokio::test]
+	async fn a_statement_for_many_parents_counts_for_each_and_is_refused_whole() {
+		let pool = unreachable_pool(1);
+		let client = RequestClient::new(&pool).with_limit(10);
+		let ran = |client: &RequestClient| client.statements.load(Ordering::Relaxed);
+		assert!(matches!(client.query_charged(6, "SELECT 1", &[]).await, Err(Error::Postgres(_))));
+		assert_eq!((ran(&client), client.round_trips()), (6, 1));
+		let error = client.query_charged(5, "SELECT 1", &[]).await.unwrap_err();
+		assert!(matches!(error, Error::TooManyStatements { limit: 10, .. }), "{error}");
+		assert_eq!((ran(&client), client.round_trips()), (6, 1));
+		// What is left is still there.
+		assert!(matches!(client.query_charged(4, "SELECT 1", &[]).await, Err(Error::Postgres(_))));
+		assert_eq!(ran(&client), 10);
+		assert!(matches!(
+			client.query("SELECT 1", &[]).await,
+			Err(Error::TooManyStatements { .. })
+		));
+		// More parents than the bound are refused whatever has run.
+		client.reset();
+		let error = client.query_charged(11, "SELECT 1", &[]).await.unwrap_err();
+		assert!(matches!(error, Error::TooManyStatements { .. }), "{error}");
+	}
+
+	/// A client that is cancelled ends the statement it is running, and refuses the ones that are
+	/// still to run without counting them. Its connection goes back to the pool idle once it is
+	/// dropped and the statement that was abandoned is over.
+	#[tokio::test]
+	async fn a_cancelled_client_stops_its_statements() {
+		let Some(pool) = pool::database_pool(1).await else { return };
+		let client = Arc::new(RequestClient::new(&pool));
+		let cancel = client.cancel_on_drop();
+		let running = tokio::spawn({
+			let client = client.clone();
+			async move { client.query_one("SELECT pg_sleep(0.6)", &[]).await.map(|_| ()) }
+		});
+		tokio::time::sleep(Duration::from_millis(150)).await;
+		let started = Instant::now();
+		drop(cancel);
+		let error = running.await.unwrap().unwrap_err();
+		assert!(matches!(error, Error::Cancelled), "{error}");
+		assert_eq!(error.to_string(), "The request was cancelled.");
+		assert!(started.elapsed() < Duration::from_millis(300), "{:?}", started.elapsed());
+
+		let ran = client.statements.load(Ordering::Relaxed);
+		assert!(matches!(client.query("SELECT 1", &[]).await, Err(Error::Cancelled)));
+		assert_eq!(client.statements.load(Ordering::Relaxed), ran);
+
+		drop(client);
+		for _ in 0..40 {
+			if pool.status().available == 1 {
+				break;
+			}
+			tokio::time::sleep(Duration::from_millis(50)).await;
+		}
+		assert_eq!(pool.status().available, 1);
+		RequestClient::new(&pool).query_one("SELECT 1", &[]).await.unwrap();
 	}
 
 	/// What one event of a subscription asks of the database takes the time of a request, counted

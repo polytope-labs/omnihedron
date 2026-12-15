@@ -56,6 +56,45 @@ pub async fn database_schema(
 	Some((schema, cfg))
 }
 
+/// Send `query` to `schema` over the pool, and read the answer and how many statements it ran (a
+/// statement that answers a page of parents counts once). They are counted by the
+/// request's own client: tests run at the same time, and the metric of the process is shared by
+/// all of them.
+pub async fn query_counting(
+	pool: &Arc<Pool>,
+	schema: &(Schema, Arc<Config>),
+	query: &str,
+) -> (serde_json::Value, usize) {
+	let (answer, sent, _) = query_bounded(pool, schema, query, crate::db::MAX_STATEMENTS).await;
+	(answer, sent)
+}
+
+/// [`query_counting`] for a request that may run `limit` statements, which it counts against the
+/// bound as the request does (a statement for many parents by what it reads for each): the
+/// answer, the statements that began (`RequestClient::round_trips`), and the statements charged.
+pub async fn query_bounded(
+	pool: &Arc<Pool>,
+	schema: &(Schema, Arc<Config>),
+	query: &str,
+	limit: usize,
+) -> (serde_json::Value, usize, usize) {
+	use std::sync::atomic::{AtomicUsize, Ordering};
+
+	use crate::{
+		db::RequestClient,
+		pipeline::apollo::{Prepared, prepare, with_client},
+	};
+
+	let Prepared { request, state, .. } =
+		prepare(&schema.0, &schema.1, query, None, None).expect("a valid request");
+	let charged = Arc::new(AtomicUsize::new(0));
+	let client = Arc::new(RequestClient::new(pool).counting_on(charged.clone()).with_limit(limit));
+	let mut response = schema.0.execute(with_client(request, client.clone())).await;
+	response.errors.extend(state.take_field_errors());
+	let answer = serde_json::to_value(&response).expect("a JSON answer");
+	(answer, client.round_trips(), charged.load(Ordering::Relaxed))
+}
+
 /// A schema of the test database that a test creates and drops, for what the fixtures cannot
 /// hold: tables that the service must survive (a name that collides, a column that is not a
 /// GraphQL name) and whatever a test has to change under a running service.

@@ -50,7 +50,7 @@ use super::{
 };
 use crate::{
 	config::Config,
-	resolvers::dataloader::RelationLoader,
+	resolvers::dataloader::StatementLoader,
 	validation::{
 		INTERNAL_SERVER_ERROR, coded, guard,
 		variables::{coerce_variable_values, js_number},
@@ -499,8 +499,10 @@ async fn process_inner(
 		None => request,
 	};
 	// Past the deadline the operation is dropped, wherever it is: waiting for a connection or for
-	// a statement. A statement already sent runs on until PostgreSQL's statement timeout ends it,
-	// and its connection goes back to the pool and serves the next request after it.
+	// a statement. Dropping it cancels its client (see `with_client`), so what is still to run is
+	// refused, even in the task of the loader. A statement already sent runs on until PostgreSQL's
+	// statement timeout ends it, and its connection goes back to the pool and serves the next
+	// request after it.
 	let execution = tokio::time::timeout_at(shared.deadline, ctx.schema.execute(request)).await;
 
 	*complexity = *state.complexity.lock().expect("complexity lock");
@@ -689,8 +691,8 @@ pub fn prepare(
 
 /// What an operation reads the database through: one connection for all of it, which the first
 /// statement takes from the pool, and a bound on the statements counted on `statements`, which
-/// the operations of a batch share. The loader of relations runs its statements on the same
-/// connection.
+/// the operations of a batch share. The loader of the statements that every parent row asks runs
+/// them on the same connection.
 pub fn with_database(
 	request: GqlRequest,
 	pool: &deadpool_postgres::Pool,
@@ -698,13 +700,28 @@ pub fn with_database(
 	statements: Arc<AtomicUsize>,
 ) -> GqlRequest {
 	let client = crate::db::RequestClient::with_explain(pool, explain).counting_on(statements);
-	let client = Arc::new(client);
-	let loader = async_graphql::dataloader::DataLoader::new(
-		RelationLoader::new(client.clone()),
-		tokio::spawn,
-	);
-	request.data(loader).data(client)
+	with_client(request, Arc::new(client))
 }
+
+/// [`with_database`] over a client that the caller has made.
+///
+/// The request owns a guard that cancels the client when it is dropped, so that whatever ends the
+/// request (its deadline, a client that hung up) ends its statements too: the loader runs them in a
+/// task of its own, which holds the client and would go on with the rest of its batch.
+pub(crate) fn with_client(
+	request: GqlRequest,
+	client: Arc<crate::db::RequestClient>,
+) -> GqlRequest {
+	request
+		.data(StatementLoader::dataloader(client.clone()))
+		.data(CancelWithRequest(client.cancel_on_drop()))
+		.data(client)
+}
+
+/// The guard of a request's client, in the data of the request. The data of a request holds one
+/// value of each type, so a guard under its own name cannot be replaced by another
+/// `.data(DropGuard)`, which would drop this one and cancel the request.
+struct CancelWithRequest(#[allow(dead_code)] tokio_util::sync::DropGuard);
 
 /// What a request that was dropped at its deadline is told.
 pub fn deadline_error(cfg: &Config) -> ServerError {
@@ -1481,9 +1498,11 @@ mod tests {
 		assert_eq!(run_with(&flags, Method::POST, post(two)).await.status, 500);
 	}
 
-	/// A nested connection runs one statement for each parent, and the timeout of a statement does
-	/// not bound their sum: the deadline of the request does. Past it the statements stop, the
-	/// statement that is running ends on the server, and the connection goes back to the pool idle.
+	/// A request that asks for many fields runs many statements, and the timeout of a statement
+	/// does not bound their sum: the deadline of the request does. Past it the statements stop,
+	/// the statement that is running ends on the server, and the connection goes back to the pool
+	/// idle. (The statements of a nested connection are one for the whole page of its parents, so
+	/// it takes fields, not rows, to run so many.)
 	#[tokio::test]
 	async fn the_statements_of_a_request_stop_at_its_deadline() {
 		use std::time::{Duration, Instant};
@@ -1496,11 +1515,22 @@ mod tests {
 			return;
 		};
 		let apq = ApqCache::default();
-		// 25 aliases of a nested connection on each of the 320 orders: some 8,000 statements, which
-		// take seconds, under a deadline of 150 ms.
-		let aliases: String = (0..25).map(|i| format!("a{i}: fills {{ totalCount }} ")).collect();
-		let query = format!("{{ iOrderV3s(first: 1000) {{ nodes {{ id {aliases} }} }} }}");
 		let ctx = Ctx { schema, cfg: &cfg, pool: Some(&pool), apq: &apq };
+		// 400 aliases of a page of the 320 orders, one statement each, which take seconds: under a
+		// deadline of 150 ms, and well within the 10,000 statements a request may run. One alias
+		// first, so that the connection and the statement are ready, and the deadline is not met
+		// while the statement is prepared.
+		let alias = |i: usize| {
+			format!(
+				"a{i}: iOrderV3s(first: 1000) {{ nodes {{ id user sourceChain destChain commitment }} }} "
+			)
+		};
+		let reply =
+			run_http_query(&ctx, &Method::POST, json!({ "query": format!("{{ {} }}", alias(0)) }))
+				.await;
+		assert_eq!(reply.status, 200, "{}", &reply.body[..reply.body.len().min(300)]);
+		let aliases: String = (0..400).map(alias).collect();
+		let query = format!("{{ {aliases} }}");
 		let started = Instant::now();
 		let reply = run_http_query(&ctx, &Method::POST, json!({ "query": query })).await;
 		assert_eq!(reply.status, 500, "{}", &reply.body[..reply.body.len().min(300)]);
@@ -1521,6 +1551,77 @@ mod tests {
 		)
 		.await;
 		assert_eq!(reply.status, 200, "{}", reply.body);
+	}
+
+	/// The statements that the dataloader runs for a request, in a task of its own, stop with the
+	/// request. Six root fields each ask a nested connection of a view that takes half a second to
+	/// read, with a filter of its own, so they are six groups of statements for the loader to run
+	/// one after another on the connection of the request. Past the deadline the request is
+	/// dropped: the group that is running is abandoned and the others are refused, so the
+	/// connection is idle again at once, and nothing runs after the deadline.
+	#[tokio::test]
+	async fn the_batched_statements_of_a_request_stop_with_it() {
+		use std::{
+			sync::atomic::AtomicUsize,
+			time::{Duration, Instant},
+		};
+
+		use crate::schema::testing::Scratch;
+		let ddl = "CREATE TABLE {s}.owners (id int PRIMARY KEY); \
+			CREATE TABLE {s}.pets (id int PRIMARY KEY, owner_id int NOT NULL REFERENCES {s}.owners (id), size int NOT NULL); \
+			INSERT INTO {s}.owners SELECT g FROM generate_series(1, 5) g; \
+			INSERT INTO {s}.pets SELECT g, 1 + g % 5, g % 7 FROM generate_series(1, 20) g; \
+			CREATE VIEW {s}.slow_pets AS SELECT id, owner_id, size FROM {s}.pets \
+			  WHERE EXISTS (SELECT 1 FROM (SELECT pg_sleep(0.5)) s); \
+			COMMENT ON VIEW {s}.slow_pets IS '@foreignKey (owner_id) REFERENCES owners (id)|@primaryKey id';";
+		let Some(scratch) = Scratch::create("batchdeadline", ddl, 1).await else { return };
+		let schema = scratch.schema(&["--query-timeout", "100"]).await;
+		let fields: String = (0..6)
+			.map(|i| {
+				format!(
+					"f{i}: owners {{ nodes {{ id slowPets(filter: {{ size: {{ greaterThan: {i} }} }}) \
+					 {{ totalCount }} }} }} "
+				)
+			})
+			.collect();
+		let Prepared { request, .. } =
+			prepare(&schema.0, &schema.1, &format!("{{ {fields} }}"), None, None).expect("valid");
+		let statements = Arc::new(AtomicUsize::new(0));
+		let request = with_database(request, &scratch.pool, false, statements.clone());
+		let deadline = schema.1.request_deadline();
+		assert_eq!(deadline, Duration::from_millis(300));
+
+		let started = Instant::now();
+		assert!(tokio::time::timeout(deadline, schema.0.execute(request)).await.is_err());
+		assert!(
+			started.elapsed() < deadline + Duration::from_millis(200),
+			"{:?}",
+			started.elapsed()
+		);
+		// What was counted by the deadline: the six statements of the owners, and a group of the
+		// loader (5 owners) for each that had begun. The loader's batches run at the same time,
+		// each its groups one after another, and a group is counted when it begins, so how many
+		// had begun depends on how the six were split into batches (three, usually): at least one.
+		let at_deadline = statements.load(Ordering::SeqCst);
+		assert!(at_deadline > 6 && (at_deadline - 6) % 5 == 0, "{at_deadline} at the deadline");
+
+		// The connection comes back as soon as the statement that was abandoned is over, not when
+		// the five that were still to run would have been (2.5 s later).
+		for _ in 0..30 {
+			if scratch.pool.status().available == 1 {
+				break;
+			}
+			tokio::time::sleep(Duration::from_millis(50)).await;
+		}
+		assert_eq!(scratch.pool.status().available, 1, "{:?}", started.elapsed());
+		assert!(started.elapsed() < Duration::from_millis(1_800), "{:?}", started.elapsed());
+		tokio::time::sleep(Duration::from_millis(1_200)).await;
+		assert_eq!(
+			statements.load(Ordering::SeqCst),
+			at_deadline,
+			"statements ran after the deadline"
+		);
+		scratch.remove().await;
 	}
 
 	/// The items of a batch share the deadline of the request: those that are not done are

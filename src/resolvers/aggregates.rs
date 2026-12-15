@@ -20,17 +20,18 @@
 //! connection's filter, and decode every value from the text PostgreSQL renders. The
 //! aggregates themselves are described once, in [`crate::sql::aggregates`].
 //!
-//! The connection value must carry `_agg_ctx` (`from`, `where_clause` and `params`): the rows of
-//! the connection with a WHERE clause that has no cursors and no pagination, so the aggregates
-//! always cover the whole filtered set. Nothing else is read from the parent.
+//! The connection value must carry `_agg_ctx` (`from`, `where_clause`, `params` and
+//! `parent_values`): the rows of the connection with a WHERE clause that has no cursors and no
+//! pagination, so the aggregates always cover the whole filtered set. Under a parent row the
+//! clause reads the values of the parent, and the statement goes through the dataloader, which
+//! runs it once for all the parents of a page. Nothing else is read from the parent.
 
 use async_graphql::{self, Value as GqlValue, context::SelectionField, dynamic::ResolverContext};
 use serde_json::{Map, Value};
 use tokio_postgres::Row;
-use tracing::trace;
 
 use crate::{
-	resolvers::{connection::json_to_pg_params, pg_to_gql_error},
+	resolvers::{connection::run, pg_to_gql_error},
 	sql::{
 		aggregates::{AggColumn, AggregateSpec, AggregateTable, GroupBy},
 		quote,
@@ -41,6 +42,8 @@ use crate::{
 struct Source {
 	from: String,
 	params: Vec<Value>,
+	/// The values of the parent that `from` reads: none for a connection of the query.
+	parent_values: Vec<Option<String>>,
 }
 
 impl Source {
@@ -54,24 +57,13 @@ impl Source {
 			// The table, or for a search connection the function that returns the rows.
 			from: format!("FROM {} AS t {}", text("from"), text("where_clause")),
 			params: agg_ctx.get("params").and_then(Value::as_array).cloned().unwrap_or_default(),
+			parent_values: agg_ctx
+				.get("parent_values")
+				.and_then(Value::as_array)
+				.map(|values| values.iter().map(|v| v.as_str().map(str::to_string)).collect())
+				.unwrap_or_default(),
 		})
 	}
-}
-
-/// Run `sql` with `params` (JSON values bound as text) and return its rows.
-async fn run(
-	ctx: &ResolverContext<'_>,
-	sql: &str,
-	params: &[Value],
-) -> async_graphql::Result<Vec<Row>> {
-	trace!(sql = %sql, "Executing aggregates query");
-	let req_client = ctx
-		.data::<std::sync::Arc<crate::db::RequestClient>>()
-		.map_err(|_| async_graphql::Error::new("Missing RequestClient in context"))?;
-	let pg_params = json_to_pg_params(params);
-	let pg_refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
-		pg_params.iter().map(|p| p.as_ref() as _).collect();
-	req_client.query(sql, &pg_refs).await.map_err(pg_to_gql_error)
 }
 
 /// `selection_set` lists every field of a selection, including the ones `@skip` / `@include`
@@ -175,7 +167,7 @@ pub async fn resolve_aggregates(
 	}
 
 	let sql = format!("SELECT {} {}", select.join(", "), source.from);
-	let rows = run(ctx, &sql, &source.params).await?;
+	let rows = run(ctx, &sql, &source.params, &source.parent_values).await?;
 	let row = rows
 		.first()
 		.ok_or_else(|| async_graphql::Error::new("aggregates returned no row"))?;
@@ -287,7 +279,7 @@ pub async fn resolve_grouped_aggregates(
 		sql.push_str(&format!(" LIMIT ${}", params.len()));
 	}
 
-	let rows = run(ctx, &sql, &params).await?;
+	let rows = run(ctx, &sql, &params, &source.parent_values).await?;
 	if rows.len() > MAX_GROUPS {
 		return Err(async_graphql::Error::new(format!(
 			"groupedAggregates would return more than {MAX_GROUPS} groups, which is the most it \
@@ -404,30 +396,79 @@ mod tests {
 		scratch.remove().await;
 	}
 
-	/// Every `aggregates` field under every parent row is a statement of its own, and counts
-	/// against the statements a request may run (10,000): the aliases of a client cannot multiply
-	/// them for ever.
+	/// The aggregates under each parent of a page are that parent's own, and each field costs one
+	/// statement for the whole page: not one for every parent, which a request could multiply with
+	/// aliases until it ran out of statements. A parent with no rows is told so (`count` 0).
 	#[tokio::test]
-	async fn aggregates_under_many_parents_count_against_the_statement_bound() {
-		use crate::{db::MAX_STATEMENTS, schema::testing::Scratch};
-		let ddl = "CREATE TABLE {s}.parents (id int PRIMARY KEY); \
-			CREATE TABLE {s}.kids (id int PRIMARY KEY, parent_id int NOT NULL REFERENCES {s}.parents (id)); \
-			INSERT INTO {s}.parents SELECT g FROM generate_series(1, 100) g; \
-			INSERT INTO {s}.kids SELECT g, 1 + g % 100 FROM generate_series(1, 300) g;";
-		let Some(scratch) = Scratch::create("aggbound", ddl, 2).await else { return };
+	async fn aggregates_under_many_parents_are_their_own_and_cost_one_statement_per_field() {
+		use serde_json::json;
+
+		use crate::schema::testing::{Scratch, query_counting};
+		let ddl = "CREATE TABLE {s}.owners (id int PRIMARY KEY); \
+			CREATE TABLE {s}.pets (id int PRIMARY KEY, owner_id int NOT NULL REFERENCES {s}.owners (id), size int NOT NULL); \
+			INSERT INTO {s}.owners SELECT g FROM generate_series(1, 100) g; \
+			INSERT INTO {s}.pets SELECT row_number() OVER (ORDER BY o.id, k), o.id, (o.id + k) % 4 \
+			FROM {s}.owners o, generate_series(1, 6) k WHERE k <= o.id % 7 ORDER BY o.id, k;";
+		let Some(scratch) = Scratch::create("aggparents", ddl, 2).await else { return };
 		let schema = scratch.schema(&[]).await;
-		// 100 parents, each with one `aggregates` statement for every alias: more than the bound.
-		let aliases = MAX_STATEMENTS / 100 + 1;
+		// Each field of the aggregates, under a few aliases.
+		let aliases = 5;
 		let fields: String = (0..aliases)
-			.map(|i| format!("a{i}: childKids {{ aggregates {{ count }} }} "))
+			.map(|i| {
+				format!(
+					"a{i}: pets {{ aggregates {{ count sum {{ size }} }} }} \
+					 g{i}: pets {{ groupedAggregates(groupBy: [SIZE]) {{ keys count }} }} "
+				)
+			})
 			.collect();
-		let answer = scratch
-			.query(&schema, &format!("{{ parents {{ nodes {{ id {fields} }} }} }}"))
-			.await;
-		let errors = answer["errors"].as_array().expect("the statements past the bound fail");
-		assert!(!errors.is_empty() && errors.len() < 200, "{} errors", errors.len());
-		let message = format!("The request ran more than {MAX_STATEMENTS} statements.");
-		assert!(errors.iter().all(|e| e["message"] == message.as_str()), "{}", errors[0]);
+		let query = |parents: usize| {
+			format!("{{ owners(orderBy: ID_ASC, first: {parents}) {{ nodes {{ id {fields} }} }} }}")
+		};
+
+		let mut statements = Vec::new();
+		for parents in [1, 100] {
+			let (answer, ran) = query_counting(&scratch.pool, &schema, &query(parents)).await;
+			assert!(answer["errors"].is_null(), "{answer}");
+			let owners = answer["data"]["owners"]["nodes"].as_array().expect("owners");
+			assert_eq!(owners.len(), parents);
+			for owner in owners {
+				let id = owner["id"].as_i64().unwrap();
+				// The pets of an owner: `id % 7` of them, of the sizes `(id + k) % 4`.
+				let sizes: Vec<i64> = (1..=(id % 7)).map(|k| (id + k) % 4).collect();
+				let mut groups: Vec<(i64, usize)> = Vec::new();
+				for size in 0..4 {
+					let n = sizes.iter().filter(|s| **s == size).count();
+					if n > 0 {
+						groups.push((size, n));
+					}
+				}
+				for i in 0..aliases {
+					assert_eq!(
+						owner[format!("a{i}")]["aggregates"],
+						json!({ "count": sizes.len().to_string(), "sum": { "size": sizes.iter().sum::<i64>().to_string() } }),
+						"owner {id}"
+					);
+					let grouped: Vec<(String, String)> =
+						owner[format!("g{i}")]["groupedAggregates"]
+							.as_array()
+							.unwrap()
+							.iter()
+							.map(|group| {
+								(
+									group["keys"][0].as_str().unwrap().to_string(),
+									group["count"].as_str().unwrap().to_string(),
+								)
+							})
+							.collect();
+					let expected: Vec<(String, String)> =
+						groups.iter().map(|(size, n)| (size.to_string(), n.to_string())).collect();
+					assert_eq!(grouped, expected, "owner {id}");
+				}
+			}
+			statements.push(ran);
+		}
+		// The page of owners, and a statement for each field, for one owner and for a hundred.
+		assert_eq!(statements, [1 + 2 * aliases, 1 + 2 * aliases]);
 		scratch.remove().await;
 	}
 }

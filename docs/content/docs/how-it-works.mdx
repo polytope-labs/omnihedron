@@ -168,5 +168,5 @@ PostgreSQL renders each value in the form the client receives: `bigint` and `num
 
 - **Count-only path** — if the query selects no rows, no row statement runs
 - **Statement cache** — prepared statements are reused within a request and across requests on the same pooled connection
-- **Dataloader** — forward relation lookups of one request are batched into one statement per table
+- **Dataloader** — what a field reads under every parent row of a page (the rows, count and page info of a nested connection, its aggregates, one-to-one and forward relations) is batched into one statement for the whole page
 - **Selective aggregates** — only the aggregate functions that are selected appear in the SQL

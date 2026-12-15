@@ -505,7 +505,7 @@ fn assert_no_errors(label: &str, resp: &Value) {
 }
 
 /// A forward relation (child → parent) on a table with no `_id` column. This
-/// goes through the batched `RelationLoader`, which ordered every batch by
+/// goes through the batched dataloader, which ordered every batch by
 /// `t._id`.
 #[tokio::test]
 async fn test_forward_relation_without_history_columns() {

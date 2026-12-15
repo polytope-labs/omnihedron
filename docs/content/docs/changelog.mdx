@@ -9,6 +9,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-14
+
+### Fixed
+
+- A connection nested under a list of parents ran its statements once for every parent row, and
+  so did the fields beside it. The rows, `totalCount`, `hasNextPage` and `hasPreviousPage` of a
+  nested connection, its `aggregates` and `groupedAggregates`, the junction rows of a many-to-many
+  edge, and backward one-to-one relations each ran a statement for every row of the page above
+  them, and every level multiplied it: the query of issue #40, a page of orders with their assets
+  and fills, ran 9,738 statements for 1,000 orders. They are batched across the parents of a
+  page. A field describes the statement for one parent, which reads the values of its parent, and
+  a new dataloader, which replaces the one that batched forward relations, runs the statements
+  that were asked for together as one, with a lateral join over an array of the parents. A nested connection costs
+  the same statements for one parent and for a page of a thousand: the query of the issue runs 12
+  statements (9,738 before), two for the page and two for each of its five nested connections,
+  when every order of the page has fills. A page whose parents differ runs a few more, for the
+  fields that come after the one that only some of them have rows under, and never one more for
+  each parent (see [the dataloader](/performance#9-dataloader-for-relation-batching)). The
+  statement text does not depend on the number of parents, so one prepared statement serves any
+  page. A statement that PostgreSQL refuses fails only the fields that asked for it. A statement
+  for a page of parents is counted against the 10,000 statements a request may run by what it
+  reads, so that the bound stays one on what a request reads: one for each parent when it reads a
+  page of rows for each (the rows, count and page info of a connection, and its aggregates), and
+  one for each 1,000 parents when it reads one row for each (a forward or a one-to-one relation,
+  the columns of a many-to-many edge). It is refused as a whole, before it runs, when the request
+  has not that many left.
+- The columns of a row were listed in the order of a hash set, so the statement of one field
+  differed from a parent to the next, and from a request to the next; they are in a fixed order.
+
 ## [2.0.0] - 2026-12-03
 
 omnihedron now answers like the TypeScript `@subql/query` service. Wherever the two disagreed,
@@ -548,6 +577,7 @@ _No user-facing changes (tag co-located with v0.6.0)._
 - 62 integration tests across 8 test files
 - CI workflows for formatting, integration tests, and Docker publishing
 
+[2.0.1]: https://github.com/polytope-labs/omnihedron/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/polytope-labs/omnihedron/compare/v1.0.16...v2.0.0
 [1.0.0]: https://github.com/polytope-labs/omnihedron/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/polytope-labs/omnihedron/compare/v0.8.0...v0.9.0

@@ -52,7 +52,6 @@ use std::{
 
 use async_graphql::{
 	Data, Executor, Request, Response, ServerError,
-	dataloader::DataLoader,
 	dynamic::Schema,
 	http::{WebSocket as Protocol, WebSocketProtocols as Protocols, WsMessage},
 	parser::types::OperationType,
@@ -78,7 +77,7 @@ use crate::{
 		apollo::{Prepared, deadline_error, prepare, with_database},
 		ext::RequestState,
 	},
-	resolvers::dataloader::RelationLoader,
+	resolvers::dataloader::StatementLoader,
 	server::{InFlight, in_flight_message},
 };
 
@@ -340,14 +339,15 @@ impl SocketExecutor {
 			self.cfg.query_explain,
 			self.cfg.request_deadline(),
 		));
-		let loader = DataLoader::new(RelationLoader::new(client.clone()), tokio::spawn);
-		// What one event reads is not what the next should.
-		loader.enable_all_cache(false);
+		let loader = StatementLoader::dataloader(client.clone());
+		// Held by the stream, so that a subscription that is dropped (the client unsubscribed or
+		// left) stops the statements that the loader still has to run for its last event.
+		let cancel = client.cancel_on_drop();
 		let request = request.data(loader).data(client.clone()).data(self.socket.clone());
 		self.schema
 			.execute_stream_with_session_data(request, Arc::default())
 			.map(move |response| {
-				let _slot = &slot;
+				let _held = (&slot, &cancel);
 				client.reset();
 				with_field_errors(response, &state)
 			})

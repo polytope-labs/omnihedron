@@ -23,27 +23,29 @@
 //!   one, and the records of a table reached through a junction table, as connections. Both are the
 //!   connection engine of [`super::connection`] over the rows that belong to the parent; the
 //!   standard connection arguments therefore behave exactly as they do on a root field.
+//!
+//! None of them reads the database for its parent row alone. Each describes the statement for one
+//! parent, which reads the key of the parent as a value (see [`parent_value`]), and the dataloader
+//! runs it once for all the parents of a page.
 
 use std::{collections::HashMap, sync::Arc};
 
-use async_graphql::{dataloader::DataLoader, dynamic::ResolverContext};
+use async_graphql::dynamic::ResolverContext;
 use serde_json::Value;
-use tokio_postgres::types::ToSql;
-use tracing::trace;
 
 use crate::{
 	config::Config,
 	introspection::model::TableInfo,
 	resolvers::{
 		connection::{ConnectionSource, Fixed, RowSource, resolve_connection},
-		dataloader::{RelationKey, RelationLoader},
+		dataloader::{ParentStatement, Reads, load, load_many, parent_value, row_json},
 	},
 	sql::{
 		filter::FilterContext,
 		height::Height,
 		ordering::OrderItem,
 		qualified, quote,
-		values::{json_to_pg_params, row_to_json, select_list, table_info},
+		values::{select_list, table_info},
 	},
 };
 
@@ -70,10 +72,6 @@ pub async fn resolve_forward_relation(
 		.data::<String>()
 		.map_err(|_| async_graphql::Error::new("Missing schema name in context"))?
 		.clone();
-
-	let loader = ctx
-		.data::<DataLoader<RelationLoader>>()
-		.map_err(|_| async_graphql::Error::new("Missing DataLoader in context"))?;
 
 	// Collect requested columns from the GraphQL selection set, ensuring `id` is always
 	// included.  The selection set yields GraphQL field names while the table's columns are SQL
@@ -104,24 +102,44 @@ pub async fn resolve_forward_relation(
 	}
 	columns.sort();
 
-	let key_type = foreign
-		.column_even_if_hidden(foreign_column)
-		.ok_or_else(|| async_graphql::Error::new(format!("Unknown column: {foreign_column}")))?
-		.sql_type
-		.clone();
-	let key = RelationKey {
-		id: value_text(&fk_val),
-		schema,
-		table: foreign_table.to_string(),
-		key_column: foreign_column.to_string(),
-		key_type,
-		select: select_list(foreign, Some(&columns), "t"),
-		is_historical: foreign_is_historical,
-		block_height: Height::of_entity(parent),
-	};
+	let mut params: Vec<Value> = Vec::new();
+	let mut conditions = vec![format!(
+		"t.{} = {}",
+		quote(foreign_column),
+		parent_value(1, &column_type(foreign, foreign_column)?)
+	)];
+	// The row is read at the height of its parent, the latest one when the parent has none. The
+	// value reaches PostgreSQL as the client sent it, so an invalid one is a database error, as in
+	// PostGraphile.
+	let inherited = Height::of_entity(parent);
+	if foreign_is_historical {
+		let height = inherited.clone().unwrap_or_else(Height::latest);
+		let at = height.sql(|raw| {
+			params.push(raw);
+			format!("${}", params.len())
+		});
+		conditions.push(format!("t._block_range @> {at}"));
+	}
+	// Only historical tables have the `_id` column to order versions by.
+	let order = if foreign_is_historical { " ORDER BY t._id ASC" } else { "" };
+	let sql = format!(
+		"SELECT {} FROM {} AS t WHERE {}{order}",
+		select_list(foreign, Some(&columns), "t"),
+		qualified(&schema, foreign_table),
+		conditions.join(" AND ")
+	);
 
-	let result = loader.load_one(key).await?;
-	Ok(result)
+	let values = vec![parent_text(&fk_val)];
+	let rows = load(ctx, ParentStatement { sql, params, values, reads: Reads::OneRow }).await?;
+	// Of several rows that match, the last one wins.
+	Ok(rows.last().map(|row| {
+		let mut node = row_json(row);
+		// Propagate the height for nested relations.
+		if let Some(height) = &inherited {
+			height.stamp(&mut node);
+		}
+		node
+	}))
 }
 
 /// Resolve a backward one-to-one relation (unique FK → single child record).
@@ -144,36 +162,34 @@ pub async fn resolve_backward_single(
 		.map_err(|_| async_graphql::Error::new("Missing schema name in context"))?
 		.clone();
 
-	let mut params: Vec<Value> = vec![Value::String(value_text(&parent_id))];
-	let mut where_parts = vec![format!("t.{} = $1", quote(fk_column))];
+	let child = table_info(ctx, child_table)?;
+	let mut params: Vec<Value> = Vec::new();
+	let mut conditions = vec![format!(
+		"t.{} = {}",
+		quote(fk_column),
+		parent_value(1, &column_type(child, fk_column)?)
+	)];
 	if child_is_historical {
 		let height = inherited.clone().unwrap_or_else(Height::latest);
 		let at = height.sql(|raw| {
 			params.push(raw);
 			format!("${}", params.len())
 		});
-		where_parts.push(format!("t._block_range @> {at}"));
+		conditions.push(format!("t._block_range @> {at}"));
 	}
 
-	let where_clause = format!("WHERE {}", where_parts.join(" AND "));
-	let order = if child_is_historical { "ORDER BY t._id ASC" } else { "" };
-	let select = select_list(table_info(ctx, child_table)?, None, "t");
+	let order = if child_is_historical { " ORDER BY t._id ASC" } else { "" };
 	let sql = format!(
-		"SELECT {select} FROM {} AS t {where_clause} {order} LIMIT 1",
-		qualified(&schema, child_table)
+		"SELECT {} FROM {} AS t WHERE {}{order} LIMIT 1",
+		select_list(child, None, "t"),
+		qualified(&schema, child_table),
+		conditions.join(" AND ")
 	);
 
-	let req_client = ctx
-		.data::<std::sync::Arc<crate::db::RequestClient>>()
-		.map_err(|_| async_graphql::Error::new("Missing RequestClient in context"))?;
-	let pg_params = json_to_pg_params(&params);
-	let pg_refs: Vec<&(dyn ToSql + Sync)> =
-		pg_params.iter().map(|p| p.as_ref() as &(dyn ToSql + Sync)).collect();
-
-	trace!(sql = %sql, "Executing backward single relation query");
-	let rows = req_client.query(&sql, &pg_refs).await.map_err(super::pg_to_gql_error)?;
+	let values = vec![parent_text(&parent_id)];
+	let rows = load(ctx, ParentStatement { sql, params, values, reads: Reads::OneRow }).await?;
 	Ok(rows.first().map(|row| {
-		let mut node = row_to_json(row);
+		let mut node = row_json(row);
 		if let Some(height) = &inherited {
 			height.stamp(&mut node);
 		}
@@ -196,9 +212,10 @@ pub struct BackwardRelation {
 
 /// Resolve a backward relation: the child rows whose foreign key is the parent's.
 ///
-/// The rows are read at the height of the parent (`_block_height`) when it has one. Any
-/// failure surfaces as the failure of the field, as every nested read is part of the
-/// root field's query in PostGraphile.
+/// The rows are read at the height of the parent (`_block_height`) when it has one. The key of the
+/// parent is a value the statements read, so the same statements serve every parent of a page, and
+/// the dataloader runs them once for all of them. Any failure surfaces as the failure of the
+/// field, as every nested read is part of the root field's query in PostGraphile.
 pub async fn resolve_backward_relation(
 	ctx: &ResolverContext<'_>,
 	relation: &BackwardRelation,
@@ -214,7 +231,7 @@ pub async fn resolve_backward_relation(
 		rows: RowSource::Table,
 		fixed: vec![Fixed {
 			sql: format!("t.{} = {{}}", quote(&relation.fk_column)),
-			params: vec![key],
+			values: vec![(key, column_type(&relation.child, &relation.fk_column)?)],
 		}],
 		inherited: Height::of_entity(parent),
 		orders: &relation.orders,
@@ -276,7 +293,7 @@ pub async fn resolve_many_to_many(
 				to_right = quote(&relation.to_right),
 				to_left = quote(&relation.to_left),
 			),
-			params: vec![key.clone()],
+			values: vec![(key.clone(), column_type(&relation.junction, &relation.to_left)?)],
 		}],
 		inherited: Height::of_entity(parent),
 		orders: &relation.orders,
@@ -294,6 +311,9 @@ pub async fn resolve_many_to_many(
 
 /// Read the junction row between each edge's node and the parent, for the columns the
 /// edges selected. There is at most one such row: the junction is unique on the two keys.
+///
+/// Each edge asks for its row alone, and the dataloader runs the statements of every edge of every
+/// parent of the page as one.
 async fn add_junction_columns(
 	ctx: &ResolverContext<'_>,
 	relation: &ManyToMany,
@@ -319,71 +339,45 @@ async fn add_junction_columns(
 	}
 
 	let columns: Vec<String> = selected.iter().map(|(_, column)| (*column).clone()).collect();
-	let select = select_list(&relation.junction, Some(&columns), "j");
-	let to_right =
-		relation.junction.column_even_if_hidden(&relation.to_right).ok_or_else(|| {
-			async_graphql::Error::new(format!("Unknown column: {}", relation.to_right))
-		})?;
-	// The key of each edge's node, and the edges that have one.
-	let (positions, right_keys): (Vec<usize>, Vec<Value>) = edges
+	// Both keys are read as the type of the junction's column they are compared with: a row is
+	// found by the equality of that type, and not by the text of the node's value, which differs
+	// for equal values (a `timestamptz` is `to_json` text there and `::text` here).
+	let sql = format!(
+		"SELECT {} FROM {} j WHERE j.{} = {} AND j.{} = {}",
+		select_list(&relation.junction, Some(&columns), "j"),
+		qualified(&cfg.name, &relation.junction.name),
+		quote(&relation.to_left),
+		parent_value(1, &column_type(&relation.junction, &relation.to_left)?),
+		quote(&relation.to_right),
+		parent_value(2, &column_type(&relation.junction, &relation.to_right)?),
+	);
+	// The statement of each edge that has a node with a key.
+	let statements: Vec<(usize, ParentStatement)> = edges
 		.iter()
 		.enumerate()
 		.filter_map(|(position, edge)| {
-			let key = edge.pointer(&format!("/node/{}", relation.right_column))?;
-			(!key.is_null()).then(|| (position, value_param(key)))
+			let key = edge
+				.pointer(&format!("/node/{}", relation.right_column))
+				.filter(|key| !key.is_null())?;
+			let values = vec![parent_text(left_key), parent_text(key)];
+			let statement =
+				ParentStatement { sql: sql.clone(), params: vec![], values, reads: Reads::OneRow };
+			Some((position, statement))
 		})
-		.unzip();
-	if positions.is_empty() {
+		.collect();
+	if statements.is_empty() {
 		return Ok(());
 	}
-	// Each key is read as the type of the junction's column and joined to it, and the row says
-	// which key it answers by its position: a row is found by the equality of that type, and not
-	// by the text of the node's value, which differs for equal values (a `timestamptz` is
-	// `to_json` text there and `::text` here).
-	let sql = format!(
-		"SELECT k.ord AS \"__key\", {select} \
-		 FROM unnest($2::text[]) WITH ORDINALITY AS k(v, ord) \
-		 JOIN {junction} j ON j.{to_right} = k.v::{key_type} WHERE j.{to_left} = $1",
-		junction = qualified(&cfg.name, &relation.junction.name),
-		to_right = quote(&relation.to_right),
-		to_left = quote(&relation.to_left),
-		key_type = to_right.sql_type,
-	);
-	let keys = Value::Array(right_keys);
-	let params = json_to_pg_params(&[left_key.clone(), array_param(&keys)]);
-	let refs: Vec<&(dyn ToSql + Sync)> =
-		params.iter().map(|p| p.as_ref() as &(dyn ToSql + Sync)).collect();
-	let client = ctx
-		.data::<std::sync::Arc<crate::db::RequestClient>>()
-		.map_err(|_| async_graphql::Error::new("Missing RequestClient in context"))?;
-	let rows = client.query(&sql, &refs).await.map_err(super::pg_to_gql_error)?;
-	for row in &rows {
-		let mut junction_row = row_to_json(row);
-		let Some(edge) = junction_row
-			.as_object_mut()
-			.and_then(|map| map.remove("__key"))
-			.and_then(|position| position.as_str()?.parse::<usize>().ok())
-			.and_then(|position| positions.get(position.checked_sub(1)?))
-			.and_then(|position| edges.get_mut(*position))
-		else {
-			continue;
-		};
+	let found = load_many(ctx, statements.iter().map(|(_, statement)| statement.clone())).await?;
+	for (position, statement) in &statements {
+		let Some(row) = found.get(statement).and_then(|rows| rows.first()) else { continue };
+		let junction_row = row_json(row);
 		for (field, column) in &selected {
-			edge[field.as_str()] =
+			edges[*position][field.as_str()] =
 				junction_row.get(column.as_str()).cloned().unwrap_or(Value::Null);
 		}
 	}
 	Ok(())
-}
-
-/// A JSON array as the text of a PostgreSQL array of text.
-pub(super) fn array_param(values: &Value) -> Value {
-	let items = values.as_array().map(Vec::as_slice).unwrap_or(&[]);
-	let escaped: Vec<String> = items
-		.iter()
-		.map(|v| format!("\"{}\"", value_text(v).replace('\\', "\\\\").replace('"', "\\\"")))
-		.collect();
-	Value::String(format!("{{{}}}", escaped.join(",")))
 }
 
 /// The junction rows between the node of an edge and the parent of the connection
@@ -419,8 +413,14 @@ pub async fn resolve_edge_junction(
 		is_historical: relation.junction_is_historical,
 		rows: RowSource::Table,
 		fixed: vec![
-			Fixed { sql: format!("t.{} = {{}}", quote(&relation.to_right)), params: vec![right] },
-			Fixed { sql: format!("t.{} = {{}}", quote(&relation.to_left)), params: vec![left] },
+			Fixed {
+				sql: format!("t.{} = {{}}", quote(&relation.to_right)),
+				values: vec![(right, column_type(&relation.junction, &relation.to_right)?)],
+			},
+			Fixed {
+				sql: format!("t.{} = {{}}", quote(&relation.to_left)),
+				values: vec![(left, column_type(&relation.junction, &relation.to_left)?)],
+			},
 		],
 		inherited: node.and_then(Height::of_entity),
 		orders: &relation.orders,
@@ -451,13 +451,28 @@ fn value_text(value: &Value) -> String {
 	}
 }
 
-/// A column value as a parameter: text, so PostgreSQL reads it as the type of the column
-/// it is compared with.
-fn value_param(value: &Value) -> Value {
+/// A column value as a value of the parent that a statement reads (see [`parent_value`]): text,
+/// so PostgreSQL reads it as the type of the column it is compared with, and `None` for `NULL`.
+pub(super) fn parent_text(value: &Value) -> Option<String> {
 	match value {
-		Value::Null => Value::Null,
-		other => Value::String(value_text(other)),
+		Value::Null => None,
+		other => Some(value_text(other)),
 	}
+}
+
+/// A column value as a parameter, as [`parent_text`] says it.
+fn value_param(value: &Value) -> Value {
+	parent_text(value).map_or(Value::Null, Value::String)
+}
+
+/// The type that a value of the parent is cast to when it is compared with the column `name` of
+/// `table`, as SQL: the column's type without a modifier that would cut the key (`char(5)`), and
+/// a domain as the type it is over (see `ColumnInfo::key_type`).
+fn column_type(table: &TableInfo, name: &str) -> async_graphql::Result<String> {
+	table
+		.column_even_if_hidden(name)
+		.map(|column| column.key_type.clone())
+		.ok_or_else(|| async_graphql::Error::new(format!("Unknown column: {name}")))
 }
 
 #[cfg(test)]

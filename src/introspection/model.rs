@@ -302,6 +302,13 @@ pub struct ColumnInfo {
 	/// The type as PostgreSQL prints it, without a length or precision (`format_type`), for
 	/// casting a parameter to the type of the column.
 	pub sql_type: String,
+	/// The type a value of another row is cast to when it is compared with this column, as a
+	/// relation does with the key of its parent: the type without its modifier, and a domain as
+	/// the type it is over. A modifier would cut or round the value (`char(5)` takes five
+	/// characters of a longer key, and so finds the rows of another parent), and a domain's
+	/// `CHECK` would apply to a value that is not the column's. Not [`Self::sql_type`], which a
+	/// lookup by key casts to.
+	pub key_type: String,
 	/// Whether the GraphQL field may be `null`. A `@notNull` tag and a key declared in a comment
 	/// make a column non-null for a client, which the database does not enforce: see
 	/// [`Self::not_null`].

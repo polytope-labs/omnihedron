@@ -24,30 +24,35 @@
 //! `{Entity}Connection` value (nodes, edges, pageInfo, totalCount and the context of
 //! `aggregates`).
 
-use std::collections::{HashMap, HashSet};
+use std::{
+	collections::{HashMap, HashSet},
+	sync::Arc,
+};
 
 use async_graphql::dynamic::ResolverContext;
 use serde_json::{Value, json};
 use tokio_postgres::types::ToSql;
 
-use super::pg_to_gql_error;
+use super::{
+	dataloader::{ParentStatement, Reads, Rows, load, parent_value, row_json},
+	pg_to_gql_error,
+	relations::parent_text,
+};
 use crate::{
 	config::Config,
+	db::RequestClient,
 	introspection::model::TableInfo,
 	schema::{filters::filter_argument, ordering::distinct_column},
 	sql::{
-		builder::{CURSOR_COLUMN, ConnectionQuery, Flag, Params},
+		builder::{CURSOR_COLUMN, ConnectionQuery, Flag, PageLen, Params},
 		filter::{FilterContext, build_filter_sql_at},
 		height::Height,
 		ordering::{KeyColumn, OrderItem, OrderingInput, build_ordering},
 		pagination::{Page, RawArgs},
 		qualified,
-		values::select_list as value_select_list,
+		values::{json_to_pg_params, select_list as value_select_list},
 	},
 };
-
-// Rows are read and parameters are written in `sql::values`; the resolvers reach them here.
-pub use crate::sql::values::{json_to_pg_params, row_to_json};
 
 /// Where the rows of a connection come from.
 pub enum RowSource {
@@ -59,10 +64,12 @@ pub enum RowSource {
 }
 
 /// A condition that always applies to the rows (for a relation: the key of the parent).
-/// `sql` holds one `{}` per entry of `params`.
+/// `sql` holds one `{}` per entry of `values`. The statements read them as values of the parent
+/// (see [`parent_value`]), so that one statement serves every parent of a page.
 pub struct Fixed {
 	pub sql: String,
-	pub params: Vec<Value>,
+	/// A value of the parent, and the SQL type of the column it is compared with.
+	pub values: Vec<(Value, String)>,
 }
 
 /// Everything that distinguishes one kind of connection from another.
@@ -204,15 +211,14 @@ pub async fn resolve_connection(
 		},
 	};
 
+	// The values of the parent that the statements read, and so what tells them from the
+	// statements of the other parents. A `NULL` key matches no row, as `fk = NULL` does.
+	let mut parent_values: Vec<Option<String>> = Vec::new();
 	for fixed in &src.fixed {
 		let mut sql = fixed.sql.clone();
-		for value in &fixed.params {
-			// A `NULL` key is written as such: bound, it would have the type of text.
-			let placeholder = match value {
-				Value::Null => "NULL".to_string(),
-				value => params.push(value.clone()),
-			};
-			sql = sql.replacen("{}", &placeholder, 1);
+		for (value, sql_type) in &fixed.values {
+			parent_values.push(parent_text(value));
+			sql = sql.replacen("{}", &parent_value(parent_values.len(), sql_type), 1);
 		}
 		base.push(sql);
 	}
@@ -244,10 +250,6 @@ pub async fn resolve_connection(
 	.map_err(|e| async_graphql::Error::new(e.to_string()))?;
 
 	// ── Statements ───────────────────────────────────────────────────────────
-	let client = ctx
-		.data::<std::sync::Arc<crate::db::RequestClient>>()
-		.map_err(|_| async_graphql::Error::new("Missing RequestClient in context"))?;
-
 	let rows_statement = if wants.rows() {
 		Some(
 			query
@@ -261,28 +263,39 @@ pub async fn resolve_connection(
 	let (rows, total) = tokio::join!(
 		async {
 			match &rows_statement {
-				Some((sql, params)) => run(client, sql, params).await.map(Some),
+				Some((sql, params)) => run(ctx, sql, params, &parent_values).await.map(Some),
 				None => Ok(None),
 			}
 		},
 		async {
 			match &count_statement {
-				Some((sql, params)) => run_one(client, sql, params).await.map(Some),
+				Some((sql, params)) => run(ctx, sql, params, &parent_values).await.map(Some),
 				None => Ok(None),
 			}
 		},
 	);
-	let rows = rows?.unwrap_or_default();
-	let total: i64 = total?.map_or(0, |row| row.get(0));
+	let rows = rows?.unwrap_or_else(|| Rows::from([]));
+	let total: i64 = total?.and_then(|rows| rows.first().map(|row| row.get(0))).unwrap_or(0);
 
 	// ── Page info ────────────────────────────────────────────────────────────
 	let flag = |flag: Result<Flag, anyhow::Error>| -> async_graphql::Result<Flag> {
 		flag.map_err(|e| async_graphql::Error::new(e.to_string()))
 	};
-	let next = if wants.has_next { Some(flag(query.has_next_page(rows.len()))?) } else { None };
+	// Each parent's page has a length of its own, which the statement of a flag reads from SQL,
+	// as the last of the values of its parent.
+	let mut flag_values = parent_values.clone();
+	let rows_read = parent_value(flag_values.len() + 1, "bigint");
+	let page_len = if parent_values.is_empty() {
+		PageLen::Rows(rows.len())
+	} else {
+		flag_values.push(Some(rows.len().to_string()));
+		PageLen::Sql(&rows_read)
+	};
+	let next = if wants.has_next { Some(flag(query.has_next_page(page_len))?) } else { None };
 	let previous =
-		if wants.has_previous { Some(flag(query.has_previous_page(rows.len()))?) } else { None };
-	let (has_next, has_previous) = tokio::join!(answer(client, next), answer(client, previous),);
+		if wants.has_previous { Some(flag(query.has_previous_page(page_len))?) } else { None };
+	let (has_next, has_previous) =
+		tokio::join!(answer(ctx, next, &flag_values), answer(ctx, previous, &flag_values),);
 	let (has_next, has_previous) = (has_next?, has_previous?);
 
 	// ── The value ────────────────────────────────────────────────────────────
@@ -290,7 +303,7 @@ pub async fn resolve_connection(
 	let mut entries: Vec<(Value, Option<String>)> = rows
 		.iter()
 		.map(|row| {
-			let mut node = row_to_json(row);
+			let mut node = row_json(row);
 			let cursor = node
 				.as_object_mut()
 				.and_then(|map| map.remove(CURSOR_COLUMN))
@@ -341,45 +354,53 @@ pub async fn resolve_connection(
 			"from": from,
 			"where_clause": query.base_where(),
 			"params": query.base_params(),
+			// The values of the parent that `where_clause` reads: empty for a connection of the
+			// query, which has none.
+			"parent_values": parent_values,
 		},
 	}))
 }
 
 /// Run a page-info flag: the statement, or the answer it is known to have.
 async fn answer(
-	client: &crate::db::RequestClient,
+	ctx: &ResolverContext<'_>,
 	flag: Option<Flag>,
+	parent: &[Option<String>],
 ) -> async_graphql::Result<bool> {
 	match flag {
 		None | Some(Flag::Known(false)) => Ok(false),
 		Some(Flag::Known(true)) => Ok(true),
-		Some(Flag::Query(sql, params)) => Ok(run_one(client, &sql, &params).await?.get(0)),
+		Some(Flag::Query(sql, params)) =>
+			Ok(run(ctx, &sql, &params, parent).await?.first().is_some_and(|row| row.get(0))),
 	}
 }
 
-async fn run(
-	client: &crate::db::RequestClient,
+/// Run a statement of a connection. One that reads the values of a parent is the same statement
+/// for every parent of a page: it goes through the dataloader, which runs it once for all of them.
+/// One that reads none runs on the client of the request.
+pub(super) async fn run(
+	ctx: &ResolverContext<'_>,
 	sql: &str,
 	params: &[Value],
-) -> async_graphql::Result<Vec<tokio_postgres::Row>> {
+	parent: &[Option<String>],
+) -> async_graphql::Result<Rows> {
+	if !parent.is_empty() {
+		let statement = ParentStatement {
+			sql: sql.to_string(),
+			params: params.to_vec(),
+			values: parent.to_vec(),
+			reads: Reads::Page,
+		};
+		return load(ctx, statement).await;
+	}
+	let client = ctx
+		.data::<Arc<RequestClient>>()
+		.map_err(|_| async_graphql::Error::new("Missing RequestClient in context"))?;
 	tracing::trace!(sql = %sql, "Executing connection statement");
 	let params = json_to_pg_params(params);
 	let refs: Vec<&(dyn ToSql + Sync)> =
 		params.iter().map(|p| p.as_ref() as &(dyn ToSql + Sync)).collect();
-	client.query(sql, &refs).await.map_err(pg_to_gql_error)
-}
-
-/// [`run`] for a statement that returns exactly one row (a count, a flag).
-async fn run_one(
-	client: &crate::db::RequestClient,
-	sql: &str,
-	params: &[Value],
-) -> async_graphql::Result<tokio_postgres::Row> {
-	tracing::trace!(sql = %sql, "Executing connection statement");
-	let params = json_to_pg_params(params);
-	let refs: Vec<&(dyn ToSql + Sync)> =
-		params.iter().map(|p| p.as_ref() as &(dyn ToSql + Sync)).collect();
-	client.query_one(sql, &refs).await.map_err(pg_to_gql_error)
+	client.query(sql, &refs).await.map(Rows::from).map_err(pg_to_gql_error)
 }
 
 // ── Arguments ─────────────────────────────────────────────────────────────────
@@ -523,6 +544,11 @@ pub fn select_columns(
 			add(&column.name);
 		}
 	}
+	// In a fixed order: a set is read in another order each time, and the statements of one
+	// field under different parents would be different statements, which the dataloader cannot
+	// run as one.
+	let mut requested: Vec<&String> = requested.iter().collect();
+	requested.sort();
 	for field in requested {
 		if let Some(column) = table.column_for_field(field) {
 			add(&column.name);

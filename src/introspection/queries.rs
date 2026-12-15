@@ -594,6 +594,16 @@ async fn fetch_columns(
                    -- cast without a modifier, as `numeric(10,2)` would round a value.
                    CASE WHEN t.typname IN ('bpchar', 'bit') THEN format_type(a.atttypid, a.atttypmod)
                         ELSE format_type(a.atttypid, NULL) END AS sql_type,
+                   -- What a relation casts its parent's key to. The text of a modifier-less
+                   -- `character` or `bit` is `char(1)` and `bit(1)` as a cast: `bpchar` and `bit
+                   -- varying` hold any length, and compare as the column does. A domain is cast to
+                   -- the type it is over, so its `CHECK` does not apply to a key that is not its own.
+                   -- Only the types of `pg_catalog`: a type of a schema may be named `bit`.
+                   CASE WHEN COALESCE(nbt.nspname, nt.nspname) <> 'pg_catalog'
+                          THEN format_type(COALESCE(bt.oid, a.atttypid), NULL)
+                        WHEN COALESCE(bt.typname, t.typname) = 'bpchar' THEN 'bpchar'
+                        WHEN COALESCE(bt.typname, t.typname) = 'bit' THEN 'bit varying'
+                        ELSE format_type(COALESCE(bt.oid, a.atttypid), NULL) END AS key_type,
                    (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)) AS not_null,
                    col_description(a.attrelid, a.attnum) AS comment
             FROM class
@@ -673,6 +683,7 @@ async fn fetch_columns(
 			pg_type,
 			udt_name,
 			sql_type: field(r, "sql_type")?,
+			key_type: field(r, "key_type")?,
 			is_nullable: !not_null && !tags.has("notNull"),
 			not_null,
 			ordinal_position: field(r, "position")?,
@@ -1085,9 +1096,11 @@ mod tests {
 		let ddl = "CREATE DOMAIN {s}.money_inner AS numeric; \
 			CREATE DOMAIN {s}.money_outer AS {s}.money_inner; \
 			CREATE DOMAIN {s}.label AS text; \
+			CREATE DOMAIN {s}.short AS char(3); \
+			CREATE TYPE {s}.bit AS ENUM ('on', 'off'); \
 			CREATE TYPE {s}.pair AS (a int, b int); \
 			CREATE TABLE {s}.typed (id char(5) PRIMARY KEY, flags bit(8), price numeric(10,2), \
-			  cost {s}.money_outer, name {s}.label, pair {s}.pair);";
+			  cost {s}.money_outer, name {s}.label, tag {s}.short, mode {s}.bit, pair {s}.pair);";
 		let Some(scratch) = Scratch::create("typed", ddl, 1).await else { return };
 		let read = scratch.introspect().await;
 		scratch.remove().await;
@@ -1096,6 +1109,19 @@ mod tests {
 		assert_eq!(column("id").sql_type, "character(5)");
 		assert_eq!(column("flags").sql_type, "bit(8)");
 		assert_eq!(column("price").sql_type, "numeric");
+		// A relation casts its parent's key to a type that holds a key of any length, and a domain
+		// to the type it is over.
+		assert_eq!(column("id").key_type, "bpchar");
+		assert_eq!(column("flags").key_type, "bit varying");
+		assert_eq!(column("price").key_type, "numeric");
+		assert_eq!(column("name").key_type, "text");
+		assert_eq!(column("cost").key_type, "numeric");
+		// A domain over `char(3)` is cast to a type that holds any length too.
+		assert_eq!(column("tag").key_type, "bpchar");
+		// A type of the schema that is named `bit` is not the one of the catalog: it is cast as
+		// itself.
+		assert_ne!(column("mode").key_type, "bit varying");
+		assert_eq!(column("mode").key_type, column("mode").sql_type);
 		let cost = column("cost");
 		assert_eq!((cost.pg_type.as_str(), cost.udt_name.as_str()), ("numeric", "numeric"));
 		let name = column("name");
